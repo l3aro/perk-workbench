@@ -112,12 +112,15 @@ func (m Model) updateOpen(message databaseOpenedMsg) (tea.Model, tea.Cmd) {
 	// only when log_level allows it), not as a plain status popup.
 	m.notifications.skipStatusPopup = true
 	log.Debug("ready: " + name)
+	schemaCmd := m.setSchemaObjects(message.objects)
+	automaticViewer := m.autoOpenTernViewer()
 	return m, tea.Batch(
-		m.setSchemaObjects(message.objects),
+		schemaCmd,
 		m.loadSchemaForeignKeysAll(),
 		m.loadSchemaIndexesAll(),
 		loadHistory(m.queryLog.path, m.notifications.path, m.connectionID, m.openTag,
 			queryLogRetentionDays(), notificationRetentionDays(), queryLogLimit, notification.Limit),
+		automaticViewer,
 	)
 }
 

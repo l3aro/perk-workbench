@@ -41,7 +41,11 @@ func (m Model) startQuery() (tea.Model, tea.Cmd) {
 // startQueryStatement runs a statement asynchronously; reloadSchema requests
 // a sidebar refresh when the statement succeeds (table actions only).
 func (m Model) startQueryStatement(statement string, reloadSchema bool) (tea.Model, tea.Cmd) {
-	query, ok := m.Workflow.StartQuery(m.appContext, statement)
+	return m.startQueryStatementContext(m.appContext, statement, reloadSchema)
+}
+
+func (m Model) startQueryStatementContext(ctx context.Context, statement string, reloadSchema bool) (tea.Model, tea.Cmd) {
+	query, ok := m.Workflow.StartQuery(ctx, statement)
 	if !ok {
 		return m, nil
 	}

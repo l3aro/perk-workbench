@@ -67,6 +67,7 @@ type insertRowMsg struct {
 }
 
 func (m *Model) setResults(result sharedsql.Result) {
+	m.queryLog.resultsColumnCount = len(result.Columns)
 	m.queryLog.resultsNumericColumns = numericColumns(result.ColumnTypes)
 	titles := make([]string, len(result.Columns))
 	for index, column := range result.Columns {

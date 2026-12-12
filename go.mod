@@ -21,6 +21,7 @@ require (
 	github.com/jackc/pgx/v5 v5.7.6
 	github.com/l3aro/perk-workbench-plugin-sdk-go v0.1.1
 	github.com/mattn/go-runewidth v0.0.24
+	github.com/stencil-hq/tern-sdk/go/tern v0.2.0
 	github.com/yuin/goldmark v1.7.8
 	go.mongodb.org/mongo-driver/v2 v2.8.0
 	golang.design/x/clipboard v0.8.0
@@ -75,8 +76,9 @@ require (
 	golang.org/x/image v0.28.0 // indirect
 	golang.org/x/mobile v0.0.0-20250606033058-a2a15c67f36f // indirect
 	golang.org/x/net v0.39.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
-	golang.org/x/text v0.26.0 // indirect
+	golang.org/x/sys v0.48.0 // indirect
+	golang.org/x/term v0.46.0 // indirect
+	golang.org/x/text v0.35.0 // indirect
 	modernc.org/libc v1.74.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect

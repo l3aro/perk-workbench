@@ -74,6 +74,7 @@ type Model struct {
 	// footer hints) is disabled. The program still exits when its context
 	// is cancelled, so the embedding host owns session teardown.
 	noQuit         bool
+	autoTernViewer bool
 	vimMode        bool
 	configPath     string
 	pluginControl  PluginControl
@@ -164,6 +165,7 @@ type queryState struct {
 	results               table.Model
 	resultsRaw            [][]*string
 	resultsStatus         string
+	resultsColumnCount    int
 	resultsNumericColumns []bool
 	// transientStatements holds the verbatim statements of in-session
 	// sensitive entries, index-aligned with the component's entry list
@@ -511,6 +513,11 @@ func (m *Model) SetKeybindings(b Keybindings) {
 	m.overlay.commandPalette = newCommandPalette(*m)
 }
 
+// SetAutoTernViewer enables a one-time TSP probe after the first connection.
+func (m *Model) SetAutoTernViewer(enabled bool) {
+	m.autoTernViewer = enabled
+}
+
 // SetNoQuit locks the session: every in-app quit affordance (Ctrl+C,
 // Ctrl+Q, the header quit button, the command-palette quit entry, and
 // the footer hints) is removed. The program still exits when its context
@@ -587,6 +594,7 @@ func (s *queryState) reset() {
 	s.completionColumns = map[string][]string{}
 	s.completionTable = ""
 	s.resultsRaw = nil
+	s.resultsColumnCount = 0
 	s.results.SetRows(nil)
 }
 

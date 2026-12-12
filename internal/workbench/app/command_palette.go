@@ -67,6 +67,9 @@ func newCommandPalette(m Model) *commandPalette {
 	items = append(items, commandPaletteItem{id: "appearance.toggle", label: "toggle appearance", scope: scopeGlobal})
 	items = append(items, commandPaletteItem{id: "appearance.select", label: "appearance", scope: scopeGlobal})
 	items = append(items, commandPaletteItem{id: "plugin.manage", label: "plugins", scope: scopeGlobal})
+	if m.State == stateReady {
+		items = append(items, commandPaletteItem{id: "viewer.tern", label: "open Tern native viewer", scope: scopeGlobal})
+	}
 
 	vimLabel := "vim mode: off"
 	if m.vimMode {

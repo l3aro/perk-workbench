@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/l3aro/perk-workbench/internal/workbench/notification"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	"github.com/stencil-hq/tern-sdk/go/tern"
 )
 
 // preparedKeyMatcher binds one immutable key representation to a dispatch
@@ -97,6 +99,15 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 	// History completions are scoped to the connection generation and must
 	// bypass overlays so a modal cannot consume them.
 	switch historyMessage := message.(type) {
+	case ternViewerFinishedMsg:
+		if historyMessage.model != nil {
+			m = *historyMessage.model
+			m.queryLog.editor.setValue(historyMessage.draft)
+		}
+		if historyMessage.err != nil && !(historyMessage.automatic && errors.Is(historyMessage.err, tern.ErrUnsupported)) {
+			m.setStatus("Tern viewer: " + historyMessage.err.Error())
+		}
+		return m, tea.Batch(historyMessage.commands...)
 	case queryLogPersistedMsg:
 		if historyMessage.openTag == m.openTag && historyMessage.connectionID == m.connectionID {
 			// Persistence failures are intentionally silent.

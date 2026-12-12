@@ -360,6 +360,7 @@ func run(target string, selectFromProfiles bool, selectedPlugin string, readOnly
 	model := app.New(target, ctx, database.Open, readOnly)
 	model.SetKeybindings(keybindings)
 	model.SetPluginID(pluginID)
+	model.SetAutoTernViewer(true)
 	if noQuit {
 		model.SetNoQuit(true)
 	}

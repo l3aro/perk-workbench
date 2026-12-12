@@ -13,6 +13,11 @@ func (m Model) handlePaletteCommand(id CommandID) (tea.Model, tea.Cmd) {
 	m.overlay.commandPalette.visible = false
 
 	switch id {
+	case "viewer.tern":
+		if m.State == stateReady && !m.Running() {
+			return m, m.openTernViewer()
+		}
+		return m, nil
 	case "notifications.show":
 		m.notifications.component.OpenHistory(0, m.layout.width, m.layout.height)
 		return m, nil
