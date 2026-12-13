@@ -138,7 +138,7 @@ func (v *viewer) scopeDiagramView() el.Div {
 	default:
 		list := ui.List{CommonWithoutMax: ui.CommonWithoutMax{Key: "objects"}, Empty: ui.T("No objects"), Max: ui.MaxFrac(0.8)}
 		for i, item := range v.scopeData.Items {
-			entry := schemaListItem(i, item)
+			entry := schemaObjectItem(i, item)
 			entry.Key = fmt.Sprintf("item-%d-%d", v.scopeGeneration, i)
 			list.Children = append(list.Children, entry)
 		}

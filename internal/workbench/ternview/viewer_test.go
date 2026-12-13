@@ -1348,7 +1348,7 @@ func TestSchemaFilterKeyboardAndSelection(t *testing.T) {
 		t.Fatal("slash did not focus filter")
 	}
 	v.input(ctx, nil, tern.Key{Text: "sEcOnD"})
-	list := v.filteredSchemaList()
+	list := v.schemaList()
 	if len(list.Children) != 2 || list.Selected != nativeSchemaListID+".item1" {
 		t.Fatalf("database filter selection: %#v", list)
 	}
@@ -1357,11 +1357,11 @@ func TestSchemaFilterKeyboardAndSelection(t *testing.T) {
 		t.Fatalf("backspace = %q", string(v.filter))
 	}
 	v.input(ctx, nil, tern.Key{Text: "x"})
-	if list := v.filteredSchemaList(); len(list.Children) != 0 || list.Selected != "" {
+	if list := v.schemaList(); len(list.Children) != 0 || list.Selected != "" {
 		t.Fatalf("no matches: %#v", list)
 	}
 	v.input(ctx, nil, &tern.Action{ID: "main.schema-filter", Act: "clear"})
-	if list := v.filteredSchemaList(); len(list.Children) != 3 || list.Selected != nativeSchemaListID+".item1" {
+	if list := v.schemaList(); len(list.Children) != 3 || list.Selected != nativeSchemaListID+".item1" {
 		t.Fatalf("clear lost selection: %#v", list)
 	}
 	if string(v.draft) != "select 😀" || v.cursor != 3 {
@@ -1630,12 +1630,12 @@ func TestSchemaFilterEmptySchema(t *testing.T) {
 	v := newViewer(Snapshot{})
 	v.focus = 1
 	v.key(tern.Key{Name: "down"})
-	if list := v.filteredSchemaList(); len(list.Children) != 0 || list.Selected != "" {
+	if list := v.schemaList(); len(list.Children) != 0 || list.Selected != "" {
 		t.Fatalf("empty schema: %#v", list)
 	}
 	v.input(context.Background(), nil, tern.Key{Name: "/"})
 	v.input(context.Background(), nil, tern.Key{Text: "missing"})
-	if list := v.filteredSchemaList(); len(list.Children) != 0 || list.Selected != "" {
+	if list := v.schemaList(); len(list.Children) != 0 || list.Selected != "" {
 		t.Fatalf("filtered empty schema: %#v", list)
 	}
 }
@@ -1655,7 +1655,7 @@ func TestSchemaFilterNativeEditAndPointer(t *testing.T) {
 	if !changed || string(v.filter) != "表😀" || v.filterCursor != 2 {
 		t.Fatalf("native Unicode edit: %#v", v)
 	}
-	if list := v.filteredSchemaList(); len(list.Children) != 1 || list.Selected != nativeSchemaListID+".item2" {
+	if list := v.schemaList(); len(list.Children) != 1 || list.Selected != nativeSchemaListID+".item2" {
 		t.Fatalf("Unicode match: %#v", list)
 	}
 	changed, _ = v.input(ctx, nil, &tern.Edit{ID: "main.schema-filter", Len: 3, From: 1, To: 3, Cursor: 1})
@@ -1682,7 +1682,7 @@ func TestKeyboardNavigation(t *testing.T) {
 	v := viewer{focus: 1, snapshot: Snapshot{Schema: []SchemaItem{{Name: "one"}, {Name: "two"}}, Rows: [][]string{{"a"}, {"b"}}}}
 	v.key(tern.Key{Name: "down"})
 	v.key(tern.Key{Name: "down"})
-	if got := schemaList(v.snapshot.Schema, v.schemaRow).Selected; got != nativeSchemaListID+".item1" {
+	if got := v.schemaList().Selected; got != nativeSchemaListID+".item1" {
 		t.Fatalf("schema selection = %q", got)
 	}
 	v.key(tern.Key{Name: "tab"})

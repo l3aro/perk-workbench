@@ -478,6 +478,7 @@ const nativeGridCSS = `
 .perk-grid td.perk-rownum { color: var(--ink3); font-size: 11.5px; }
 .perk-grid tbody tr:hover td { background: var(--l1); }
 .perk-grid td[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 0 0 0 2px var(--accent); }
+[data-role^="schema-"]:not([data-role="schema-database"]):not([data-role="schema-schema"]) { padding-left: 18px; }
 `
 
 const (
@@ -690,7 +691,7 @@ func (v *viewer) sidebarPane() tern.Element {
 		Keys:   []string{"/"},
 		Clear:  true,
 	})
-	list := v.filteredSchemaList()
+	list := v.schemaList()
 	list.Grow = 1
 	pane.Children = append(pane.Children, list)
 	if actions := v.schemaActions(); len(actions) > 0 {
@@ -843,18 +844,71 @@ func (v *viewer) statusDock() tern.Nodes {
 	return dock
 }
 
-func schemaList(items []SchemaItem, selected int) ui.List {
+func (v *viewer) schemaList() ui.List {
+	matches := v.schemaMatches()
 	list := ui.List{CommonWithoutMax: ui.CommonWithoutMax{Key: "schema"}, Empty: ui.T("No schema items"), Max: ui.MaxFrac(0.8)}
-	for i, item := range items {
-		list.Children = append(list.Children, schemaListItem(i, item))
+	if len(v.filter) > 0 && len(v.snapshot.Schema) > 0 {
+		list.Empty = ui.T("No matching schema items")
 	}
-	if len(items) > 0 {
-		list.Selected = nativeSchemaListID + ".item" + strconv.Itoa(selected)
+	for _, i := range matches {
+		list.Children = append(list.Children, v.schemaListItem(i, v.snapshot.Schema[i]))
+	}
+	if len(matches) > 0 {
+		list.Selected = nativeSchemaListID + ".item" + strconv.Itoa(v.selectedSchema())
 	}
 	return list
 }
 
-func schemaListItem(i int, item SchemaItem) ui.Item {
+// schemaListItem draws one schema object the way the TUI tree does: a
+// bold database with its object count on the right, and each object under
+// it as a plain name with a kind icon. While filtering, the row keeps the
+// database and kind so duplicate names stay distinguishable.
+func (v *viewer) schemaListItem(i int, item SchemaItem) ui.Item {
+	kind := strings.ToLower(item.Kind)
+	row := ui.Item{Common: ui.Common{Key: "item" + strconv.Itoa(i), Role: "schema-" + kind}, Label: ui.T(item.Name)}
+	switch kind {
+	case "database", "schema":
+		row.Icon = ui.IconDatabase
+		row.Label = ui.Spans(ui.Span{T: item.Name, S: "strong"})
+		row.Value = ui.T("(" + strconv.Itoa(v.schemaObjectCount(item)) + ")")
+	case "table", "collection":
+		row.Icon = ui.IconGrid
+	case "view":
+		row.Icon = ui.IconEye
+	case "index":
+		row.Icon = ui.IconKey
+	default:
+		row.Icon = ui.IconFile
+	}
+	if len(v.filter) > 0 {
+		if item.Database != "" {
+			row.Detail = ui.T(item.Database + " · " + item.Kind)
+		} else {
+			row.Detail = ui.T(item.Kind)
+		}
+	}
+	return row
+}
+
+// schemaObjectCount counts the objects a database or schema holds; the
+// group rows themselves are not objects.
+func (v *viewer) schemaObjectCount(group SchemaItem) int {
+	name := schemaDatabase(group)
+	count := 0
+	for _, item := range v.snapshot.Schema {
+		switch strings.ToLower(item.Kind) {
+		case "database", "schema":
+			continue
+		}
+		if strings.EqualFold(schemaDatabase(item), name) || strings.EqualFold(item.Database, group.Name) {
+			count++
+		}
+	}
+	return count
+}
+
+// schemaObjectItem is the plain list row used outside the sidebar tree.
+func schemaObjectItem(i int, item SchemaItem) ui.Item {
 	detail := item.Kind
 	if item.Database != "" {
 		detail = item.Database
@@ -1800,37 +1854,6 @@ func structureForeignKeysTable(keys []SchemaForeignKey) ui.Table {
 		})
 	}
 	return table
-}
-
-func (v *viewer) filteredSchemaList() ui.List {
-	matches := v.schemaMatches()
-	list := ui.List{CommonWithoutMax: ui.CommonWithoutMax{Key: "schema"}, Empty: ui.T("No schema items"), Max: ui.MaxFrac(0.8)}
-	if len(v.filter) > 0 && len(v.snapshot.Schema) > 0 {
-		list.Empty = ui.T("No matching schema items")
-	}
-	selected := -1
-	for _, i := range matches {
-		item := v.snapshot.Schema[i]
-		entry := schemaListItem(i, item)
-		if strings.EqualFold(item.Kind, "database") || strings.EqualFold(item.Kind, "schema") {
-			prefix := "▾ "
-			if v.schemaCollapsed(item) && len(v.filter) == 0 {
-				prefix = "▸ "
-			}
-			entry.Label = ui.T(prefix + item.Name)
-		}
-		list.Children = append(list.Children, entry)
-		if i == v.schemaRow {
-			selected = i
-		}
-	}
-	if selected < 0 && len(matches) > 0 {
-		selected = matches[0]
-	}
-	if selected >= 0 {
-		list.Selected = nativeSchemaListID + ".item" + strconv.Itoa(selected)
-	}
-	return list
 }
 
 func (v *viewer) logPageSize() int {
