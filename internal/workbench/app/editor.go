@@ -3,9 +3,9 @@ package app
 import (
 	"strings"
 
-	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 type editor struct {

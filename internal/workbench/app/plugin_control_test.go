@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/database/plugin"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // fakePluginControl is the injected PluginControl for plugin-manager

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/ai"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // StartChat begins an assistant turn for the current input value. It
@@ -104,6 +104,7 @@ func (cm *Model) StartChat(ctx Context) (Model, Event, tea.Cmd) {
 	cm.RefreshView()
 
 	gen := run.Gen
+	previousPersist := run.PersistDone
 	client, history := cm.Client, cm.History
 	agentID := client.AgentForPrompt(prompt)
 	toolsDefs := cm.DatabaseTools(ctx)
@@ -116,9 +117,16 @@ func (cm *Model) StartChat(ctx Context) (Model, Event, tea.Cmd) {
 
 	send := func() tea.Msg {
 		if historyAvailable {
+			if previousPersist != nil {
+				select {
+				case <-previousPersist:
+				case <-rootContext.Done():
+					return StreamMsg{ConversationID: conversationID, Gen: gen, Err: rootContext.Err()}
+				}
+			}
 			if err := history.AppendMessage(rootContext, connectionID, conversationID, userMessage); err != nil {
 				cancel()
-				return StreamMsg{ConversationID: conversationID, Err: err}
+				return StreamMsg{ConversationID: conversationID, Gen: gen, Err: err}
 			}
 		}
 
@@ -134,9 +142,9 @@ func (cm *Model) StartChat(ctx Context) (Model, Event, tea.Cmd) {
 			})
 			if err != nil {
 				cancel()
-				return StreamMsg{ConversationID: conversationID, Err: err}
+				return StreamMsg{ConversationID: conversationID, Gen: gen, Err: err}
 			}
-			return ReadStreamEvent(eventCh, conversationID)
+			return readTurnStreamEvent(eventCh, conversationID, gen)
 		}
 		toolDeadline := time.Now().Add(ToolPhaseTimeout)
 		toolContext, toolCancel := context.WithDeadline(rootContext, toolDeadline)
@@ -169,7 +177,7 @@ func (cm *Model) StartChat(ctx Context) (Model, Event, tea.Cmd) {
 				return ToolPhaseExpiredMsg{Gen: gen, State: &toolState}
 			}
 			cancel()
-			return StreamMsg{ConversationID: conversationID, Err: err}
+			return StreamMsg{ConversationID: conversationID, Gen: gen, Err: err}
 		}
 
 		if len(turn.ToolCalls) == 0 {
@@ -178,7 +186,7 @@ func (cm *Model) StartChat(ctx Context) (Model, Event, tea.Cmd) {
 			ch <- ai.StreamEvent{Kind: ai.EventDelta, Delta: turn.Content}
 			ch <- ai.StreamEvent{Kind: ai.EventDone, Response: &turn}
 			close(ch)
-			return ReadStreamEvent(ch, conversationID)
+			return readTurnStreamEvent(ch, conversationID, gen)
 		}
 
 		toolState.Messages = append(append([]ai.Message(nil), baseMessages...), ai.Message{
@@ -324,6 +332,15 @@ func (cm *Model) ProcessNextToolCall(ctx Context, run *Run) (Model, Event, tea.C
 
 	switch call.Name {
 	case "sql_write":
+		if cm.ReadOnly {
+			rs.NextCall++
+			content := "Error: writes are disabled on this connection"
+			rs.Messages = append(rs.Messages, ai.Message{
+				Role: ai.RoleTool, ToolID: call.ID, ToolName: call.Name, Content: content,
+			})
+			run.Messages = rs.Messages
+			return *cm, nil, func() tea.Msg { return ToolContinueMsg{Gen: rs.Gen} }
+		}
 		query, _ := call.Input["query"].(string)
 		query = strings.TrimSpace(query)
 		if query == "" {
@@ -484,7 +501,7 @@ func (cm *Model) startNextToolRound(ctx Context, run *Run) (Model, Event, tea.Cm
 			if !finalizing && errors.Is(err, context.DeadlineExceeded) {
 				return ToolPhaseExpiredMsg{Gen: gen}
 			}
-			return StreamMsg{ConversationID: conversationID, Err: err}
+			return StreamMsg{ConversationID: conversationID, Gen: gen, Err: err}
 		}
 		if finalizing && len(turn.ToolCalls) > 0 {
 			turn.ToolCalls = nil
@@ -497,7 +514,7 @@ func (cm *Model) startNextToolRound(ctx Context, run *Run) (Model, Event, tea.Cm
 			ch <- ai.StreamEvent{Kind: ai.EventDelta, Delta: turn.Content}
 			ch <- ai.StreamEvent{Kind: ai.EventDone, Response: &turn}
 			close(ch)
-			return ReadStreamEvent(ch, conversationID)
+			return readTurnStreamEvent(ch, conversationID, gen)
 		}
 
 		newMsgs := append(msgs, ai.Message{

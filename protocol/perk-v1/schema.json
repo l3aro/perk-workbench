@@ -1038,6 +1038,15 @@
             }
           }
         },
+        "typed_rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/value"
+            }
+          }
+        },
         "rows_affected": {
           "type": "integer",
           "minimum": 0
@@ -1347,6 +1356,10 @@
         "reference_table": {
           "type": "string"
         },
+        "reference_schema": {
+          "type": "string",
+          "description": "Referenced database or schema, when known separately from reference_table."
+        },
         "reference_columns": {
           "type": "array",
           "items": {
@@ -1385,6 +1398,10 @@
         },
         "reference_table": {
           "type": "string"
+        },
+        "reference_schema": {
+          "type": "string",
+          "description": "Referenced database or schema, when known separately from reference_table."
         },
         "reference_columns": {
           "type": "array",
@@ -1593,8 +1610,11 @@
         "default",
         "null",
         "string",
+        "sqlite_text",
+        "sqlite_real",
         "bool",
         "integer",
+        "integer_text",
         "float",
         "bytes",
         "decimal",

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -76,6 +77,44 @@ func TestClient_terminalConditions(t *testing.T) {
 				t.Fatalf("Close = %v then %v, want stable results", first, second)
 			}
 		})
+	}
+}
+
+func TestCanceledCallTerminatesUnresponsivePlugin(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PERK_PLUGIN_HELPER", "1")
+	t.Setenv("PERK_PLUGIN_BEHAVIOR", "ignore_cancel")
+	marker := filepath.Join(t.TempDir(), "events.log")
+	t.Setenv("PERK_PLUGIN_MARKER", marker)
+	client, err := spawn(executable, spawnArgs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		var result sharedsql.Result
+		done <- client.Call(ctx, methodExecute, statementParams{Statement: "DELETE FROM items"}, &result)
+	}()
+	waitForMarkerLines(t, marker, 1)
+	cancel()
+	waitForMarkerLines(t, marker, 2)
+	select {
+	case err := <-done:
+		if !IsTerminal(err) || !errors.Is(err, ErrOutcomeUnknown) {
+			t.Fatalf("call error = %v, want unknown terminal outcome", err)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("canceled call did not terminate the plugin")
+	}
+	select {
+	case <-client.done:
+	default:
+		t.Fatal("call returned before child was reaped")
 	}
 }
 

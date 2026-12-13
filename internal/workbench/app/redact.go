@@ -141,14 +141,17 @@ func targetPasswords(target string) []string {
 	}
 	addURL := func(s string) {
 		u, err := url.Parse(s)
-		if err != nil || u.User == nil {
+		if err != nil {
 			return
 		}
-		if pass, has := u.User.Password(); has {
-			add(pass)
-			// The percent-encoded userinfo form appears in URL targets.
-			if encoded := strings.TrimPrefix(u.User.String(), u.User.Username()+":"); encoded != pass {
-				add(encoded)
+		add(u.Query().Get("password"))
+		if u.User != nil {
+			if pass, has := u.User.Password(); has {
+				add(pass)
+				// The percent-encoded userinfo form appears in URL targets.
+				if encoded := strings.TrimPrefix(u.User.String(), u.User.Username()+":"); encoded != pass {
+					add(encoded)
+				}
 			}
 		}
 	}

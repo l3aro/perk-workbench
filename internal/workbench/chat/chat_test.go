@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/ai"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestSQL_extractsNewestFencedBlock(t *testing.T) {

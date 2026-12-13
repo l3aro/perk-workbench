@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	driver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	driver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func (s *Service) ListIndexes(ctx context.Context, table string) ([]driver.IndexInfo, error) {

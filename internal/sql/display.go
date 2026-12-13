@@ -44,22 +44,22 @@ func SanitizeDisplay(input string, limits ...int) string {
 		}
 		if runeValue == '\r' || runeValue == '\n' {
 			if !lastWasSpace {
-				display.WriteByte(' ')
-				emitted++
-				lastWasSpace = true
 				if maxRunes > 0 && emitted >= maxRunes {
 					truncated = true
 					break
 				}
+				display.WriteByte(' ')
+				emitted++
+				lastWasSpace = true
 			}
 		} else if !unicode.IsControl(runeValue) {
-			display.WriteRune(runeValue)
-			emitted++
-			lastWasSpace = runeValue == ' '
 			if maxRunes > 0 && emitted >= maxRunes {
 				truncated = true
 				break
 			}
+			display.WriteRune(runeValue)
+			emitted++
+			lastWasSpace = runeValue == ' '
 		}
 		index += size
 	}

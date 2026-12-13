@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // completeTreeAnim drives the sidebar accordion animation to its end state

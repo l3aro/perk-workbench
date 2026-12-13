@@ -3,8 +3,8 @@ package app
 import (
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // handlePaletteCommand dispatches a command selected from the palette.
@@ -15,7 +15,8 @@ func (m Model) handlePaletteCommand(id CommandID) (tea.Model, tea.Cmd) {
 	switch id {
 	case "viewer.tern":
 		if m.State == stateReady && !m.Running() {
-			return m, m.openTernViewer()
+			command := m.openTernViewer()
+			return m, command
 		}
 		return m, nil
 	case "notifications.show":

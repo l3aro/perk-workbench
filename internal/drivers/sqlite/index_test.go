@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	plugindriver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	plugindriver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func TestService_managesNamedIndexes(t *testing.T) {

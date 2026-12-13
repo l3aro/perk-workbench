@@ -3,8 +3,8 @@ package app
 import (
 	"strings"
 
-	tea "charm.land/bubbletea/v2"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func (m Model) updateContextMenu(message tea.Msg) (tea.Model, tea.Cmd) {

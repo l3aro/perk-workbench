@@ -1,6 +1,7 @@
 package connection
 
 import (
+	"errors"
 	"maps"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,15 @@ func Same(left, right profile.Profile) bool {
 // Test records the form target and never picks up a previously connected
 // root target.
 func (m *Model) Record(openedTarget string, readOnly bool) (profile.Profile, error) {
+	return m.record(openedTarget, readOnly, false)
+}
+
+// RecordDistinct refuses to replace a different or unselected profile.
+func (m *Model) RecordDistinct(openedTarget string, readOnly bool) (profile.Profile, error) {
+	return m.record(openedTarget, readOnly, true)
+}
+
+func (m *Model) record(openedTarget string, readOnly, distinct bool) (profile.Profile, error) {
 	driver := m.Form.Values.Driver
 	pluginID := strings.TrimSpace(m.Form.Values.Plugin)
 	if pluginID == "" {
@@ -82,6 +92,13 @@ func (m *Model) Record(openedTarget string, readOnly bool) (profile.Profile, err
 	// ID so its scoped chat/query history survives; otherwise mint a
 	// UUIDv7. Never write a profile without a valid scope.
 	id := strings.TrimSpace(m.Form.Values.ID)
+	if profile.ValidID(id) || distinct {
+		for _, existing := range m.Profiles {
+			if existing.ID != id && Same(existing, connection) {
+				return profile.Profile{}, errors.New("another connection profile already uses this name or target")
+			}
+		}
+	}
 	if !profile.ValidID(id) {
 		for _, existing := range m.Profiles {
 			if Same(existing, connection) && profile.ValidID(existing.ID) {
@@ -101,7 +118,7 @@ func (m *Model) Record(openedTarget string, readOnly bool) (profile.Profile, err
 	connections := make([]profile.Profile, 0, min(len(m.Profiles)+1, profile.MaxProfiles))
 	connections = append(connections, connection)
 	for _, existing := range m.Profiles {
-		if Same(existing, connection) {
+		if existing.ID == connection.ID || Same(existing, connection) {
 			continue
 		}
 		if len(connections) == profile.MaxProfiles {
@@ -109,9 +126,14 @@ func (m *Model) Record(openedTarget string, readOnly bool) (profile.Profile, err
 		}
 		connections = append(connections, existing)
 	}
+	previous := m.Profiles
 	m.SetProfiles(connections)
 	if err := m.Save(); err != nil {
+		m.SetProfiles(previous)
 		return profile.Profile{}, err
+	}
+	if distinct {
+		m.Form.Values.ID = connection.ID
 	}
 	return connection, nil
 }

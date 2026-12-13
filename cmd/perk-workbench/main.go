@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/go-sql-driver/mysql"
 	"github.com/l3aro/perk-workbench/internal/ai"
 	"github.com/l3aro/perk-workbench/internal/clipboard"
@@ -24,6 +23,7 @@ import (
 	"github.com/l3aro/perk-workbench/internal/log"
 	app "github.com/l3aro/perk-workbench/internal/workbench/app"
 	"github.com/l3aro/perk-workbench/internal/workbench/chat"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // version is injected at build time with -ldflags=-X main.version=<version>.
@@ -361,6 +361,8 @@ func run(target string, selectFromProfiles bool, selectedPlugin string, readOnly
 	model.SetKeybindings(keybindings)
 	model.SetPluginID(pluginID)
 	model.SetAutoTernViewer(true)
+	ternRuntime := app.NewTernRuntime()
+	model.SetTernRuntime(ternRuntime)
 	if noQuit {
 		model.SetNoQuit(true)
 	}
@@ -380,13 +382,15 @@ func run(target string, selectFromProfiles bool, selectedPlugin string, readOnly
 		tea.WithContext(ctx),
 		tea.WithoutSignalHandler(),
 	)
+	ternRuntime.Attach(program)
 	// Logs from async commands must wake the idle loop into a notification.
 	app.AttachLogProgram(program)
 	final, runErr := program.Run()
 
 	stop()
-	var service interface{ Close() error }
-	if finalModel, ok := final.(app.Model); ok {
+	service := ternRuntime.ActiveService()
+	ternRuntime.Wait()
+	if finalModel, ok := final.(app.Model); ok && finalModel.Service() != nil {
 		service = finalModel.Service()
 	}
 	closeErr := closeProgram(service, loader, history)

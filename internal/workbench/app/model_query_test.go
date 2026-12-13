@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/bubbles/v2/list"
-	"charm.land/bubbles/v2/table"
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/database/plugin"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/list"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/table"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func startQuery(t *testing.T, model *Model) uint64 {
@@ -340,7 +340,7 @@ func TestExecute_error_advisoryGuidanceSurfacesSeparately(t *testing.T) {
 	}
 }
 
-func TestExecute_cancellation_rejects_later_success(t *testing.T) {
+func TestExecute_cancellation_preserves_confirmed_success(t *testing.T) {
 	// Given
 	model := readyModel(t)
 	model.queryLog.results.SetRows([]table.Row{{"prior"}})
@@ -348,7 +348,7 @@ func TestExecute_cancellation_rejects_later_success(t *testing.T) {
 	model.CancelQuery()
 
 	// When
-	updated, command := model.Update(querySucceededMsg{requestID: requestID, result: sharedsql.Result{Rows: [][]*string{{stringPointer("late")}}}})
+	updated, command := model.Update(querySucceededMsg{requestID: requestID, result: sharedsql.Result{Columns: []string{"value"}, Rows: [][]*string{{stringPointer("late")}}}})
 	model = updated.(Model)
 
 	// Then
@@ -361,13 +361,13 @@ func TestExecute_cancellation_rejects_later_success(t *testing.T) {
 	if model.Running() {
 		t.Fatal("canceled request success did not clear active request state")
 	}
-	if got := model.queryLog.results.Rows(); len(got) != 1 || got[0][0] != "prior" {
-		t.Fatalf("late success replaced prior rows: %#v", got)
+	if got := model.queryLog.results.Rows(); len(got) != 1 || got[0][0] != "late" {
+		t.Fatalf("confirmed success did not update rows: %#v", got)
 	}
 	if len(model.queryLog.component.Entries) == 0 {
-		t.Fatal("no query log entry recorded for cancellation")
+		t.Fatal("no query log entry recorded for success")
 	}
-	if got, want := model.queryLog.component.Entries[0].Status, "canceled"; got != want {
+	if got, want := model.queryLog.component.Entries[0].Status, "success"; got != want {
 		t.Fatalf("query log status = %q, want %q", got, want)
 	}
 }

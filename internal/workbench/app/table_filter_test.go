@@ -3,10 +3,10 @@ package app
 import (
 	"testing"
 
-	"charm.land/bubbles/v2/table"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/table"
 
-	tea "charm.land/bubbletea/v2"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestTableFilters_filterAndResetEachWorkspaceTable(t *testing.T) {

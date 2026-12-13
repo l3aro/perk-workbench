@@ -1,15 +1,15 @@
 package browse
 
 import (
-	"charm.land/bubbles/v2/table"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/table"
 	"reflect"
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestValidateLimit(t *testing.T) {
@@ -83,6 +83,12 @@ func TestRowValuePreview(t *testing.T) {
 		{sharedsql.Value{Kind: sharedsql.ValueDefault}, "DEFAULT"},
 		{sharedsql.Value{Kind: sharedsql.ValueNull}, "NULL"},
 		{sharedsql.Value{Kind: sharedsql.ValueString, String: "a'b"}, `"a'b"`},
+		{sharedsql.Value{Kind: sharedsql.ValueSQLiteText, Bytes: []byte{'a', 0xff}}, `"a\xff"`},
+		{sharedsql.Value{Kind: sharedsql.ValueBytes, Bytes: []byte("a")}, `X'61'`},
+		{sharedsql.Value{Kind: sharedsql.ValueInteger, Integer: 42}, "42"},
+		{sharedsql.Value{Kind: sharedsql.ValueIntegerText, String: "9223372036854775807"}, "9223372036854775807"},
+		{sharedsql.Value{Kind: sharedsql.ValueFloat, Float: 1.5}, "1.5"},
+		{sharedsql.Value{Kind: sharedsql.ValueSQLiteReal, String: "+Inf"}, "+Inf"},
 	}
 	for _, test := range cases {
 		if got := RowValuePreview(test.value); got != test.want {
@@ -400,8 +406,9 @@ func TestCellEditor_buildAndValues(t *testing.T) {
 	m.Table.SetRows([]table.Row{{"1", "first"}})
 	m.Table.SetCursor(0)
 	m.Result = sharedsql.Result{
-		Columns: []string{"id", "name"},
-		Rows:    [][]*string{{strPtr("1"), strPtr("first")}},
+		Columns:         []string{"id", "name"},
+		Rows:            [][]*string{{strPtr("1"), strPtr("first")}},
+		UntruncatedRows: [][]*string{{strPtr("1"), strPtr("first")}},
 	}
 	m.Structure = []sharedsql.ColumnInfo{{Name: "id", PrimaryKey: 1}, {Name: "name", Type: "TEXT"}}
 	m.SelectedColumn = 1
@@ -432,12 +439,86 @@ func TestCellEditor_buildAndValues(t *testing.T) {
 	}
 }
 
+func TestWriteRowUsesRawValues(t *testing.T) {
+	key := strings.Repeat("long", 100) + "\n\x1b[31mkey"
+	value := "original\nvalue"
+	result := sharedsql.Result{
+		Columns:         []string{"ID", "name"},
+		Rows:            [][]*string{{strPtr("long..."), strPtr("original value")}},
+		UntruncatedRows: [][]*string{{&key, &value}},
+	}
+	info := []sharedsql.ColumnInfo{{Name: "id", PrimaryKey: 1}, {Name: "name"}}
+	raw, primary, err := PrepareWriteRow(result, 0, info)
+	if err != nil || !reflect.DeepEqual(primary, []int{0}) || !reflect.DeepEqual(raw, result.UntruncatedRows[0]) {
+		t.Fatalf("PrepareWriteRow = %#v, %#v, %v", raw, primary, err)
+	}
+
+	m := New()
+	m.Table.SetColumns([]table.Column{{Title: "ID", Width: 4}, {Title: "name", Width: 8}})
+	m.Table.SetRows([]table.Row{{"long...", "original value"}})
+	m.Table.SetCursor(0)
+	m.Result, m.Structure, m.SelectedColumn = result, info, 1
+	editor, _, err := m.BuildCellEditor("items", 60)
+	if err != nil || editor == nil {
+		t.Fatalf("BuildCellEditor = %#v, %v", editor, err)
+	}
+	want := []sharedsql.RowValue{{Name: "ID", Value: sharedsql.Value{Kind: sharedsql.ValueString, String: key}}}
+	if got, err := editor.KeyValues(); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("KeyValues = %#v, %v; want %#v", got, err, want)
+	}
+	if editor.EditedVal != value {
+		t.Fatalf("edited value = %q, want raw %q", editor.EditedVal, value)
+	}
+}
+
+func TestWriteRowRejectsUnsafeIdentity(t *testing.T) {
+	info := []sharedsql.ColumnInfo{{Name: "a", PrimaryKey: 1}, {Name: "b", PrimaryKey: 2}}
+	tests := []struct {
+		name    string
+		columns []string
+		raw     [][]*string
+		row     int
+	}{
+		{"absent raw row", []string{"a", "b"}, nil, 0},
+		{"short raw row", []string{"a", "b"}, [][]*string{{strPtr("1")}}, 0},
+		{"missing composite key", []string{"a"}, [][]*string{{strPtr("1")}}, 0},
+		{"null composite key", []string{"a", "b"}, [][]*string{{strPtr("1"), nil}}, 0},
+		{"ambiguous key", []string{"a", "A", "b"}, [][]*string{{strPtr("1"), strPtr("2"), strPtr("3")}}, 0},
+		{"negative row", []string{"a", "b"}, [][]*string{{strPtr("1"), strPtr("2")}}, -1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := sharedsql.Result{Columns: tt.columns, UntruncatedRows: tt.raw}
+			if _, _, err := PrepareWriteRow(result, tt.row, info); err == nil {
+				t.Fatal("PrepareWriteRow accepted unsafe identity")
+			}
+			if tt.row >= 0 && tt.row < len(tt.raw) {
+				if _, err := NewForm(tt.columns, tt.raw[tt.row], info); err == nil {
+					t.Fatal("NewForm accepted unsafe identity")
+				}
+			}
+		})
+	}
+}
+
+func TestCellEditorRejectsAbsentRawRow(t *testing.T) {
+	m := New()
+	m.Table.SetColumns([]table.Column{{Title: "id", Width: 4}})
+	m.Table.SetRows([]table.Row{{"1"}})
+	m.Table.SetCursor(0)
+	m.Result = sharedsql.Result{Columns: []string{"id"}, Rows: [][]*string{{strPtr("1")}}}
+	m.Structure = []sharedsql.ColumnInfo{{Name: "id", PrimaryKey: 1}}
+	if _, _, err := m.BuildCellEditor("items", 60); err == nil {
+		t.Fatal("BuildCellEditor accepted a display-only row")
+	}
+}
+
 func TestCellEditor_noPrimaryKey(t *testing.T) {
 	m := New()
 	m.Table.SetColumns([]table.Column{{Title: "name", Width: 8}})
 	m.Table.SetRows([]table.Row{{"first"}})
 	m.Table.SetCursor(0)
-	m.Result = sharedsql.Result{Columns: []string{"name"}, Rows: [][]*string{{strPtr("first")}}}
+	m.Result = sharedsql.Result{Columns: []string{"name"}, Rows: [][]*string{{strPtr("first")}}, UntruncatedRows: [][]*string{{strPtr("first")}}}
 	m.Structure = []sharedsql.ColumnInfo{{Name: "name"}}
 	m.SelectedColumn = 0
 	if _, _, err := m.BuildCellEditor("items", 60); err == nil || !strings.Contains(err.Error(), "primary key") {

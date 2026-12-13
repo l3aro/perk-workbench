@@ -14,11 +14,11 @@ import (
 	"fmt"
 	"strings"
 
-	"charm.land/bubbles/v2/table"
-	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/table"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // Scope is the routing scope of a command binding: global bindings apply

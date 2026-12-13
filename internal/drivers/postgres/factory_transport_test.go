@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/server"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/server"
 )
 
 func TestFactoryBuildTargetTransportUsesWireCredentials(t *testing.T) {

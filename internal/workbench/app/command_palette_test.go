@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/ultraviolet/screen"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/l3aro/perk-workbench/internal/chrome"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestCommandPalette_navigationAndSelection(t *testing.T) {

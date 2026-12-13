@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestWideLayout_renders_query_log_in_its_own_pane(t *testing.T) {

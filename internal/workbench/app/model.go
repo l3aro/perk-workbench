@@ -6,9 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/list"
-	"charm.land/bubbles/v2/table"
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/core"
 	"github.com/l3aro/perk-workbench/internal/database"
 	"github.com/l3aro/perk-workbench/internal/log"
@@ -21,6 +18,9 @@ import (
 	"github.com/l3aro/perk-workbench/internal/workbench/querylog"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/list"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/table"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 const compactWidth = 90
@@ -57,11 +57,12 @@ type Model struct {
 	// connection scope that binds query log, notifications, and chat
 	// history to the active profile. Feature-owned state lives in the
 	// grouped structs below; root coordinates, features render.
-	appContext       context.Context
-	openDatabase     OpenDatabase
-	reconnectPending bool
-	openTag          uint64
-	connectionID     string
+	appContext        context.Context
+	openDatabase      OpenDatabase
+	reconnectPending  bool
+	openTag           uint64
+	serviceGeneration uint64
+	connectionID      string
 	// connectionTarget is the full opener target (driver prefix intact)
 	// of the current connection, captured at open time.
 	connectionTarget string
@@ -74,7 +75,11 @@ type Model struct {
 	// footer hints) is disabled. The program still exits when its context
 	// is cancelled, so the embedding host owns session teardown.
 	noQuit         bool
+	readOnlyForced bool
 	autoTernViewer bool
+	ternSession    uint64
+	ternRuntime    *TernRuntime
+	ternActive     *ternSessionState
 	vimMode        bool
 	configPath     string
 	pluginControl  PluginControl
@@ -114,6 +119,9 @@ type chatState struct {
 	// until the dialog resolves.
 	writeConfirmation *confirmationDialog
 	writePending      *chat.WriteRequest
+	writeQueue        []chat.WriteRequest
+	workers           *chatDBWorkers
+	nativeDrafts      map[string]string
 }
 
 // connectionState owns the connection screen's root half: the database
@@ -143,8 +151,9 @@ type schemaState struct {
 	// foreignKeysRev and indexesRev order same-connection refreshes: each
 	// load stamps its revision and a stale result (an older snapshot whose
 	// message arrives late) is dropped.
-	foreignKeysRev uint64
-	indexesRev     uint64
+	foreignKeysRev  uint64
+	indexesRev      uint64
+	scopeDiagramRev uint64
 }
 
 // queryState owns the query workspace: the editor, result table and raw
@@ -164,6 +173,7 @@ type queryState struct {
 	completionTable       string
 	results               table.Model
 	resultsRaw            [][]*string
+	resultsNulls          [][]bool
 	resultsStatus         string
 	resultsColumnCount    int
 	resultsNumericColumns []bool
@@ -314,6 +324,7 @@ type databaseOpenedMsg struct {
 	reconnect     bool
 	openTag       uint64
 	err           error
+	nativeOpen    *ternPendingOpen
 }
 
 type directoryReadMsg struct {
@@ -366,6 +377,7 @@ func New(target string, ctx context.Context, openDatabase OpenDatabase, readOnly
 		vimMode:     vimModeEnabled(),
 	}
 	model.ReadOnly = readOnly || appConfig.ReadOnly
+	model.readOnlyForced = readOnly
 	model.browse.component.PageSize = browsePageSizeDefault()
 	if appConfig.ReadOnly {
 		// Pre-check the per-connection toggle so fresh forms keep the
@@ -465,6 +477,7 @@ func (m Model) reconnectDatabase(database string) (tea.Model, tea.Cmd) {
 	// switch loads; the previous database stays usable until the swap.
 	m.reconnectPending = true
 	m.openTag++
+	m.schema.scopeDiagramRev++
 	m.schema.component.Anim = nil
 	m.setStatus(safeText("switching to " + database))
 	return m, m.reopenTarget(target)
@@ -545,6 +558,11 @@ func browsePageSizeDefault() int {
 }
 
 func (m *Model) disconnect() {
+	m.chat.component.Reset()
+	if m.chat.workers != nil {
+		m.chat.workers.stop()
+		m.chat.workers = nil
+	}
 	if m.Database != nil {
 		_ = m.Database.Close()
 	}
@@ -555,6 +573,7 @@ func (m *Model) disconnect() {
 	// original transition order; the component reset below re-clears it.
 	m.schema.component.Anim = nil
 	m.openTag++ // supersede any open still in flight
+	m.schema.scopeDiagramRev++
 	m.applyLayout(m.layout.width, m.layout.height)
 	m.Database = nil
 	m.SelectedTable = ""
@@ -573,9 +592,10 @@ func (m *Model) disconnect() {
 	m.browse.reset()
 	m.connection.reset()
 	m.overlay.reset()
-	m.chat.component.Reset()
+	m.chat.nativeDrafts = nil
 	m.chat.writeConfirmation = nil
 	m.chat.writePending = nil
+	m.chat.writeQueue = nil
 }
 
 // reset clears query workspace state: the editor, result table, raw
@@ -594,6 +614,7 @@ func (s *queryState) reset() {
 	s.completionColumns = map[string][]string{}
 	s.completionTable = ""
 	s.resultsRaw = nil
+	s.resultsNulls = nil
 	s.resultsColumnCount = 0
 	s.results.SetRows(nil)
 }
@@ -630,12 +651,16 @@ func (m Model) Init() tea.Cmd {
 		return m.openTarget(m.Target)
 	}
 	if m.State == core.StateConnection {
+		if m.autoTernViewer && m.ternRuntime != nil {
+			return func() tea.Msg { return ternStartConnectionMsg{} }
+		}
 		return m.connection.component.Form.Huh.Init()
 	}
 	return nil
 }
 
 func (m *Model) setSchemaObjects(objects []sharedsql.SchemaObject) tea.Cmd {
+	m.schema.scopeDiagramRev++
 	return m.schema.component.SetObjects(objects, m.schemaSnapshot())
 }
 

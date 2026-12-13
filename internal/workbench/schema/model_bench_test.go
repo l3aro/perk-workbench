@@ -3,7 +3,7 @@ package schema
 import (
 	"testing"
 
-	"charm.land/bubbles/v2/list"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/list"
 )
 
 var benchmarkListFilterSink []list.Rank

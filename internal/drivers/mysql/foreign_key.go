@@ -5,14 +5,14 @@ import (
 	"fmt"
 	"strings"
 
-	driver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	driver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func (s *Service) ListForeignKeys(ctx context.Context, table string) ([]driver.ForeignKeyInfo, error) {
 	database, name := mysqlTableParts(table)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT key_column_usage.constraint_name, key_column_usage.column_name,
-			key_column_usage.referenced_table_name, key_column_usage.referenced_column_name,
+			key_column_usage.referenced_table_schema, key_column_usage.referenced_table_name, key_column_usage.referenced_column_name,
 			referential_constraints.update_rule, referential_constraints.delete_rule
 		FROM information_schema.key_column_usage
 		JOIN information_schema.referential_constraints
@@ -27,12 +27,12 @@ func (s *Service) ListForeignKeys(ctx context.Context, table string) ([]driver.F
 	}
 	foreignKeys := []driver.ForeignKeyInfo{}
 	for rows.Next() {
-		var id, column, referencedTable, referencedColumn, onUpdate, onDelete string
-		if err := rows.Scan(&id, &column, &referencedTable, &referencedColumn, &onUpdate, &onDelete); err != nil {
+		var id, column, referencedSchema, referencedTable, referencedColumn, onUpdate, onDelete string
+		if err := rows.Scan(&id, &column, &referencedSchema, &referencedTable, &referencedColumn, &onUpdate, &onDelete); err != nil {
 			return nil, closeRows(rows, "scanning foreign keys", err)
 		}
 		if len(foreignKeys) == 0 || foreignKeys[len(foreignKeys)-1].ID != id {
-			foreignKeys = append(foreignKeys, driver.ForeignKeyInfo{ID: sanitizeDisplay(id), ReferenceTable: sanitizeDisplay(referencedTable), OnDelete: sanitizeDisplay(onDelete), OnUpdate: sanitizeDisplay(onUpdate)})
+			foreignKeys = append(foreignKeys, driver.ForeignKeyInfo{ID: sanitizeDisplay(id), ReferenceTable: sanitizeDisplay(referencedTable), ReferenceSchema: sanitizeDisplay(referencedSchema), OnDelete: sanitizeDisplay(onDelete), OnUpdate: sanitizeDisplay(onUpdate)})
 		}
 		last := len(foreignKeys) - 1
 		foreignKeys[last].Columns = append(foreignKeys[last].Columns, sanitizeDisplay(column))

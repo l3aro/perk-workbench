@@ -8,10 +8,11 @@ import (
 	"strings"
 	"sync"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/log"
 	"github.com/l3aro/perk-workbench/internal/workbench/notification"
+	"github.com/l3aro/perk-workbench/internal/workbench/profile"
 	"github.com/l3aro/perk-workbench/internal/workbench/querylog"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // Both history stores share one SQLite database. Serialize their complete
@@ -49,7 +50,7 @@ func (m Model) updateOpen(message databaseOpenedMsg) (tea.Model, tea.Cmd) {
 	if message.err != nil {
 		// Redact credential material before it reaches the event log,
 		// notification history, status line, or failure screen.
-		redacted := redactCredentials(message.err.Error(), m.connectionSecrets(m.Target))
+		redacted := redactCredentials(message.err.Error(), m.connectionSecrets(message.requested))
 		log.Error("open database", errors.New(redacted))
 		if message.reconnect {
 			// The previous database is still connected: a failed switch
@@ -69,6 +70,23 @@ func (m Model) updateOpen(message databaseOpenedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.reconnectPending = false
 	previous := m.Database
+	if previous != nil {
+		m.chat.component.Reset()
+		if m.chat.workers != nil {
+			m.chat.workers.stop()
+		}
+		m.chat.writePending = nil
+		m.chat.writeQueue = nil
+		if m.chat.writeConfirmation != nil {
+			m.chat.writeConfirmation = nil
+			m.overlay.formMode.Mode = formModeNormal
+		}
+	}
+	m.chat.workers = newChatDBWorkers()
+	if m.ternRuntime != nil {
+		m.ternRuntime.chatWorkers = m.chat.workers
+	}
+	m.serviceGeneration++
 	m.Opened(message.target, message.service, "")
 	m.connectionTarget = message.requested
 	m.connectionPlugin = message.pluginID
@@ -83,7 +101,7 @@ func (m Model) updateOpen(message databaseOpenedMsg) (tea.Model, tea.Cmd) {
 	m.resetWorkspaceView()
 	m.queryLog.editor.setLanguage(message.queryLanguage)
 	m.refreshBrowseBackend()
-	m.chat.component.Executor = chatExecutor{service: message.service}
+	m.chat.component.Executor = chatExecutor{service: message.service, workers: m.chat.workers}
 	m.chat.component.Target = message.target
 	m.chat.component.ReadOnly = m.ReadOnly
 	m.applyLayout(m.layout.width, m.layout.height)
@@ -91,7 +109,17 @@ func (m Model) updateOpen(message databaseOpenedMsg) (tea.Model, tea.Cmd) {
 	m.queryLog.editor.text.Blur()
 	m.blurTables()
 	if !message.reconnect {
-		if err := m.recordConnection(message.target); err != nil {
+		var err error
+		if message.nativeOpen != nil {
+			var saved profile.Profile
+			saved, err = m.connection.component.RecordDistinct(message.target, m.ReadOnly)
+			if err == nil {
+				m.connectionID = saved.ID
+			}
+		} else {
+			err = m.recordConnection(message.target)
+		}
+		if err != nil {
 			m.connectionID = ""
 			m.setStatus(safeText("saving connection profile: " + err.Error()))
 		}
@@ -113,14 +141,12 @@ func (m Model) updateOpen(message databaseOpenedMsg) (tea.Model, tea.Cmd) {
 	m.notifications.skipStatusPopup = true
 	log.Debug("ready: " + name)
 	schemaCmd := m.setSchemaObjects(message.objects)
-	automaticViewer := m.autoOpenTernViewer()
 	return m, tea.Batch(
 		schemaCmd,
 		m.loadSchemaForeignKeysAll(),
 		m.loadSchemaIndexesAll(),
 		loadHistory(m.queryLog.path, m.notifications.path, m.connectionID, m.openTag,
 			queryLogRetentionDays(), notificationRetentionDays(), queryLogLimit, notification.Limit),
-		automaticViewer,
 	)
 }
 
@@ -286,5 +312,8 @@ func (m Model) updateHistoryLoaded(message historyLoadedMsg) (tea.Model, tea.Cmd
 		mergedNotifications := mergeNotificationHistory(currentNotifications, message.notificationEntries)
 		m.notifications.component.SetEntries(mergedNotifications)
 	}
-	return m, nil
+	// The viewer snapshots the model, so load persisted history first.
+	// A failed history load must not prevent the native probe.
+	viewer := m.autoOpenTernViewer()
+	return m, viewer
 }

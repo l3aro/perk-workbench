@@ -5,12 +5,12 @@ import (
 	"strconv"
 	"strings"
 
-	"charm.land/bubbles/v2/key"
-	tea "charm.land/bubbletea/v2"
-	"charm.land/huh/v2"
 	"github.com/charmbracelet/x/ansi"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/key"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
+	"github.com/l3aro/perk-workbench/third_party/huh"
 )
 
 // CellEditor is the single-cell edit dialog: the huh field, its
@@ -25,6 +25,7 @@ type CellEditor struct {
 	ColumnName  string
 	ColumnIndex int
 	PrimaryKeys []int
+	Key         []sharedsql.RowValue
 	Columns     []string
 	Original    []*string // whole row values
 	OriginalVal *string
@@ -56,6 +57,9 @@ func (e *CellEditor) Active() bool {
 // KeyValues converts the whole-row primary-key values to the RowValue key
 // list used by the driver's UpdateRow; NULL keys stay NULL.
 func (e *CellEditor) KeyValues() ([]sharedsql.RowValue, error) {
+	if e.Key != nil {
+		return e.Key, nil
+	}
 	if len(e.PrimaryKeys) == 0 {
 		return nil, fmt.Errorf("cannot edit: no primary key")
 	}
@@ -101,22 +105,13 @@ func (m Model) BuildCellEditor(table string, width int) (*CellEditor, tea.Cmd, e
 	if col < 0 || col >= len(columns) {
 		return nil, nil, nil
 	}
-	browseRow := m.Result.Rows[row]
-
-	// Find primary key indices from structure info
-	var primaryKeys []int
-	for _, info := range m.Structure {
-		if info.PrimaryKey > 0 {
-			for ci, name := range columns {
-				if strings.EqualFold(name, info.Name) {
-					primaryKeys = append(primaryKeys, ci)
-					break
-				}
-			}
-		}
+	browseRow, primaryKeys, err := PrepareWriteRow(m.Result, row, m.Structure)
+	if err != nil {
+		return nil, nil, err
 	}
-	if len(primaryKeys) == 0 {
-		return nil, nil, fmt.Errorf("cannot edit: no primary key")
+	rowKey, err := WriteKeyValues(m.Result, row, browseRow, primaryKeys)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	originalVal := browseRow[col]
@@ -139,6 +134,7 @@ func (m Model) BuildCellEditor(table string, width int) (*CellEditor, tea.Cmd, e
 		ColumnName:  columns[col],
 		ColumnIndex: col,
 		PrimaryKeys: primaryKeys,
+		Key:         rowKey,
 		Columns:     columns,
 		Original:    browseRow,
 		OriginalVal: originalVal,

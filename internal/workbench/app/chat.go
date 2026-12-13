@@ -2,14 +2,15 @@ package app
 
 import (
 	"context"
-	"time"
+	"strings"
+	"sync"
 
-	"charm.land/bubbles/v2/table"
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/chrome"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/chat"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/table"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 var _ chat.Executor = chatExecutor{}
@@ -95,12 +96,21 @@ func (m Model) applyChatSQL() tea.Cmd {
 // updateChat routes one chat-owned message or pane key into the
 // component and applies its events.
 func (m Model) updateChat(message tea.Msg, keys uikit.KeyMatcher) (tea.Model, tea.Cmd) {
+	if title, ok := message.(chat.TitleMsg); ok && title.Err == nil && title.Title != "" && m.ternActive != nil && title.ConnectionID == m.ternActive.connectionID {
+		for i := range m.ternActive.conversations {
+			if m.ternActive.conversations[i].ID == title.ConversationID {
+				m.ternActive.conversations[i].Title = title.Title
+				break
+			}
+		}
+	}
 	model, event, cmd := m.chat.component.Update(message, uikit.Layout{
 		Width:         m.layout.chatWidth,
 		Height:        m.layout.height,
 		ViewportWidth: m.chat.component.Viewport.Width(),
 	}, keys, m.chatLayout())
 	m.chat.component = model
+	m.chatPrunePendingWrites()
 	return m.applyChatEvent(event, cmd)
 }
 
@@ -109,10 +119,112 @@ func (m Model) updateChat(message tea.Msg, keys uikit.KeyMatcher) (tea.Model, te
 // service.
 type chatExecutor struct {
 	service sharedsql.Service
+	workers *chatDBWorkers
 }
 
 func (e chatExecutor) ExecuteReadOnly(ctx context.Context, statement string) (sharedsql.Result, error) {
-	return e.service.ExecuteReadOnly(ctx, statement)
+	return e.workers.execute(ctx, func(ctx context.Context) (sharedsql.Result, error) {
+		return e.service.ExecuteReadOnly(ctx, statement)
+	})
+}
+
+// chatDBWorkers prevents new calls after shutdown and joins calls even when
+// a driver does not return immediately on context cancellation.
+type chatDBWorkers struct {
+	mu      sync.Mutex
+	wg      sync.WaitGroup
+	ctx     context.Context
+	cancel  context.CancelFunc
+	stopped bool
+}
+
+func newChatDBWorkers() *chatDBWorkers {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &chatDBWorkers{ctx: ctx, cancel: cancel}
+}
+
+func (w *chatDBWorkers) execute(ctx context.Context, call func(context.Context) (sharedsql.Result, error)) (sharedsql.Result, error) {
+	if w == nil {
+		return call(ctx)
+	}
+	w.mu.Lock()
+	if w.stopped {
+		w.mu.Unlock()
+		return sharedsql.Result{}, context.Canceled
+	}
+	w.wg.Add(1)
+	w.mu.Unlock()
+	defer w.wg.Done()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(w.ctx, cancel)
+	defer stop()
+	return call(ctx)
+}
+
+func (w *chatDBWorkers) stop() {
+	w.mu.Lock()
+	w.stopped = true
+	w.cancel()
+	w.mu.Unlock()
+	w.wg.Wait()
+}
+
+func (m *Model) chatPendingWrite(gen int64) *chat.WriteRequest {
+	if m.chat.writePending != nil && m.chat.writePending.Generation == gen {
+		return m.chat.writePending
+	}
+	for i := range m.chat.writeQueue {
+		if m.chat.writeQueue[i].Generation == gen {
+			return &m.chat.writeQueue[i]
+		}
+	}
+	return nil
+}
+
+func (m *Model) chatTakePendingWrite(gen int64) *chat.WriteRequest {
+	if p := m.chat.writePending; p != nil && p.Generation == gen {
+		m.chat.writePending = nil
+		m.chat.writeConfirmation = nil
+		m.overlay.formMode.Mode = formModeNormal
+		if len(m.chat.writeQueue) > 0 {
+			next := m.chat.writeQueue[0]
+			m.chat.writeQueue = m.chat.writeQueue[1:]
+			m.chatShowPendingWrite(next)
+		}
+		return p
+	}
+	for i := range m.chat.writeQueue {
+		if m.chat.writeQueue[i].Generation == gen {
+			p := m.chat.writeQueue[i]
+			m.chat.writeQueue = append(m.chat.writeQueue[:i], m.chat.writeQueue[i+1:]...)
+			return &p
+		}
+	}
+	return nil
+}
+
+func (m *Model) chatShowPendingWrite(p chat.WriteRequest) {
+	m.chat.writePending = &p
+	m.chat.writeConfirmation = yesNoConfirmation("Run assistant SQL write?", p.Statement, "run")
+	m.overlay.formMode.Mode = formModeConfirm
+}
+
+func (m *Model) chatPrunePendingWrites() {
+	var stale []int64
+	if p := m.chat.writePending; p != nil {
+		if run := m.chat.component.RunByGen(p.Generation); run == nil || !run.Loading || run.Canceled || run.PendingWrite == nil {
+			stale = append(stale, p.Generation)
+		}
+	}
+	for _, p := range m.chat.writeQueue {
+		if run := m.chat.component.RunByGen(p.Generation); run == nil || !run.Loading || run.Canceled || run.PendingWrite == nil {
+			stale = append(stale, p.Generation)
+		}
+	}
+	for _, gen := range stale {
+		m.chatTakePendingWrite(gen)
+	}
 }
 
 // chatLayout builds the context snapshot root hands to the chat component
@@ -135,6 +247,9 @@ func (m Model) applyChatEvent(event chat.Event, cmd tea.Cmd) (tea.Model, tea.Cmd
 	case nil:
 		return m, cmd
 	case chat.StatusChanged:
+		if m.ternActive != nil && (strings.HasPrefix(e.Text, "AI: ") || strings.HasPrefix(e.Text, "AI history: ") || e.Text == "AI returned empty response") {
+			m.ternActive.chatError = e.Text
+		}
 		m.setStatus(uikit.SafeText(e.Text))
 		return m, cmd
 	case chat.ClipboardRequested:
@@ -163,14 +278,22 @@ func (m Model) applyChatEvent(event chat.Event, cmd tea.Cmd) (tea.Model, tea.Cmd
 		}
 		return m, tea.Batch(cmd, m.loadSchema())
 	case chat.ConfirmationRequested:
+		run := m.chat.component.RunByGen(e.Generation)
+		if run == nil || run.RoundState == nil || m.chat.component.ReadOnly {
+			return m, func() tea.Msg { return chat.WriteResultMsg{Gen: e.Generation, Err: "writes are unavailable"} }
+		}
 		if m.chat.component.YoloWrites {
 			// YOLO writes skip the dialog: execute directly and reply so
 			// the tool round continues.
 			statement := e.Statement
 			gen := e.Generation
 			db := m.Database
+			ctx := run.RoundState.ChatContext
+			workers := m.chat.workers
 			return m, func() tea.Msg {
-				res, err := db.Execute(context.Background(), statement)
+				res, err := workers.execute(ctx, func(ctx context.Context) (sharedsql.Result, error) {
+					return db.Execute(ctx, statement)
+				})
 				content := ""
 				errStr := ""
 				if err != nil {
@@ -181,9 +304,12 @@ func (m Model) applyChatEvent(event chat.Event, cmd tea.Cmd) (tea.Model, tea.Cmd
 				return chat.WriteResultMsg{Gen: gen, Content: content, Err: errStr}
 			}
 		}
-		m.chat.writePending = &chat.WriteRequest{Statement: e.Statement, Generation: e.Generation, Deadline: time.Now().Add(chat.ToolPhaseTimeout)}
-		m.chat.writeConfirmation = yesNoConfirmation("Run assistant SQL write?", e.Statement, "run")
-		m.overlay.formMode.Mode = formModeConfirm
+		pending := chat.WriteRequest{Statement: e.Statement, Generation: e.Generation, Deadline: run.RoundState.ToolDeadline}
+		if m.chat.writePending == nil {
+			m.chatShowPendingWrite(pending)
+		} else {
+			m.chat.writeQueue = append(m.chat.writeQueue, pending)
+		}
 		return m, nil
 	}
 	return m, cmd

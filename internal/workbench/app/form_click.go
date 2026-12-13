@@ -4,9 +4,9 @@ import (
 	"strings"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/l3aro/perk-workbench/internal/workbench/chat"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // formFieldIndexAt maps a click on a rendered form view to a field index.

@@ -5,37 +5,42 @@ import (
 	"fmt"
 	"strings"
 
-	driver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	driver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
+
+// Constraint names are only unique within a table, so all three listings use
+// constraint OIDs and paired column numbers rather than joining by name.
+const postgresForeignKeysQuery = `
+	SELECT source_schema.nspname, source_table.relname, fk.conname, source_column.attname,
+		target_schema.nspname, target_table.relname, target_column.attname,
+		CASE fk.confdeltype WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' END,
+		CASE fk.confupdtype WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' END
+	FROM pg_catalog.pg_constraint AS fk
+	JOIN pg_catalog.pg_class AS source_table ON source_table.oid = fk.conrelid
+	JOIN pg_catalog.pg_namespace AS source_schema ON source_schema.oid = source_table.relnamespace
+	JOIN pg_catalog.pg_class AS target_table ON target_table.oid = fk.confrelid
+	JOIN pg_catalog.pg_namespace AS target_schema ON target_schema.oid = target_table.relnamespace
+	CROSS JOIN LATERAL unnest(fk.conkey, fk.confkey) WITH ORDINALITY AS fk_columns(source_number, target_number, position)
+	JOIN pg_catalog.pg_attribute AS source_column ON source_column.attrelid = fk.conrelid AND source_column.attnum = fk_columns.source_number
+	JOIN pg_catalog.pg_attribute AS target_column ON target_column.attrelid = fk.confrelid AND target_column.attnum = fk_columns.target_number
+	WHERE fk.contype = 'f'
+		AND (pg_catalog.pg_has_role(source_table.relowner, 'USAGE')
+			OR pg_catalog.has_table_privilege(source_table.oid, 'INSERT, UPDATE, DELETE, REFERENCES')
+			OR pg_catalog.has_any_column_privilege(source_table.oid, 'INSERT, UPDATE, REFERENCES'))`
+
+const postgresForeignKeysOrder = ` ORDER BY source_schema.nspname, source_table.relname, fk.conname, fk_columns.position`
 
 func (s *Service) ListForeignKeys(ctx context.Context, table string) ([]driver.ForeignKeyInfo, error) {
 	schema, name := postgresTableParts(table)
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT constraints.constraint_name, key_columns.column_name, referenced_columns.table_schema, referenced_columns.table_name,
-			referenced_columns.column_name, refs.delete_rule, refs.update_rule
-		FROM information_schema.table_constraints AS constraints
-		JOIN information_schema.key_column_usage AS key_columns
-			ON key_columns.constraint_catalog = constraints.constraint_catalog
-			AND key_columns.constraint_schema = constraints.constraint_schema
-			AND key_columns.constraint_name = constraints.constraint_name
-		JOIN information_schema.referential_constraints AS refs
-			ON refs.constraint_catalog = constraints.constraint_catalog
-			AND refs.constraint_schema = constraints.constraint_schema
-			AND refs.constraint_name = constraints.constraint_name
-		JOIN information_schema.key_column_usage AS referenced_columns
-			ON referenced_columns.constraint_catalog = refs.unique_constraint_catalog
-			AND referenced_columns.constraint_schema = refs.unique_constraint_schema
-			AND referenced_columns.constraint_name = refs.unique_constraint_name
-			AND referenced_columns.ordinal_position = key_columns.position_in_unique_constraint
-		WHERE constraints.constraint_type = 'FOREIGN KEY' AND constraints.table_schema = $1 AND constraints.table_name = $2
-		ORDER BY constraints.constraint_name, key_columns.ordinal_position`, schema, name)
+	rows, err := s.db.QueryContext(ctx, postgresForeignKeysQuery+
+		` AND source_schema.nspname = $1 AND source_table.relname = $2`+postgresForeignKeysOrder, schema, name)
 	if err != nil {
 		return nil, fmt.Errorf("reading foreign keys: %w", err)
 	}
 	foreignKeys := []driver.ForeignKeyInfo{}
 	for rows.Next() {
-		var id, column, referenceSchema, referenceTable, referenceColumn, onDelete, onUpdate string
-		if err := rows.Scan(&id, &column, &referenceSchema, &referenceTable, &referenceColumn, &onDelete, &onUpdate); err != nil {
+		var sourceSchema, sourceTable, id, column, referenceSchema, referenceTable, referenceColumn, onDelete, onUpdate string
+		if err := rows.Scan(&sourceSchema, &sourceTable, &id, &column, &referenceSchema, &referenceTable, &referenceColumn, &onDelete, &onUpdate); err != nil {
 			return nil, closeRows(rows, "scanning foreign keys", err)
 		}
 		if len(foreignKeys) == 0 || foreignKeys[len(foreignKeys)-1].ID != id {
@@ -55,32 +60,15 @@ func (s *Service) ListForeignKeys(ctx context.Context, table string) ([]driver.F
 
 func (s *Service) ListReferencingForeignKeys(ctx context.Context, table string) ([]driver.ReferencingForeignKeyInfo, error) {
 	schema, name := postgresTableParts(table)
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT constraints.table_schema, constraints.table_name, constraints.constraint_name, key_columns.column_name,
-			referenced_columns.column_name, refs.delete_rule, refs.update_rule
-		FROM information_schema.table_constraints AS constraints
-		JOIN information_schema.key_column_usage AS key_columns
-			ON key_columns.constraint_catalog = constraints.constraint_catalog
-			AND key_columns.constraint_schema = constraints.constraint_schema
-			AND key_columns.constraint_name = constraints.constraint_name
-		JOIN information_schema.referential_constraints AS refs
-			ON refs.constraint_catalog = constraints.constraint_catalog
-			AND refs.constraint_schema = constraints.constraint_schema
-			AND refs.constraint_name = constraints.constraint_name
-		JOIN information_schema.key_column_usage AS referenced_columns
-			ON referenced_columns.constraint_catalog = refs.unique_constraint_catalog
-			AND referenced_columns.constraint_schema = refs.unique_constraint_schema
-			AND referenced_columns.constraint_name = refs.unique_constraint_name
-			AND referenced_columns.ordinal_position = key_columns.position_in_unique_constraint
-		WHERE constraints.constraint_type = 'FOREIGN KEY' AND referenced_columns.table_schema = $1 AND referenced_columns.table_name = $2
-		ORDER BY constraints.table_schema, constraints.table_name, constraints.constraint_name, key_columns.ordinal_position`, schema, name)
+	rows, err := s.db.QueryContext(ctx, postgresForeignKeysQuery+
+		` AND target_schema.nspname = $1 AND target_table.relname = $2`+postgresForeignKeysOrder, schema, name)
 	if err != nil {
 		return nil, fmt.Errorf("reading referencing foreign keys: %w", err)
 	}
 	references := []driver.ReferencingForeignKeyInfo{}
 	for rows.Next() {
-		var tableSchema, tableName, id, column, referenceColumn, onDelete, onUpdate string
-		if err := rows.Scan(&tableSchema, &tableName, &id, &column, &referenceColumn, &onDelete, &onUpdate); err != nil {
+		var tableSchema, tableName, id, column, referenceSchema, referenceTable, referenceColumn, onDelete, onUpdate string
+		if err := rows.Scan(&tableSchema, &tableName, &id, &column, &referenceSchema, &referenceTable, &referenceColumn, &onDelete, &onUpdate); err != nil {
 			return nil, closeRows(rows, "scanning referencing foreign keys", err)
 		}
 		foreignTable := sanitizeDisplay(tableSchema + "." + tableName)
@@ -102,26 +90,7 @@ func (s *Service) ListReferencingForeignKeys(ctx context.Context, table string) 
 // ListForeignKeysAll returns every foreign key in the connected database,
 // keyed by the declaring table's qualified name (schema.table).
 func (s *Service) ListForeignKeysAll(ctx context.Context) (map[string][]driver.ForeignKeyInfo, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT constraints.table_schema, constraints.table_name, constraints.constraint_name, key_columns.column_name,
-			referenced_columns.table_schema, referenced_columns.table_name, referenced_columns.column_name,
-			refs.delete_rule, refs.update_rule
-		FROM information_schema.table_constraints AS constraints
-		JOIN information_schema.key_column_usage AS key_columns
-			ON key_columns.constraint_catalog = constraints.constraint_catalog
-			AND key_columns.constraint_schema = constraints.constraint_schema
-			AND key_columns.constraint_name = constraints.constraint_name
-		JOIN information_schema.referential_constraints AS refs
-			ON refs.constraint_catalog = constraints.constraint_catalog
-			AND refs.constraint_schema = constraints.constraint_schema
-			AND refs.constraint_name = constraints.constraint_name
-		JOIN information_schema.key_column_usage AS referenced_columns
-			ON referenced_columns.constraint_catalog = refs.unique_constraint_catalog
-			AND referenced_columns.constraint_schema = refs.unique_constraint_schema
-			AND referenced_columns.constraint_name = refs.unique_constraint_name
-			AND referenced_columns.ordinal_position = key_columns.position_in_unique_constraint
-		WHERE constraints.constraint_type = 'FOREIGN KEY'
-		ORDER BY constraints.table_schema, constraints.table_name, constraints.constraint_name, key_columns.ordinal_position`)
+	rows, err := s.db.QueryContext(ctx, postgresForeignKeysQuery+postgresForeignKeysOrder)
 	if err != nil {
 		return nil, fmt.Errorf("reading foreign keys: %w", err)
 	}

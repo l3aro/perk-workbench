@@ -8,7 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 const (
@@ -123,7 +123,7 @@ func collectRow(values []any) (display, raw []*string) {
 	return display, raw
 }
 
-func collectRows(rows *sql.Rows) (driver.Result, error) {
+func collectRows(rows *sql.Rows, typedBrowse ...bool) (driver.Result, error) {
 	columns, err := rows.Columns()
 	if err != nil {
 		return driver.Result{}, closeRows(rows, "reading result columns", err)
@@ -155,6 +155,13 @@ func collectRows(rows *sql.Rows) (driver.Result, error) {
 		display, raw := collectRow(values)
 		result.Rows = append(result.Rows, display)
 		result.UntruncatedRows = append(result.UntruncatedRows, raw)
+		if len(typedBrowse) > 0 && typedBrowse[0] {
+			typed := make([]driver.Value, len(values))
+			for index, value := range values {
+				typed[index] = mysqlBrowseValue(value, result.ColumnTypes[index])
+			}
+			result.TypedRows = append(result.TypedRows, typed)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return driver.Result{}, closeRows(rows, "iterating result rows", err)

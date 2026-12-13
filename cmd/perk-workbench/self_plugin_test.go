@@ -10,11 +10,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
 	"github.com/l3aro/perk-workbench/internal/drivers/mongodb"
 	"github.com/l3aro/perk-workbench/internal/drivers/mysql"
 	"github.com/l3aro/perk-workbench/internal/drivers/postgres"
 	"github.com/l3aro/perk-workbench/internal/drivers/sqlite"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func TestSelfPluginFactoriesAdvertiseFamily(t *testing.T) {

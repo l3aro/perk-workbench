@@ -1,10 +1,10 @@
 package connection
 
 import (
-	"charm.land/bubbles/v2/list"
 	"github.com/l3aro/perk-workbench/internal/database"
 	"github.com/l3aro/perk-workbench/internal/workbench/profile"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/list"
 )
 
 // RecentProfile adapts a persisted connection profile to the profiles

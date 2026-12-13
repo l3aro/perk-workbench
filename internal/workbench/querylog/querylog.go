@@ -19,11 +19,15 @@ import (
 
 // Entry is one recorded query execution.
 type Entry struct {
-	StartedAt time.Time
-	Statement string
-	Duration  time.Duration
-	Message   string
-	Status    string // "success", "failed", "canceled"
+	// ExecutionGeneration identifies the in-process database service that
+	// executed this entry. It is deliberately not persisted; loaded entries
+	// have unknown provenance and cannot be directly replayed.
+	ExecutionGeneration uint64
+	StartedAt           time.Time
+	Statement           string
+	Duration            time.Duration
+	Message             string
+	Status              string // "success", "failed", "canceled"
 	// Language is the backend statement language (e.g. "redis") when the
 	// backend supplied it; empty for legacy entries.
 	Language string

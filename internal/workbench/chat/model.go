@@ -13,15 +13,15 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/textarea"
-	"charm.land/bubbles/v2/viewport"
-	tea "charm.land/bubbletea/v2"
 	"charm.land/glamour/v2"
-	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/l3aro/perk-workbench/internal/ai"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/textarea"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/viewport"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
+	"github.com/l3aro/perk-workbench/third_party/huh"
 )
 
 // Client is the AI provider the assistant talks to. The root injects it
@@ -210,7 +210,8 @@ type Run struct {
 	// delta that edits or shrinks the buffer can safely fall back to a
 	// whole-buffer render.
 	stream       streamCache
-	StreamBuffer string // accumulated streaming content
+	StreamBuffer string          // accumulated streaming content
+	PersistDone  <-chan struct{} // previous assistant message persistence, if still in flight
 	Loading      bool
 	Canceled     bool
 	Cancel       context.CancelFunc

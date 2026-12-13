@@ -1,8 +1,8 @@
 package uikit
 
 import (
-	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/l3aro/perk-workbench/third_party/huh"
 )
 
 // FormTheme is the shared huh theme derived from the active palette.

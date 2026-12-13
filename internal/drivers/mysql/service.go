@@ -10,7 +10,7 @@ import (
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
-	driver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	driver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 const validationCacheLimit = 128
@@ -552,7 +552,7 @@ func (s *Service) BrowseTable(ctx context.Context, name string, options driver.B
 	if err != nil {
 		return driver.Result{}, fmt.Errorf("browsing table: %w", err)
 	}
-	result, err := collectRows(rows)
+	result, err := collectRows(rows, true)
 	if err != nil {
 		return driver.Result{}, err
 	}
@@ -560,6 +560,7 @@ func (s *Service) BrowseTable(ctx context.Context, name string, options driver.B
 	if result.HasMore {
 		result.Rows = result.Rows[:options.Limit]
 		result.UntruncatedRows = result.UntruncatedRows[:options.Limit]
+		result.TypedRows = result.TypedRows[:options.Limit]
 	}
 	return result, nil
 }

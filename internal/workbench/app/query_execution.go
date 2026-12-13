@@ -3,18 +3,20 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/core"
 	"github.com/l3aro/perk-workbench/internal/database/plugin"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 type querySucceededMsg struct {
 	requestID    uint64
+	generation   uint64
 	statement    string
 	startedAt    time.Time
 	result       sharedsql.Result
@@ -22,16 +24,19 @@ type querySucceededMsg struct {
 }
 
 type queryFailedMsg struct {
-	requestID uint64
-	statement string
-	startedAt time.Time
-	err       error
+	requestID  uint64
+	generation uint64
+	statement  string
+	startedAt  time.Time
+	err        error
 }
 
 type queryCanceledMsg struct {
-	requestID uint64
-	statement string
-	startedAt time.Time
+	requestID  uint64
+	generation uint64
+	statement  string
+	startedAt  time.Time
+	result     sharedsql.Result
 }
 
 func (m Model) startQuery() (tea.Model, tea.Cmd) {
@@ -58,12 +63,12 @@ func (m Model) startQueryStatementContext(ctx context.Context, statement string,
 		}
 		result, err := exec(query.Context, query.Statement)
 		if err == nil {
-			return querySucceededMsg{requestID: query.RequestID, statement: query.Statement, startedAt: startedAt, result: result, reloadSchema: reloadSchema}
+			return querySucceededMsg{requestID: query.RequestID, generation: m.serviceGeneration, statement: query.Statement, startedAt: startedAt, result: result, reloadSchema: reloadSchema}
 		}
-		if errors.Is(err, context.Canceled) {
-			return queryCanceledMsg{requestID: query.RequestID, statement: query.Statement, startedAt: startedAt}
+		if errors.Is(err, context.Canceled) && !errors.Is(err, plugin.ErrOutcomeUnknown) {
+			return queryCanceledMsg{requestID: query.RequestID, generation: m.serviceGeneration, statement: query.Statement, startedAt: startedAt}
 		}
-		return queryFailedMsg{requestID: query.RequestID, statement: query.Statement, startedAt: startedAt, err: err}
+		return queryFailedMsg{requestID: query.RequestID, generation: m.serviceGeneration, statement: query.Statement, startedAt: startedAt, err: err}
 	}
 }
 
@@ -113,17 +118,17 @@ func (m Model) updateQuerySuccess(message querySucceededMsg) (tea.Model, tea.Cmd
 	if !m.Workflow.MatchesQuery(message.requestID) {
 		return m, nil
 	}
-	canceled, quit := m.Workflow.FinishQuery()
-	var appendCmd tea.Cmd
-	if canceled {
-		appendCmd = m.appendQueryLog(queryLogEntry{StartedAt: message.startedAt, Statement: message.statement, Duration: time.Since(message.startedAt), Message: "canceled", Status: "canceled", Replayable: true})
-	} else {
-		m.setResults(message.result)
-		if message.statement != "" && len(message.result.Rows) > 0 {
-			m.queryLog.results.SetCursor(0)
-		}
-		appendCmd = m.appendQueryLog(queryLogEntry{StartedAt: message.startedAt, Statement: message.statement, Duration: message.result.Duration, Message: queryLogMessage(message.statement, message.result.RowsAffected, len(message.result.Rows)), Status: "success", Replayable: true})
+	_, quit := m.Workflow.FinishQuery()
+	m.setResults(message.result)
+	if message.statement != "" && len(message.result.Rows) > 0 {
+		m.queryLog.results.SetCursor(0)
 	}
+	statement := writeLogStatement(message.statement, message.result)
+	entry := withStatementMetadata(queryLogEntry{ExecutionGeneration: message.generation, StartedAt: message.startedAt, Statement: statement, Duration: message.result.Duration, Message: queryLogMessage(statement, message.result.RowsAffected, len(message.result.Rows)), Status: "success"}, message.result.StatementMetadata)
+	if entry.Sensitive {
+		m.queryLog.history = slices.DeleteFunc(m.queryLog.history, func(statement string) bool { return statement == message.statement })
+	}
+	appendCmd := m.appendQueryLog(entry)
 	if quit {
 		return m, tea.Sequence(appendCmd, tea.Quit)
 	}
@@ -152,7 +157,13 @@ func (m Model) updateQueryFailure(message queryFailedMsg) (tea.Model, tea.Cmd) {
 		hint = pluginErr.Hint
 		suggested = pluginErr.SuggestedStatement
 	}
-	appendCmd := m.appendQueryLog(queryLogEntry{StartedAt: message.startedAt, Statement: message.statement, Duration: time.Since(message.startedAt), Message: message.err.Error(), Status: "failed", Replayable: true, Hint: hint, SuggestedStatement: suggested})
+	unknown := errors.Is(message.err, plugin.ErrOutcomeUnknown)
+	generation := message.generation
+	if unknown {
+		// Do not offer a one-click retry when the statement might have committed.
+		generation = 0
+	}
+	appendCmd := m.appendQueryLog(queryLogEntry{ExecutionGeneration: generation, StartedAt: message.startedAt, Statement: message.statement, Duration: time.Since(message.startedAt), Message: message.err.Error(), Status: "failed", Replayable: !unknown, Hint: hint, SuggestedStatement: suggested})
 	m.chat.component.LastFailedQuery = message.statement
 	m.chat.component.LastFailedError = message.err.Error()
 	if quit {
@@ -183,7 +194,11 @@ func (m Model) updateQueryCanceled(message queryCanceledMsg) (tea.Model, tea.Cmd
 		return m, nil
 	}
 	_, quit := m.Workflow.FinishQuery()
-	appendCmd := m.appendQueryLog(queryLogEntry{StartedAt: message.startedAt, Statement: message.statement, Duration: time.Since(message.startedAt), Message: "canceled", Status: "canceled", Replayable: true})
+	entry := withStatementMetadata(queryLogEntry{ExecutionGeneration: message.generation, StartedAt: message.startedAt, Statement: writeLogStatement(message.statement, message.result), Duration: time.Since(message.startedAt), Message: "canceled", Status: "canceled"}, message.result.StatementMetadata)
+	if entry.Sensitive {
+		m.queryLog.history = slices.DeleteFunc(m.queryLog.history, func(statement string) bool { return statement == message.statement })
+	}
+	appendCmd := m.appendQueryLog(entry)
 	if quit {
 		return m, tea.Sequence(appendCmd, tea.Quit)
 	}

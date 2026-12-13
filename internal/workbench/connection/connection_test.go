@@ -13,6 +13,31 @@ import (
 	"github.com/l3aro/perk-workbench/internal/workbench/profile"
 )
 
+func TestRecordRejectsCollisionWithAnotherProfile(t *testing.T) {
+	first, err := profile.NewID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := profile.NewID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := New()
+	model.Path = filepath.Join(t.TempDir(), "profiles.json")
+	model.SetProfiles([]profile.Profile{
+		{ID: first, Driver: DriverSQLite, Name: "first", Target: "first.db"},
+		{ID: second, Driver: DriverSQLite, Name: "second", Target: "second.db"},
+	})
+	model.LoadValues(model.Profiles[0])
+	model.Form.Values.Target = "second.db"
+	if _, err := model.Record("second.db", false); err == nil {
+		t.Fatal("record silently replaced another profile")
+	}
+	if len(model.Profiles) != 2 || model.Profiles[1].ID != second {
+		t.Fatal("collision changed the profile list")
+	}
+}
+
 func TestForm_buildsMySQLDSNWithTLSMode(t *testing.T) {
 	form := NewForm()
 	form.Values.Plugin, form.Values.Driver, form.Values.Host, form.Values.Port = "mysql", DriverMySQL, "127.0.0.1", "3306"

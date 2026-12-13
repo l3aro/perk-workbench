@@ -3,8 +3,8 @@ package app
 import (
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestFormMode_normalSQLTextDoesNotMutateHuhValue(t *testing.T) {

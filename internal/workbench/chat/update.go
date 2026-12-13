@@ -1,10 +1,10 @@
 package chat
 
 import (
-	tea "charm.land/bubbletea/v2"
-	"charm.land/huh/v2"
 	"github.com/l3aro/perk-workbench/internal/ai"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
+	"github.com/l3aro/perk-workbench/third_party/huh"
 )
 
 // Update handles the chat messages and pane input. The root routes every
@@ -105,8 +105,8 @@ func (cm *Model) Update(msg tea.Msg, layout uikit.Layout, keys uikit.KeyMatcher,
 		return *cm, nil, nil
 	case StreamMsg:
 		run := cm.Runs[message.ConversationID]
-		if run == nil {
-			return *cm, nil, nil // conversation deleted or never registered
+		if run == nil || (message.Gen != 0 && (message.Gen != run.Gen || !run.Loading)) {
+			return *cm, nil, nil // conversation deleted, finished, or superseded
 		}
 		if message.Err != nil {
 			if run.RoundState != nil {
@@ -201,11 +201,16 @@ func (cm *Model) Update(msg tea.Msg, layout uikit.Layout, keys uikit.KeyMatcher,
 					Agent:   response.Agent,
 					Content: content,
 				}
-				cmd := func() tea.Msg {
-					err := history.AppendMessage(cm.baseContext(), scope, cid, historyMsg)
-					return PersistMsg{Err: err}
-				}
-				return *cm, event, cmd
+				done := make(chan struct{})
+				result := make(chan error, 1)
+				run.PersistDone = done
+				persistCtx := cm.baseContext()
+				go func() {
+					err := history.AppendMessage(persistCtx, scope, cid, historyMsg)
+					result <- err
+					close(done)
+				}()
+				return *cm, event, func() tea.Msg { return PersistMsg{Err: <-result} }
 			}
 			return *cm, event, nil
 		}
@@ -215,8 +220,9 @@ func (cm *Model) Update(msg tea.Msg, layout uikit.Layout, keys uikit.KeyMatcher,
 		}
 		ch := message.Ch
 		cid := run.ConversationID
+		gen := message.Gen
 		return *cm, nil, func() tea.Msg {
-			return ReadStreamEvent(ch, cid)
+			return readTurnStreamEvent(ch, cid, gen)
 		}
 	case ResponseMsg:
 		run := cm.Runs[message.ConversationID]
@@ -248,8 +254,8 @@ func (cm *Model) Update(msg tea.Msg, layout uikit.Layout, keys uikit.KeyMatcher,
 
 	case ToolStartMsg:
 		run := cm.Runs[message.State.ConversationID]
-		if run == nil || message.Gen != run.Gen {
-			return *cm, nil, nil // stale or deleted
+		if run == nil || message.Gen != run.Gen || !run.Loading || run.Canceled {
+			return *cm, nil, nil // stale, canceled, or deleted
 		}
 		run.RoundState = &message.State
 		run.Messages = message.State.Messages
@@ -265,8 +271,8 @@ func (cm *Model) Update(msg tea.Msg, layout uikit.Layout, keys uikit.KeyMatcher,
 
 	case ToolPhaseExpiredMsg:
 		run := cm.RunByGen(message.Gen)
-		if run == nil {
-			return *cm, nil, nil // stale
+		if run == nil || !run.Loading || run.Canceled {
+			return *cm, nil, nil // stale or canceled
 		}
 		if message.State != nil {
 			run.resetRenderCache()
@@ -282,22 +288,22 @@ func (cm *Model) Update(msg tea.Msg, layout uikit.Layout, keys uikit.KeyMatcher,
 
 	case ToolContinueMsg:
 		run := cm.RunByGen(message.Gen)
-		if run == nil || run.RoundState == nil {
+		if run == nil || !run.Loading || run.Canceled || run.RoundState == nil {
 			return *cm, nil, nil
 		}
 		return cm.ProcessNextToolCall(ctx, run)
 
 	case WriteResultMsg:
 		run := cm.RunByGen(message.Gen)
-		if run == nil {
-			return *cm, nil, nil // stale
+		if run == nil || !run.Loading || run.Canceled {
+			return *cm, nil, nil // stale or canceled
 		}
 		return cm.HandleWriteResult(ctx, run, message)
 
 	case ToolResultMsg:
 		run := cm.RunByGen(message.Gen)
-		if run == nil {
-			return *cm, nil, nil // stale
+		if run == nil || !run.Loading || run.Canceled {
+			return *cm, nil, nil // stale or canceled
 		}
 		return cm.HandleToolResult(ctx, run, message)
 	}

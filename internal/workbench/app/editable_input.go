@@ -1,8 +1,8 @@
 package app
 
 import (
-	"charm.land/huh/v2"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	"github.com/l3aro/perk-workbench/third_party/huh"
 )
 
 // editableInput is the shared huh text-input wrapper from the UI contract

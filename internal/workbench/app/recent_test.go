@@ -9,12 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/l3aro/perk-workbench/internal/database"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/connection"
 	"github.com/l3aro/perk-workbench/internal/workbench/profile"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestConnectionProfiles_persistUnnamedSQLiteTargets(t *testing.T) {

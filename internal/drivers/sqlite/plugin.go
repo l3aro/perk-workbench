@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func validationError(err error) error {

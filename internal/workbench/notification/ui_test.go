@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/ultraviolet/screen"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/l3aro/perk-workbench/internal/log"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // testLayout is the 100x24 screen snapshot the component tests drive.

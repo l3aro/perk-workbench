@@ -80,14 +80,26 @@ type sessionProxy struct {
 	sessionID uint64
 	info      sharedsql.DatabaseInfo
 	closeOnce sync.Once
+	mu        sync.Mutex
+	closed    bool
+	nextCall  uint64
+	calls     map[uint64]context.CancelFunc
+	active    sync.WaitGroup
 }
 
-// Close is idempotent: the first call sends the perk/v1/close RPC under a
-// background 5-second timeout and unregisters the session from the
-// loader; later calls return nil.
+// Close prevents new operations, cancels and joins in-flight calls, then
+// sends the perk/v1/close RPC and unregisters the session. Later calls return
+// nil.
 func (p *sessionProxy) Close() error {
 	var err error
 	p.closeOnce.Do(func() {
+		p.mu.Lock()
+		p.closed = true
+		for _, cancel := range p.calls {
+			cancel()
+		}
+		p.mu.Unlock()
+		p.active.Wait()
 		ctx, cancel := context.WithTimeout(context.Background(), shortCallTimeout)
 		defer cancel()
 		err = p.client.Call(ctx, methodClose, sessionParams{SessionID: p.sessionID}, &struct{}{})
@@ -100,6 +112,27 @@ func (p *sessionProxy) Close() error {
 func (p *sessionProxy) Info() sharedsql.DatabaseInfo { return p.info }
 
 func (p *sessionProxy) call(ctx context.Context, method string, params any, result any) error {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return fmt.Errorf("%s: plugin session closed", method)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	if p.calls == nil {
+		p.calls = make(map[uint64]context.CancelFunc)
+	}
+	id := p.nextCall
+	p.nextCall++
+	p.calls[id] = cancel
+	p.active.Add(1)
+	p.mu.Unlock()
+	defer func() {
+		cancel()
+		p.mu.Lock()
+		delete(p.calls, id)
+		p.mu.Unlock()
+		p.active.Done()
+	}()
 	return p.client.Call(ctx, method, params, result)
 }
 
@@ -248,7 +281,36 @@ func (p *sessionProxy) BrowseTable(ctx context.Context, table string, options sh
 	if err != nil {
 		return result, err
 	}
+	result.RequireTypedRows = true
+	// A JSON number may already have been rounded by a JavaScript plugin.
+	// Integer Browse identities must use the decimal-string representation.
+	for i := range result.TypedRows {
+		for j := range result.TypedRows[i] {
+			if !safeBrowseIdentity(result.TypedRows[i][j]) {
+				result.TypedRows[i][j] = sharedsql.Value{Kind: sharedsql.ValueDefault}
+			}
+		}
+	}
 	return result, checkStatementMetadata(methodBrowseTable, result.Statement, result.StatementMetadata)
+}
+
+// safeBrowseIdentity rejects JSON integer numbers even when nested: any
+// number may already have been rounded by a JavaScript plugin.
+func safeBrowseIdentity(value sharedsql.Value) bool {
+	if value.Kind == sharedsql.ValueInteger {
+		return false
+	}
+	for _, element := range value.Array {
+		if !safeBrowseIdentity(element) {
+			return false
+		}
+	}
+	for _, element := range value.Object {
+		if !safeBrowseIdentity(element.Value) {
+			return false
+		}
+	}
+	return true
 }
 
 // checkStatementMetadata rejects orphan statement metadata at the plugin

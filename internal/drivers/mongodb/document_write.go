@@ -8,7 +8,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 // WriteCapabilities reports MongoDB's document-write capability: relaxed

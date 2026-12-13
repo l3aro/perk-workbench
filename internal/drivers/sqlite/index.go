@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	plugindriver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	plugindriver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func (s *Service) ListIndexes(ctx context.Context, table string) ([]plugindriver.IndexInfo, error) {

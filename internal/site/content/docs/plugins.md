@@ -494,7 +494,7 @@ A JSON-RPC notification (no `id`) indicating the user canceled a running query (
     ]
     ```
 - **`perk/v1/list_indexes`** / **`perk/v1/list_indexes_all`**: Returns index definitions.
-- **`perk/v1/list_foreign_keys`** / **`perk/v1/list_referencing_foreign_keys`** / **`perk/v1/list_foreign_keys_all`**: Returns foreign key definitions.
+- **`perk/v1/list_foreign_keys`** / **`perk/v1/list_referencing_foreign_keys`** / **`perk/v1/list_foreign_keys_all`**: Returns foreign key definitions. A definition may include `reference_schema`, the referenced database or schema when known separately from `reference_table`. Older plugins may omit it; omission does not mean the referenced table is in the declaring table's namespace. This read-only metadata does not change foreign-key write requests.
 
 ### 9. Table browsing (`perk/v1/browse_table`)
 

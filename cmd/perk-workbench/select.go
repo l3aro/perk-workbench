@@ -6,10 +6,10 @@ import (
 	"io"
 	"strings"
 
-	"charm.land/huh/v2"
 	"github.com/l3aro/perk-workbench/internal/database"
 	"github.com/l3aro/perk-workbench/internal/workbench/connection"
 	"github.com/l3aro/perk-workbench/internal/workbench/profile"
+	"github.com/l3aro/perk-workbench/third_party/huh"
 )
 
 // errNoConnections reports that --select found no usable saved profile:

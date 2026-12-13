@@ -3,7 +3,7 @@ package app
 import (
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestKeybindings_defaults_include_all_commands(t *testing.T) {

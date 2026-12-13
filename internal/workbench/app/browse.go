@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/browse"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // browseLayout builds the layout snapshot root hands to the browse
@@ -173,11 +173,17 @@ func (m *Model) openBrowseForm() tea.Cmd {
 		m.setStatus("select a row")
 		return nil
 	}
-	form, err := browse.NewForm(m.browse.component.Result.Columns, m.browse.component.Result.Rows[row], m.schema.component.Structure.Columns)
+	raw, primary, err := browse.PrepareWriteRow(m.browse.component.Result, row, m.schema.component.Structure.Columns)
 	if err != nil {
 		m.setStatus(safeText(err.Error()))
 		return nil
 	}
+	key, err := browse.WriteKeyValues(m.browse.component.Result, row, raw, primary)
+	if err != nil {
+		m.setStatus(safeText(err.Error()))
+		return nil
+	}
+	form := browse.NewFormWithKey(m.browse.component.Result.Columns, raw, primary, key)
 	m.browse.component.Form = form
 	m.overlay.formMode.ButtonsFocused = false
 	m.browse.component.Form.Keybindings = m.keybindings

@@ -1,0 +1,436 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"net"
+	"strings"
+	"time"
+
+	"github.com/l3aro/perk-workbench/internal/database"
+	"github.com/l3aro/perk-workbench/internal/workbench/connection"
+	"github.com/l3aro/perk-workbench/internal/workbench/profile"
+	"github.com/l3aro/perk-workbench/internal/workbench/ternview"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
+)
+
+type ternConnectionRequestMsg struct {
+	session uint64
+	ctx     context.Context
+	request ternview.ConnectionRequest
+}
+type ternConnectionTestResult struct {
+	session, requestID uint64
+	target             string
+	err                error
+}
+
+func runtimeSendConnection(runtime *TernRuntime, s *ternSessionState, ctx context.Context, request ternview.ConnectionRequest) {
+	if ctx.Err() != nil || s.ctx.Err() != nil {
+		return
+	}
+	runtime.program.Send(ternConnectionRequestMsg{session: s.id, ctx: ctx, request: request})
+}
+
+func (m Model) ternConnectionSnapshot() *ternview.ConnectionSnapshot {
+	s := m.ternActive
+	if s == nil {
+		return nil
+	}
+	out := &ternview.ConnectionSnapshot{Open: s.connectionOpen, Connected: m.Database != nil, Locked: m.noQuit, Busy: s.connectionBusy, Accepted: s.connectionAccepted, Message: s.connectionMessage, Confirm: s.connectionConfirm, RequestID: s.connectionRequestID, Selected: -1}
+	v := m.connection.component.Form.Values
+	for i, p := range m.connection.component.Profiles {
+		secrets := append(targetPasswords(p.Target), p.Pass, profile.ResolveSecretRef(p.Pass))
+		if spec, ok := database.ByPlugin(p.Plugin); ok && spec.Form != nil {
+			for _, field := range spec.Form.Fields {
+				if field.Kind == database.FormPassword {
+					value := p.Extras[field.Key]
+					secrets = append(secrets, value, profile.ResolveSecretRef(value))
+				}
+			}
+		}
+		out.Profiles = append(out.Profiles, ternview.ConnectionProfile{ID: p.ID, Name: safeText(redactCredentials(p.Name, secrets)), Driver: string(p.Driver)})
+		if p.ID == v.ID {
+			out.Selected = i
+		}
+	}
+	plugins := database.FormPlugins()
+	plugin := ternview.ConnectionField{Key: "plugin", Label: "Plugin", Value: v.Plugin}
+	for _, spec := range plugins {
+		plugin.Options = append(plugin.Options, spec.PluginID)
+	}
+	out.Fields = append(out.Fields, plugin, ternview.ConnectionField{Key: "name", Label: "Name", Value: v.Name})
+	if spec, ok := database.ByPlugin(v.Plugin); ok && spec.Form != nil {
+		for _, f := range spec.Form.Fields {
+			field := ternview.ConnectionField{Key: f.Key, Label: f.Title, Secret: f.Kind == database.FormPassword, Picker: v.Driver == connection.DriverSQLite && f.Key == "target"}
+			value := nativeConnectionValue(v, f.Key)
+			if (f.Key == "target" || f.Key == "database") && (len(targetPasswords(value)) > 0 || v.Undecryptable["target"] != "") {
+				field.Secret = true
+			}
+			if v.Undecryptable[f.Key] != "" {
+				field.Secret = true
+			}
+			for _, option := range f.Options {
+				field.Options = append(field.Options, option.Label)
+				if option.Value == value {
+					value = option.Label
+				}
+			}
+			if !field.Secret {
+				field.Value = value
+			}
+			out.Fields = append(out.Fields, field)
+		}
+	}
+	readOnly := "No"
+	if v.ReadOnly || m.readOnlyForced {
+		readOnly = "Yes"
+	}
+	out.Fields = append(out.Fields, ternview.ConnectionField{Key: "read_only", Label: "Read only", Value: readOnly, Options: []string{"No", "Yes"}, ReadOnly: m.readOnlyForced})
+	return out
+}
+
+func nativeConnectionValue(v *connection.FormValues, key string) string {
+	switch key {
+	case "host":
+		return v.Host
+	case "port":
+		return v.Port
+	case "username":
+		return v.User
+	case "password":
+		return v.Pass
+	case "target", "database":
+		return v.Target
+	case "tls":
+		if v.Driver == connection.DriverMySQL {
+			return string(v.MySQLTLS)
+		}
+		return string(v.PostgreSQLTLS)
+	default:
+		return v.Extras[key]
+	}
+}
+
+func (m *Model) ternApplyConnectionValues(values map[string]string) {
+	v := m.connection.component.Form.Values
+	plugin := ""
+	if id, ok := values["plugin"]; ok && id != v.Plugin {
+		if spec, found := database.ByPlugin(id); found && spec.Form != nil {
+			plugin = id
+		}
+	}
+	if value, ok := values["name"]; ok {
+		v.Name = value
+	}
+	if value, ok := values["read_only"]; ok {
+		v.ReadOnly = value == "Yes" || m.readOnlyForced
+	}
+	spec, ok := database.ByPlugin(v.Plugin)
+	if !ok || spec.Form == nil {
+		if plugin != "" {
+			m.connection.component.Form.SelectPlugin(plugin)
+		}
+		return
+	}
+	for _, field := range spec.Form.Fields {
+		value, present := values[field.Key]
+		if !present {
+			continue
+		}
+		for _, option := range field.Options {
+			if option.Label == value {
+				value = option.Value
+				break
+			}
+		}
+		switch field.Key {
+		case "host":
+			v.Host = value
+		case "port":
+			v.Port = value
+		case "username":
+			v.User = value
+		case "password":
+			v.Pass = value
+		case "target", "database":
+			v.Target = value
+		case "tls":
+			if v.Driver == connection.DriverMySQL {
+				v.MySQLTLS = connection.MySQLTLS(value)
+			} else {
+				v.PostgreSQLTLS = connection.PostgreSQLTLS(value)
+			}
+		default:
+			if v.Extras == nil {
+				v.Extras = make(map[string]string)
+			}
+			v.Extras[field.Key] = value
+		}
+	}
+	if plugin != "" {
+		m.connection.component.Form.SelectPlugin(plugin)
+	}
+}
+
+func (m Model) nativeConnectionConflict() bool {
+	form := m.connection.component.Form
+	candidate := form.Profile()
+	for _, saved := range m.connection.component.Profiles {
+		if saved.ID != form.Values.ID && connection.Same(saved, candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m Model) nativeConnectionInsecureRemote() bool {
+	v := m.connection.component.Form.Values
+	switch v.Driver {
+	case connection.DriverMySQL:
+		if v.MySQLTLS == connection.MySQLTLSVerify || v.MySQLTLS == connection.MySQLTLSSkipVerify {
+			return false
+		}
+	case connection.DriverPostgreSQL:
+		if v.PostgreSQLTLS == connection.PostgreSQLTLSVerifyFull || v.PostgreSQLTLS == connection.PostgreSQLTLSEncrypt {
+			return false
+		}
+	default:
+		return false
+	}
+	host := strings.TrimSpace(m.connection.component.Form.HostValue())
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return false
+	}
+	return true
+}
+
+func ternConnectionHash(request ternview.ConnectionRequest) [32]byte {
+	data, _ := json.Marshal(struct {
+		Action, ProfileID string
+		Values            map[string]string
+	}{request.Action, request.ProfileID, request.Values})
+	return sha256.Sum256(data)
+}
+
+func (m Model) ternConnectionRequest(message ternConnectionRequestMsg) (tea.Model, tea.Cmd) {
+	s := m.ternActive
+	if s == nil || s.id != message.session || message.ctx.Err() != nil || message.request.RequestID <= s.connectionRequestID {
+		return m, nil
+	}
+	r := message.request
+	if s.connectionBusy && r.Action != "close" && r.Action != "cancel" {
+		return m, nil
+	}
+	s.connectionRequestID = r.RequestID
+	if r.Action != "connect" && r.Action != "delete" && r.Action != "test" {
+		s.connectionConfirm = ""
+	}
+	s.connectionMessage = ""
+	s.connectionAccepted = true
+	switch r.Action {
+	case "open":
+		s.connectionOpen = true
+	case "close", "cancel":
+		if s.connectionCancel != nil {
+			s.connectionCancel()
+			s.connectionCancel = nil
+			s.connectionBusy = false
+			if m.reconnectPending || m.State == stateOpening {
+				m.openTag++
+				m.ReadOnly = s.connectionPreviousReadOnly
+				m.connectionPlugin = s.connectionPreviousPlugin
+				m.reconnectPending = false
+				if m.Database == nil {
+					m.State = stateConnection
+				}
+			}
+		}
+		if m.Database != nil {
+			s.connectionOpen = false
+		}
+	case "new":
+		m.connection.component.Form = connection.NewForm()
+		m.connection.component.Form.Values.ReadOnly = m.readOnlyForced || appConfig.ReadOnly
+	case "select":
+		for _, p := range m.connection.component.Profiles {
+			if p.ID == r.ProfileID {
+				m.connection.component.LoadValues(p)
+				break
+			}
+		}
+	case "change":
+		m.ternApplyConnectionValues(r.Values)
+	case "delete", "connect":
+		if r.Action == "connect" {
+			m.ternApplyConnectionValues(r.Values)
+			if err := m.connection.component.Form.Validate(); err != nil {
+				s.connectionAccepted = false
+				s.connectionMessage = safeText(err.Error())
+				return m, nil
+			}
+			if m.nativeConnectionConflict() {
+				s.connectionAccepted = false
+				s.connectionMessage = "Another connection profile already uses this name or target"
+				return m, nil
+			}
+		}
+		hash := ternConnectionHash(r)
+		if !r.Confirmed || s.connectionConfirm == "" || s.connectionConfirmHash != hash {
+			s.connectionConfirmHash = hash
+			if r.Action == "delete" {
+				s.connectionConfirm = "Delete this connection profile?"
+			} else if m.nativeConnectionInsecureRemote() {
+				s.connectionConfirm = "This remote connection does not use TLS. Credentials and data may be exposed. Connect anyway?"
+			} else {
+				s.connectionConfirm = "Connect using these settings?"
+			}
+			return m, nil
+		}
+		s.connectionConfirm = ""
+		if r.Action == "delete" {
+			previous := m.connection.component.Profiles
+			profiles := make([]profile.Profile, 0, len(previous))
+			found := false
+			for _, p := range previous {
+				if p.ID == r.ProfileID {
+					found = true
+				} else {
+					profiles = append(profiles, p)
+				}
+			}
+			if !found {
+				s.connectionAccepted = false
+				s.connectionMessage = "Connection profile not found"
+				return m, nil
+			}
+			m.connection.component.SetProfiles(profiles)
+			if err := m.connection.component.Save(); err != nil {
+				m.connection.component.SetProfiles(previous)
+				s.connectionAccepted = false
+				s.connectionMessage = safeText(err.Error())
+			} else if m.connection.component.Form.Values.ID == r.ProfileID {
+				m.connection.component.Form = connection.NewForm()
+			}
+			return m, nil
+		}
+		s.connectionPreviousReadOnly = m.ReadOnly
+		s.connectionPreviousPlugin = m.connectionPlugin
+		s.connectionNextReadOnly = m.readOnlyForced || m.connection.component.Form.Values.ReadOnly
+		m.connectionPlugin = m.connection.component.Form.Values.Plugin
+		target := m.connection.component.ConnectionTarget()
+		m.openTag++
+		if m.Database != nil {
+			m.reconnectPending = true
+		} else {
+			m.BeginOpening(target, "opening connection")
+			m.connection.component.Form.Focus = connectionFocusForm
+		}
+		s.connectionBusy = true
+		ctx, cancel := context.WithCancel(message.ctx)
+		s.connectionCancel = cancel
+		tag, pluginID, reconnect := m.openTag, m.connectionPlugin, m.Database != nil
+		runtime := m.ternRuntime
+		return m, func() tea.Msg {
+			if !runtime.beginConnectionOpen() {
+				return databaseOpenedMsg{pluginID: pluginID, requested: target, err: context.Canceled, reconnect: reconnect, openTag: tag}
+			}
+			defer runtime.openWorkers.Done()
+			opened, err := m.openDatabase(ctx, pluginID, target)
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			var pending *ternPendingOpen
+			if err == nil && opened.Service != nil {
+				pending = runtime.retainConnectionOpen(opened.Service)
+				if pending == nil {
+					err = context.Canceled
+				}
+			}
+			if err != nil && opened.Service != nil {
+				_ = opened.Service.Close()
+				opened.Service = nil
+			}
+			return databaseOpenedMsg{pluginID: pluginID, requested: target, target: opened.Target, service: opened.Service, info: opened.Info, objects: opened.Objects, queryLanguage: opened.QueryLanguage, workspace: opened.Workspace, err: err, reconnect: reconnect, openTag: tag, nativeOpen: pending}
+		}
+	case "save", "test":
+		m.ternApplyConnectionValues(r.Values)
+		if err := m.connection.component.Form.Validate(); err != nil {
+			s.connectionAccepted = false
+			s.connectionMessage = safeText(err.Error())
+			return m, nil
+		}
+		if m.nativeConnectionConflict() {
+			s.connectionAccepted = false
+			s.connectionMessage = "Another connection profile already uses this name or target"
+			return m, nil
+		}
+		if r.Action == "test" && m.nativeConnectionInsecureRemote() {
+			hash := ternConnectionHash(r)
+			if !r.Confirmed || s.connectionConfirm == "" || s.connectionConfirmHash != hash {
+				s.connectionConfirmHash = hash
+				s.connectionConfirm = "This remote connection does not use TLS. Credentials and data may be exposed. Test anyway?"
+				return m, nil
+			}
+		}
+		s.connectionConfirm = ""
+		target := m.connection.component.ConnectionTarget()
+		if r.Action == "save" {
+			if _, err := m.connection.component.RecordDistinct(target, m.readOnlyForced || m.connection.component.Form.Values.ReadOnly); err != nil {
+				s.connectionAccepted = false
+				s.connectionMessage = safeText(err.Error())
+			} else {
+				s.connectionMessage = "Connection profile saved"
+			}
+			return m, nil
+		}
+		ctx, cancel := context.WithTimeout(message.ctx, 5*time.Second)
+		s.connectionCancel = cancel
+		s.connectionBusy = true
+		session, id, plugin := s.id, r.RequestID, m.connection.component.Form.Values.Plugin
+		runtime := m.ternRuntime
+		return m, func() tea.Msg {
+			defer cancel()
+			if !runtime.beginConnectionOpen() {
+				return ternConnectionTestResult{session: session, requestID: id, target: target, err: context.Canceled}
+			}
+			defer runtime.openWorkers.Done()
+			opened, err := m.openDatabase(ctx, plugin, target)
+			if opened.Service != nil {
+				err = errors.Join(err, opened.Service.Close())
+			}
+			if ctx.Err() != nil {
+				err = errors.Join(err, ctx.Err())
+			}
+			return ternConnectionTestResult{session: session, requestID: id, target: target, err: err}
+		}
+	}
+	return m, nil
+}
+
+func (m Model) ternConnectionTestFinished(result ternConnectionTestResult) (tea.Model, tea.Cmd) {
+	s := m.ternActive
+	if s == nil || s.id != result.session || s.connectionRequestID != result.requestID || !s.connectionBusy {
+		return m, nil
+	}
+	s.connectionBusy = false
+	s.connectionCancel = nil
+	if result.err != nil {
+		s.connectionAccepted = false
+		s.connectionMessage = safeText(redactCredentials(result.err.Error(), m.connectionSecrets(result.target)))
+		return m, nil
+	}
+	if _, err := m.connection.component.RecordDistinct(result.target, m.readOnlyForced || m.connection.component.Form.Values.ReadOnly); err != nil {
+		s.connectionAccepted = false
+		s.connectionMessage = safeText(err.Error())
+	} else {
+		s.connectionMessage = "Connection test succeeded"
+	}
+	return m, nil
+}

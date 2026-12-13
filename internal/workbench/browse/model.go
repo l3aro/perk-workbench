@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	"charm.land/bubbles/v2/table"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/table"
 )
 
 // uikitBrowsePageSizeDefault is the built-in browse page size used before
@@ -243,6 +243,16 @@ func RowValuePreview(value sharedsql.Value) string {
 		return "DEFAULT"
 	case sharedsql.ValueNull:
 		return "NULL"
+	case sharedsql.ValueInteger:
+		return strconv.FormatInt(value.Integer, 10)
+	case sharedsql.ValueFloat:
+		return strconv.FormatFloat(value.Float, 'g', -1, 64)
+	case sharedsql.ValueBytes:
+		return fmt.Sprintf("X'%X'", value.Bytes)
+	case sharedsql.ValueSQLiteText:
+		return strconv.Quote(string(value.Bytes))
+	case sharedsql.ValueSQLiteReal, sharedsql.ValueIntegerText:
+		return value.String
 	default:
 		return strconv.Quote(value.String)
 	}

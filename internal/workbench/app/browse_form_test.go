@@ -3,15 +3,16 @@ package app
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/browse"
 	"github.com/l3aro/perk-workbench/internal/workbench/notification"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestBrowseForm_enterOpensSelectedRow(t *testing.T) {
@@ -22,6 +23,205 @@ func TestBrowseForm_enterOpensSelectedRow(t *testing.T) {
 
 	if !model.browse.component.Form.Active() || model.browse.component.Form.Form == nil || model.browse.component.Form.Values.Fields[1] != "first" {
 		t.Fatalf("browse form = %#v, status = %q, want selected row", model.browse.component.Form, model.Status)
+	}
+}
+
+func TestBrowseWritesUseRawRow(t *testing.T) {
+	model := readyBrowseModel(t)
+	model.schema.component.Structure.Columns[1].PrimaryKey = 2
+	model.browse.component.Result.Rows = [][]*string{{stringPointer("short"), stringPointer("display")}}
+	model.browse.component.Result.UntruncatedRows = [][]*string{{stringPointer("full key"), stringPointer("full value")}}
+
+	_ = model.openBrowseForm()
+	if got := model.browse.component.Form.Values.Fields; !slices.Equal(got, []string{"full key", "full value"}) {
+		t.Fatalf("form values = %q, want raw values", got)
+	}
+
+	writer := &recordingDeleteService{}
+	model.Database = writer
+	message := model.deleteRow()().(deleteRowMsg)
+	if message.err != nil {
+		t.Fatal(message.err)
+	}
+	want := []sharedsql.RowValue{
+		{Name: "id", Value: sharedsql.Value{Kind: sharedsql.ValueString, String: "full key"}},
+		{Name: "name", Value: sharedsql.Value{Kind: sharedsql.ValueString, String: "full value"}},
+	}
+	if !reflect.DeepEqual(writer.key, want) {
+		t.Fatalf("delete key = %#v, want %#v", writer.key, want)
+	}
+	if !strings.Contains(message.statement, "full key") || !strings.Contains(message.statement, "full value") {
+		t.Fatalf("delete preview = %q, want raw key values", message.statement)
+	}
+}
+
+func TestBrowseWritesRejectIncompleteIdentity(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		mutate func(*Model)
+	}{
+		{"missing raw row", func(m *Model) { m.browse.component.Result.UntruncatedRows = nil }},
+		{"incomplete raw row", func(m *Model) { m.browse.component.Result.UntruncatedRows[0] = []*string{stringPointer("1")} }},
+		{"null key", func(m *Model) { m.browse.component.Result.UntruncatedRows[0][0] = nil }},
+		{"missing composite key", func(m *Model) {
+			m.schema.component.Structure.Columns = append(m.schema.component.Structure.Columns, sharedsql.ColumnInfo{Name: "other", PrimaryKey: 2})
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			model := readyBrowseModel(t)
+			test.mutate(&model)
+			writer := &recordingDeleteService{}
+			model.Database = writer
+
+			_ = model.openBrowseForm()
+			if model.browse.component.Form.Active() {
+				t.Fatal("opened form with incomplete identity")
+			}
+			message := model.deleteRow()().(deleteRowMsg)
+			if message.err == nil || writer.called {
+				t.Fatalf("delete error = %v, writer called = %v", message.err, writer.called)
+			}
+		})
+	}
+}
+
+type recordingDeleteService struct {
+	browseWriteService
+	called bool
+	key    []sharedsql.RowValue
+}
+
+func (s *recordingDeleteService) DeleteRow(_ context.Context, _ string, key []sharedsql.RowValue) (sharedsql.Result, error) {
+	s.called = true
+	s.key = key
+	return sharedsql.Result{RowsAffected: 1}, nil
+}
+
+func (s *recordingDeleteService) UpdateRow(_ context.Context, _ string, key, _ []sharedsql.RowValue) (sharedsql.Result, error) {
+	s.called = true
+	s.key = key
+	return sharedsql.Result{RowsAffected: 1}, nil
+}
+
+func TestBrowseTypedIdentityUsedForWrites(t *testing.T) {
+	for _, value := range []sharedsql.Value{
+		{Kind: sharedsql.ValueInteger, Integer: 1},
+		{Kind: sharedsql.ValueIntegerText, String: "9223372036854775807"},
+		{Kind: sharedsql.ValueFloat, Float: 1.25},
+		{Kind: sharedsql.ValueSQLiteReal, String: "+Inf"},
+		{Kind: sharedsql.ValueBytes, Bytes: []byte("1")},
+		{Kind: sharedsql.ValueSQLiteText, Bytes: []byte{'1', 0xff}},
+	} {
+		t.Run(string(value.Kind), func(t *testing.T) {
+			model := readyBrowseModel(t)
+			model.browse.component.Result.TypedRows = [][]sharedsql.Value{{value, {Kind: sharedsql.ValueSQLiteText, Bytes: []byte("first")}}}
+			writer := &recordingDeleteService{}
+			model.Database = writer
+			want := []sharedsql.RowValue{{Name: "id", Value: value}}
+
+			_ = model.openBrowseForm()
+			model.browse.component.Form.Values.Fields[1] = "changed"
+			if msg := model.updateBrowseRow()().(browseRowUpdatedMsg); msg.err != nil || !reflect.DeepEqual(writer.key, want) {
+				t.Fatalf("form update error = %v, key = %#v, want %#v", msg.err, writer.key, want)
+			}
+
+			writer.called = false
+			model.browse.component.SelectedColumn = 1
+			_ = model.openCellEditor()
+			if model.browse.component.CellEditor == nil {
+				t.Fatalf("cell editor unavailable: %s", model.Status)
+			}
+			if msg := model.executeCellUpdate()().(cellEditorUpdatedMsg); msg.err != nil || !reflect.DeepEqual(writer.key, want) || !writer.called {
+				t.Fatalf("cell update error = %v, key = %#v, want %#v", msg.err, writer.key, want)
+			}
+
+			writer.called = false
+			if msg := model.deleteRow()().(deleteRowMsg); msg.err != nil || !reflect.DeepEqual(writer.key, want) || !writer.called {
+				t.Fatalf("delete error = %v, key = %#v, want %#v", msg.err, writer.key, want)
+			}
+		})
+	}
+}
+
+func TestBrowseTypedCompositeIdentityUsesOriginalValues(t *testing.T) {
+	model := readyBrowseModel(t)
+	model.schema.component.Structure.Columns[1].PrimaryKey = 2
+	model.browse.component.Result.RequireTypedRows = true
+	model.browse.component.Result.TypedRows = [][]sharedsql.Value{{
+		{Kind: sharedsql.ValueBytes, Bytes: []byte("1")},
+		{Kind: sharedsql.ValueSQLiteText, Bytes: []byte("first")},
+	}}
+	writer := &recordingDeleteService{}
+	model.Database = writer
+	want := []sharedsql.RowValue{
+		{Name: "id", Value: sharedsql.Value{Kind: sharedsql.ValueBytes, Bytes: []byte("1")}},
+		{Name: "name", Value: sharedsql.Value{Kind: sharedsql.ValueSQLiteText, Bytes: []byte("first")}},
+	}
+	_ = model.openBrowseForm()
+	model.browse.component.Form.Values.Fields[1] = "replacement"
+	if msg := model.updateBrowseRow()().(browseRowUpdatedMsg); msg.err != nil || !reflect.DeepEqual(writer.key, want) {
+		t.Fatalf("update error = %v, key = %#v, want original %#v", msg.err, writer.key, want)
+	}
+	if msg := model.deleteRow()().(deleteRowMsg); msg.err != nil || !reflect.DeepEqual(writer.key, want) {
+		t.Fatalf("delete error = %v, key = %#v, want %#v", msg.err, writer.key, want)
+	}
+}
+
+func TestBrowseRejectsTypedNullIdentity(t *testing.T) {
+	for _, index := range []int{0, 1} {
+		t.Run(fmt.Sprintf("key-%d", index), func(t *testing.T) {
+			model := readyBrowseModel(t)
+			if index == 1 {
+				model.schema.component.Structure.Columns[1].PrimaryKey = 2
+			}
+			model.browse.component.Result.UntruncatedRows[0][index] = nil
+			typed := []sharedsql.Value{{Kind: sharedsql.ValueInteger, Integer: 1}, {Kind: sharedsql.ValueString, String: "first"}}
+			typed[index] = sharedsql.Value{Kind: sharedsql.ValueNull}
+			model.browse.component.Result.TypedRows = [][]sharedsql.Value{typed}
+			model.browse.component.Result.RequireTypedRows = true
+			writer := &recordingDeleteService{}
+			model.Database = writer
+			_ = model.openBrowseForm()
+			if model.browse.component.Form.Active() {
+				t.Fatal("opened form with NULL primary key")
+			}
+			model.browse.component.SelectedColumn = 1
+			_ = model.openCellEditor()
+			if model.browse.component.CellEditor != nil {
+				t.Fatal("opened cell editor with NULL primary key")
+			}
+			if msg := model.deleteRow()().(deleteRowMsg); msg.err == nil || writer.called {
+				t.Fatalf("delete error = %v, writer called = %v", msg.err, writer.called)
+			}
+		})
+	}
+}
+
+func TestBrowseRejectsIncompleteTypedIdentity(t *testing.T) {
+	for _, typed := range [][][]sharedsql.Value{
+		nil,
+		{},
+		{{{Kind: sharedsql.ValueInteger, Integer: 1}}},
+		{{{}, {Kind: sharedsql.ValueString, String: "first"}}},
+		{{{Kind: sharedsql.ValueNull}, {Kind: sharedsql.ValueString, String: "first"}}},
+	} {
+		model := readyBrowseModel(t)
+		model.browse.component.Result.TypedRows = typed
+		model.browse.component.Result.RequireTypedRows = true
+		writer := &recordingDeleteService{}
+		model.Database = writer
+		_ = model.openBrowseForm()
+		if model.browse.component.Form.Active() {
+			t.Fatal("opened form without a complete typed identity")
+		}
+		model.browse.component.SelectedColumn = 1
+		_ = model.openCellEditor()
+		if model.browse.component.CellEditor != nil {
+			t.Fatal("opened cell editor without a complete typed identity")
+		}
+		if msg := model.deleteRow()().(deleteRowMsg); msg.err == nil || writer.called {
+			t.Fatalf("delete error = %v, writer called = %v", msg.err, writer.called)
+		}
 	}
 }
 
@@ -503,7 +703,8 @@ func readyBrowseModel(t *testing.T) Model {
 	}
 	updated, _ := model.Update(tableInfoMsg{table: "items", columns: []sharedsql.ColumnInfo{{Name: "id", Type: "INTEGER", PrimaryKey: 1}, {Name: "name", Type: "TEXT", Nullable: true}}})
 	model = updated.(Model)
-	updated, _ = model.Update(browseTableMsg{table: "items", page: 0, result: sharedsql.Result{Columns: []string{"id", "name"}, Rows: [][]*string{{stringPointer("1"), stringPointer("first")}, {stringPointer("2"), stringPointer("second")}}}})
+	rows := [][]*string{{stringPointer("1"), stringPointer("first")}, {stringPointer("2"), stringPointer("second")}}
+	updated, _ = model.Update(browseTableMsg{table: "items", page: 0, result: sharedsql.Result{Columns: []string{"id", "name"}, Rows: rows, UntruncatedRows: rows}})
 	model = updated.(Model)
 	model.browse.component.Table.SetCursor(0)
 	return model

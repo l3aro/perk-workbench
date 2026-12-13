@@ -194,6 +194,22 @@ func (h *pluginHelper) handleRequest(id uint64, method string, params json.RawMe
 		if method == methodExecute || method == methodExecuteReadOnly {
 			os.Exit(3)
 		}
+	case "ignore_cancel":
+		if method == methodExecute {
+			h.markerLine(fmt.Sprintf("execute %d", id))
+			for {
+				frame, err := readFrame(h.reader)
+				if err != nil {
+					time.Sleep(time.Hour)
+					continue
+				}
+				var incoming notification
+				if json.Unmarshal(frame, &incoming) == nil && incoming.Method == methodCancel {
+					h.markerLine("cancel")
+					time.Sleep(time.Hour)
+				}
+			}
+		}
 	case "block_execute":
 		if method == methodExecute || method == methodExecuteReadOnly {
 			h.markerLine(fmt.Sprintf("execute %d", id))
@@ -317,7 +333,20 @@ func (h *pluginHelper) resultFor(method string, params json.RawMessage) any {
 		methodCreateForeignKey, methodReplaceForeignKey, methodDropForeignKey,
 		methodAlterColumn, methodDropColumn, methodAddColumn:
 		return struct{}{}
-	case methodExecute, methodExecuteReadOnly, methodBrowseTable:
+	case methodBrowseTable:
+		if raw := os.Getenv("PERK_PLUGIN_BROWSE_TYPED_ROWS"); raw != "" {
+			var typed [][]sharedsql.Value
+			if err := json.Unmarshal([]byte(raw), &typed); err != nil {
+				panic(err)
+			}
+			return sharedsql.Result{
+				Columns:   []string{"unsafe", "exact"},
+				Rows:      [][]*string{{strPtr("unsafe"), strPtr("exact")}},
+				TypedRows: typed,
+			}
+		}
+		fallthrough
+	case methodExecute, methodExecuteReadOnly:
 		return sharedsql.Result{
 			Columns:           []string{"name"},
 			Rows:              [][]*string{{strPtr("widgets")}},
@@ -345,6 +374,9 @@ func (h *pluginHelper) resultFor(method string, params json.RawMessage) any {
 	case methodListIndexes:
 		return []sharedsql.IndexInfo{}
 	case methodListForeignKeys:
+		if raw := os.Getenv("PERK_PLUGIN_FOREIGN_KEYS"); raw != "" {
+			return json.RawMessage(raw)
+		}
 		return []sharedsql.ForeignKeyInfo{}
 	case methodListReferencingForeignKeys:
 		return []sharedsql.ReferencingForeignKeyInfo{}

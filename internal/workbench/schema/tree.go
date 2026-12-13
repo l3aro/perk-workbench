@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/harmonica"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // TreeAnimFrame is the tick rate of the sidebar accordion animation; it

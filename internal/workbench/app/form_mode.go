@@ -1,9 +1,9 @@
 package app
 
 import (
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/workbench/chat"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // The modal form-mode controller is a shared UI contract: the type and its

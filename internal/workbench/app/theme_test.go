@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/l3aro/perk-workbench/internal/ai"
+	"github.com/l3aro/perk-workbench/third_party/huh"
 )
 
 func TestPaletteThemeCommandsApplySharedPalette(t *testing.T) {

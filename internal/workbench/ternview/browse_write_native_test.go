@@ -1,0 +1,142 @@
+package ternview
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
+	"github.com/stencil-hq/tern-sdk/go/tern"
+)
+
+func writePage() Snapshot {
+	id, name := "1", "one"
+	return Snapshot{
+		Columns:         []string{"id", "name"},
+		RawRows:         [][]*string{{&id, &name}},
+		Rows:            [][]string{{id, name}},
+		BrowseWriteInfo: &BrowseWriteInfo{Enabled: true, Columns: []BrowseColumn{{Name: "id", Type: "INTEGER", PrimaryKey: 1}, {Name: "name", Type: "TEXT", Nullable: true}}},
+		BrowseKeys: []BrowseRowKey{{
+			{Name: "id", Value: sharedsql.Value{Kind: sharedsql.ValueIntegerText, String: "1"}},
+		}},
+	}
+}
+
+func newWriteViewer(t *testing.T, page Snapshot, execute BrowseWriteFunc) *viewer {
+	t.Helper()
+	v := newViewer(Snapshot{
+		Schema: []SchemaItem{{Name: "items", Database: "main", Kind: "table"}},
+		Browse: func(context.Context, SchemaItem, sharedsql.BrowseOptions) (Snapshot, bool, error) {
+			return page, false, nil
+		},
+		BrowseWrite: execute,
+	})
+	ctx := context.Background()
+	if !v.startBrowse(ctx) {
+		t.Fatal("browse did not start")
+	}
+	v.finishBrowse(<-v.browseDone)
+	return v
+}
+
+func TestBrowseWriteInsertUsesDefaultsAndTypedValues(t *testing.T) {
+	var got BrowseWriteRequest
+	v := newWriteViewer(t, writePage(), func(_ context.Context, request BrowseWriteRequest) BrowseWriteResult {
+		got = request
+		return BrowseWriteResult{Status: "ok", Changed: 1}
+	})
+	ctx := context.Background()
+	v.browseRow, v.browseCol = 0, 1
+	if changed, _ := v.input(ctx, nil, &tern.Action{ID: "main.browse.write-insert"}); !changed || v.browseWrite == nil {
+		t.Fatal("insert did not open")
+	}
+	// The id field stays on DEFAULT; only the name column gets a value.
+	// Tern delivers typing in a native field as keys, not edits.
+	v.input(ctx, nil, &tern.Focus{ID: "main.browse.write-field-1"})
+	for _, r := range "widget" {
+		v.input(ctx, nil, tern.Key{Name: string(r), Text: string(r)})
+	}
+	v.input(ctx, nil, &tern.Action{ID: "main.browse.write-review"})
+	if !v.browseWrite.Confirming {
+		t.Fatalf("write did not reach confirmation: %#v", v.browseWrite)
+	}
+	v.input(ctx, nil, &tern.Action{ID: "main.browse.write-confirm"})
+	result := <-v.browseWriteDone
+	if result.result.Err != nil {
+		t.Fatalf("write failed: %v", result.result.Err)
+	}
+	v.finishBrowseWrite(ctx, result)
+	<-v.browseDone
+	if len(got.Key) != 0 || got.Action != "insert" {
+		t.Fatalf("request = %#v, want insert without a key", got)
+	}
+	if len(got.Values) != 1 || got.Values[0].Name != "name" || got.Values[0].Value.Kind != sharedsql.ValueString || got.Values[0].Value.String != "widget" {
+		t.Fatalf("values = %#v", got.Values)
+	}
+	if v.browseWrite != nil {
+		t.Fatal("write form stayed open after success")
+	}
+}
+
+func TestBrowseWriteEditCellCarriesTypedKeyAndNull(t *testing.T) {
+	var got BrowseWriteRequest
+	v := newWriteViewer(t, writePage(), func(_ context.Context, request BrowseWriteRequest) BrowseWriteResult {
+		got = request
+		return BrowseWriteResult{Changed: 1}
+	})
+	ctx := context.Background()
+	v.browseRow, v.browseCol = 0, 1
+	if changed, _ := v.input(ctx, nil, &tern.Action{ID: "main.browse.write-edit"}); !changed || v.browseWrite == nil {
+		t.Fatal("edit did not open")
+	}
+	if v.browseWrite.Values[0] != "one" {
+		t.Fatalf("edit value = %q", v.browseWrite.Values[0])
+	}
+	v.input(ctx, nil, &tern.Action{ID: "main.browse.write-null-0"})
+	v.input(ctx, nil, &tern.Action{ID: "main.browse.write-review"})
+	v.input(ctx, nil, &tern.Action{ID: "main.browse.write-confirm"})
+	result := <-v.browseWriteDone
+	if result.result.Err != nil {
+		t.Fatalf("write failed: %v", result.result.Err)
+	}
+	v.finishBrowseWrite(ctx, result)
+	<-v.browseDone
+	if got.Action != "update" || len(got.Key) != 1 || got.Key[0].Name != "id" || got.Key[0].Value.Kind != sharedsql.ValueIntegerText || got.Key[0].Value.String != "1" {
+		t.Fatalf("key = %#v", got.Key)
+	}
+	if len(got.Values) != 1 || got.Values[0].Name != "name" || got.Values[0].Value.Kind != sharedsql.ValueNull {
+		t.Fatalf("values = %#v", got.Values)
+	}
+}
+
+func TestBrowseWriteDeleteKeepsFormOnFailure(t *testing.T) {
+	v := newWriteViewer(t, writePage(), func(context.Context, BrowseWriteRequest) BrowseWriteResult {
+		return BrowseWriteResult{Err: errors.New("constraint failed")}
+	})
+	ctx := context.Background()
+	v.browseRow = 0
+	if changed, _ := v.input(ctx, nil, &tern.Action{ID: "main.browse.write-delete"}); !changed || v.browseWrite == nil || !v.browseWrite.Confirming {
+		t.Fatal("delete did not ask for confirmation")
+	}
+	v.input(ctx, nil, &tern.Action{ID: "main.browse.write-confirm"})
+	result := <-v.browseWriteDone
+	v.finishBrowseWrite(ctx, result)
+	if v.browseWrite == nil || v.browseWrite.Err != "constraint failed" {
+		t.Fatalf("failure did not keep the form: %#v", v.browseWrite)
+	}
+	if v.browseWrite.Saving {
+		t.Fatal("form stayed in the saving state after a failure")
+	}
+}
+
+func TestBrowseWriteReadOnlyHasNoActions(t *testing.T) {
+	page := writePage()
+	page.BrowseWriteInfo = &BrowseWriteInfo{ReadOnly: true, Reason: "connection is read-only"}
+	v := newWriteViewer(t, page, func(context.Context, BrowseWriteRequest) BrowseWriteResult {
+		t.Fatal("read-only view executed a write")
+		return BrowseWriteResult{}
+	})
+	if v.openBrowseInsert() || v.openBrowseEdit() || v.openBrowseDelete() {
+		t.Fatal("read-only browse opened a write form")
+	}
+}

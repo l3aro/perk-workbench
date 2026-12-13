@@ -1,9 +1,9 @@
 package uikit
 
 import (
-	"charm.land/bubbles/v2/textinput"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/textinput"
 )
 
 type filterInputRowKey struct {

@@ -5,12 +5,12 @@ import (
 	"slices"
 	"strings"
 
-	"charm.land/bubbles/v2/table"
-	"charm.land/bubbles/v2/textinput"
-	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/table"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/textinput"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // columnTitles are the modal table's columns in display order; entryRow

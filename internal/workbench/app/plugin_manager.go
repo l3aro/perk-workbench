@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/database/plugin"
 	"github.com/l3aro/perk-workbench/internal/log"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // Plugin manager views, in the order the user walks them.
@@ -62,6 +62,9 @@ type pluginManager struct {
 	statusCursor int
 	// restartConfirm is the open restart confirmation dialog.
 	restartConfirm *confirmationDialog
+	// inspectConfirm gates the preview inspect, which executes the
+	// untrusted executable, behind an explicit warning.
+	inspectConfirm *confirmationDialog
 }
 
 // pluginAddPreview is the declarative trust preview shown before
@@ -156,8 +159,13 @@ func newPluginManager() *pluginManager {
 // hash lifecycle as the CLI preview, asynchronously. A pinned
 // executable whose bytes drifted is refused before anything spawns.
 func (m Model) pluginPreviewCmd(entry string) tea.Cmd {
+	return m.pluginPreviewCmdContext(m.appContext, entry)
+}
+
+// pluginPreviewCmdContext is pluginPreviewCmd bound to a caller-owned
+// context so a native inspection can be cancelled.
+func (m Model) pluginPreviewCmdContext(appCtx context.Context, entry string) tea.Cmd {
 	configPath := m.configPath
-	appCtx := m.appContext
 	return func() tea.Msg {
 		path, digest, err := inspectPluginForPreview(configPath, entry)
 		if err != nil {
@@ -206,12 +214,29 @@ func (m Model) pluginPreviewCmd(entry string) tea.Cmd {
 // is the plugin pinned atomically. It returns the persisted state in
 // the message; the model goroutine applies it.
 func (m Model) pluginApproveCmd(entry, previewDigest string) tea.Cmd {
+	return m.pluginApproveCmdContext(m.appContext, entry, previewDigest)
+}
+
+// pluginApproveCmdContext binds the approve lifecycle to a caller-owned
+// context. The digest is re-verified both before and after the inspect
+// lifecycle so changed bytes are never executed for approval: inspecting
+// runs the executable, so a mismatch must be detected before the spawn.
+func (m Model) pluginApproveCmdContext(appCtx context.Context, entry, previewDigest string) tea.Cmd {
 	configPath := m.configPath
-	appCtx := m.appContext
 	return func() tea.Msg {
 		path, digest, err := inspectPluginForPreview(configPath, entry)
 		if err != nil {
 			return pluginApproveMsg{err: err}
+		}
+		before := digest
+		if before == "" {
+			before, err = plugin.SHA256File(path)
+			if err != nil {
+				return pluginApproveMsg{err: err}
+			}
+		}
+		if !strings.EqualFold(before, previewDigest) {
+			return pluginApproveMsg{err: fmt.Errorf("executable changed since preview (sha256 %s); review the preview and approve again", before)}
 		}
 		ctx, cancel := context.WithTimeout(appCtx, pluginInspectTimeout)
 		defer cancel()
@@ -219,14 +244,15 @@ func (m Model) pluginApproveCmd(entry, previewDigest string) tea.Cmd {
 		if result.Phase != plugin.PhaseOK {
 			return pluginApproveMsg{err: fmt.Errorf("%s: %s", result.Phase, result.Error)}
 		}
-		if digest == "" {
-			digest, err = plugin.SHA256File(path)
-			if err != nil {
-				return pluginApproveMsg{err: err}
-			}
+		digest, err = plugin.SHA256File(path)
+		if err != nil {
+			return pluginApproveMsg{err: err}
 		}
 		if !strings.EqualFold(digest, previewDigest) {
-			return pluginApproveMsg{err: fmt.Errorf("executable changed since preview (sha256 %s); review the preview and approve again", digest)}
+			return pluginApproveMsg{err: fmt.Errorf("executable changed during inspection (sha256 %s); review the preview and approve again", digest)}
+		}
+		if err := appCtx.Err(); err != nil {
+			return pluginApproveMsg{err: err}
 		}
 		plugins, _, err := savePlugin(configPath, path, digest)
 		if err != nil {
@@ -335,6 +361,21 @@ func (m Model) updatePluginManager(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// The inspect confirmation owns every input while visible.
+	if manager.inspectConfirm != nil {
+		completed, action := manager.inspectConfirm.Update(message, m.layout.width, m.layout.height)
+		if !completed {
+			return m, nil
+		}
+		manager.inspectConfirm = nil
+		if action != "inspect" {
+			return m, nil
+		}
+		manager.busy = true
+		manager.err = ""
+		return m, m.pluginPreviewCmd(string(manager.input))
+	}
+
 	// The restart confirmation dialog owns every input while visible.
 	if manager.restartConfirm != nil {
 		completed, action := manager.restartConfirm.Update(message, m.layout.width, m.layout.height)
@@ -414,9 +455,9 @@ func (m Model) updatePluginManager(message tea.Msg) (tea.Model, tea.Cmd) {
 			manager.view = pluginViewMenu
 		case tea.KeyEnter:
 			if len(manager.input) > 0 {
-				manager.busy = true
-				manager.err = ""
-				return m, m.pluginPreviewCmd(string(manager.input))
+				// Inspecting spawns the executable, so warn before any
+				// untrusted code runs.
+				manager.inspectConfirm = yesNoConfirmation("Inspect plugin executable?", "This runs "+string(manager.input)+". Only continue for plugins you trust.", "inspect")
 			}
 		case tea.KeyBackspace:
 			if len(manager.input) > 0 {

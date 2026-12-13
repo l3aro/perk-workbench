@@ -7,13 +7,13 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"charm.land/bubbles/v2/list"
-	"charm.land/bubbles/v2/table"
-	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/list"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/table"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestResize_wide_and_compact_focus_layout(t *testing.T) {

@@ -2,12 +2,13 @@ package mongodb
 
 import (
 	"reflect"
+	"regexp"
 	"testing"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func TestFormatValue(t *testing.T) {
@@ -252,7 +253,7 @@ func TestDocumentsResult_binaryCell(t *testing.T) {
 }
 
 func TestBrowseFilter(t *testing.T) {
-	query := browseFilter([]driver.BrowseFilter{
+	query, err := browseFilter([]driver.BrowseFilter{
 		{Column: "borough", Operator: browseFilterEqual, Value: "Bronx"},
 		{Column: "score", Operator: browseFilterGreaterEqual, Value: "7"},
 		{Column: "name", Operator: browseFilterLike, Value: "Morris%"},
@@ -260,13 +261,16 @@ func TestBrowseFilter(t *testing.T) {
 		{Column: "owner", Operator: browseFilterPattern, Value: "rez_*_"},
 		{Column: "style", Operator: browseFilterNotPattern, Value: "x?"},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if query["borough"] != "Bronx" {
 		t.Errorf("borough = %#v", query["borough"])
 	}
 	if query["score"].(bson.M)["$gte"] != int64(7) {
 		t.Errorf("score = %#v, want numeric comparison", query["score"])
 	}
-	if query["name"].(bson.M)["$regex"] != "Morris.*" {
+	if query["name"].(bson.M)["$regex"] != `(?s)\AMorris.*\z` {
 		t.Errorf("name = %#v", query["name"])
 	}
 	if query["cuisine"] != nil {
@@ -280,14 +284,62 @@ func TestBrowseFilter(t *testing.T) {
 	}
 }
 
+func TestBrowseFilterNumericAndTextValues(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  any
+	}{
+		{"12abc", "12abc"},
+		{"1.5 items", "1.5 items"},
+		{"1.5", 1.5},
+		{"-3", float64(-3)},
+		{" 7 ", int64(7)},
+		{"", ""},
+	} {
+		query, err := browseFilter([]driver.BrowseFilter{{Column: "value", Operator: browseFilterEqual, Value: tc.value}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := query["value"]; got != tc.want {
+			t.Errorf("filter %q = %#v, want %#v", tc.value, got, tc.want)
+		}
+	}
+}
+
+func TestBrowseFilterRejectsUnknownOperator(t *testing.T) {
+	_, err := browseFilter([]driver.BrowseFilter{{Column: "name", Operator: "unknown", Value: "test"}})
+	if err == nil {
+		t.Fatal("unknown operator silently removed the filter")
+	}
+}
+
+func TestLikeRegexMatchesWholeValue(t *testing.T) {
+	for _, tc := range []struct {
+		pattern string
+		value   string
+		match   bool
+	}{
+		{"cat", "cat", true},
+		{"cat", "bobcat", false},
+		{"cat", "cats", false},
+		{"a%b", "a\nb", true},
+		{"a_b", "a\nb", true},
+		{"a.b", "axb", false},
+	} {
+		if got := regexp.MustCompile(likeRegex(tc.pattern)).MatchString(tc.value); got != tc.match {
+			t.Errorf("LIKE %q matching %q = %t, want %t", tc.pattern, tc.value, got, tc.match)
+		}
+	}
+}
+
 func TestLikeRegex_escapesSpecialCharacters(t *testing.T) {
 	for _, test := range []struct {
 		pattern string
 		want    string
 	}{
-		{pattern: "A%", want: "A.*"},
-		{pattern: "A_B", want: "A.B"},
-		{pattern: "a.b", want: `a\.b`},
+		{pattern: "A%", want: `(?s)\AA.*\z`},
+		{pattern: "A_B", want: `(?s)\AA.B\z`},
+		{pattern: "a.b", want: `(?s)\Aa\.b\z`},
 	} {
 		if got := likeRegex(test.pattern); got != test.want {
 			t.Errorf("likeRegex(%q) = %q, want %q", test.pattern, got, test.want)

@@ -5,11 +5,11 @@ import (
 	"strings"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/clipboard"
 	"github.com/l3aro/perk-workbench/internal/database/plugin"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/querylog"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // queryLogPersistedMsg reports completion of an asynchronous query-log write.

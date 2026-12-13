@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sync"
 	"sync/atomic"
@@ -15,16 +16,16 @@ import (
 )
 
 // Client is a bounded concurrent JSON-RPC client for one plugin child.
-// Requests and cancel notifications share one write mutex; responses are
+// Requests and cancel notifications share one write gate; responses are
 // routed to pending calls by id; any protocol violation or child death
 // terminates the client, failing every pending call.
 type Client struct {
 	cmd    *exec.Cmd
-	stdin  io.WriteCloser
+	stdin  deadlineWriter
 	stdout io.Reader
 	drain  *stderrDrain // bounded stderr retention for diagnostics
 
-	writeMu sync.Mutex // serializes all writes to stdin
+	writeGate chan struct{} // serializes complete frames on stdin
 
 	mu       sync.Mutex
 	pending  map[uint64]*pendingCall
@@ -65,6 +66,12 @@ type callResult struct {
 	err    error
 }
 
+// deadlineWriter is the pollable write end of the plugin's stdin pipe.
+type deadlineWriter interface {
+	io.WriteCloser
+	SetWriteDeadline(time.Time) error
+}
+
 // TerminalError marks a plugin-terminal failure: the child exited or
 // the perk/v1 protocol died. Every pending call fails with it and later
 // calls return it immediately, so callers can distinguish a dead
@@ -97,19 +104,24 @@ func wrapTerminal(err error) error {
 // for diagnostics; one reader goroutine serves responses.
 func spawn(path string, args ...string) (*Client, error) {
 	cmd := exec.Command(path, args...)
-	stdin, err := cmd.StdinPipe()
+	childStdin, stdin, err := pluginStdinPipe()
 	if err != nil {
 		return nil, err
 	}
+	defer childStdin.Close()
+	cmd.Stdin = childStdin
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		stdin.Close()
 		return nil, err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
+		stdin.Close()
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		stdin.Close()
 		return nil, err
 	}
 	client := &Client{
@@ -118,6 +130,7 @@ func spawn(path string, args ...string) (*Client, error) {
 		stdout:     stdout,
 		drain:      &stderrDrain{},
 		pending:    map[uint64]*pendingCall{},
+		writeGate:  make(chan struct{}, 1),
 		done:       make(chan struct{}),
 		path:       path,
 		pid:        cmd.Process.Pid,
@@ -269,11 +282,58 @@ func (c *Client) SetPlugin(name string) {
 	c.mu.Unlock()
 }
 
-// Call performs one request and unmarshals the result into result. The
-// caller's context cancels the operation: a perk/v1/cancel notification
-// is sent to the plugin and a late response is discarded. Result-shape
-// mismatches are operation errors, never terminal.
+// ErrOutcomeUnknown indicates that a sent plugin mutation may have completed
+// even though the plugin did not report its outcome.
+var ErrOutcomeUnknown = errors.New("plugin operation outcome unknown")
+
+// Call waits for a sent request to complete, even after cancellation. An
+// unresponsive plugin is terminated and reaped rather than left using a
+// session after the caller returns.
 func (c *Client) Call(ctx context.Context, method string, params any, result any) error {
+	err := c.call(ctx, method, params, result)
+	if IsTerminal(err) && c.cmd != nil {
+		_ = c.cmd.Process.Kill()
+		if stdout, ok := c.stdout.(io.Closer); ok {
+			_ = stdout.Close()
+		}
+		<-c.done
+	}
+	return err
+}
+
+// A legacy plugin can return a cancellation error after committing a write.
+// Reads may report cancellation normally; mutations must report uncertainty.
+func pluginReadOnly(method string) bool {
+	switch method {
+	case methodBuildTarget, methodExecuteReadOnly, methodValidate, methodListSchema,
+		methodTableInfo, methodListIndexes, methodListForeignKeys, methodListReferencingForeignKeys,
+		methodListForeignKeysAll, methodListIndexesAll, methodBrowseTable, methodWorkspaceView:
+		return true
+	default:
+		return false
+	}
+}
+
+func completedCall(ctx context.Context, method string, result any, delivered callResult) error {
+	if delivered.err != nil {
+		if !pluginReadOnly(method) && IsTerminal(delivered.err) {
+			return fmt.Errorf("%w: %w", ErrOutcomeUnknown, delivered.err)
+		}
+		if !pluginReadOnly(method) && (ctx.Err() != nil || errors.Is(delivered.err, context.Canceled) || errors.Is(delivered.err, context.DeadlineExceeded)) {
+			return fmt.Errorf("%w: %v", ErrOutcomeUnknown, delivered.err)
+		}
+		return delivered.err
+	}
+	if err := json.Unmarshal(delivered.result, result); err != nil {
+		if !pluginReadOnly(method) {
+			return fmt.Errorf("%w: %s: decoding result: %v", ErrOutcomeUnknown, method, err)
+		}
+		return fmt.Errorf("%s: decoding result: %w", method, err)
+	}
+	return nil
+}
+
+func (c *Client) call(ctx context.Context, method string, params any, result any) error {
 	c.mu.Lock()
 	if c.unusable {
 		err := c.err
@@ -282,49 +342,187 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 	}
 	id := c.nextID.Add(1)
 	entry := &pendingCall{ch: make(chan callResult, 1), method: method}
-	c.mu.Unlock()
-
-	stop := context.AfterFunc(ctx, func() { c.cancel(id, entry) })
-	entry.stop = stop
-
-	c.mu.Lock()
-	if c.unusable {
-		// Terminated between the usability check and the insert: the
-		// terminal path already failed or will fail the entry; just
-		// report the terminal error.
-		err := c.err
-		c.mu.Unlock()
-		stop()
-		return err
-	}
 	c.pending[id] = entry
 	c.mu.Unlock()
 
 	frame, err := c.marshalRequest(id, method, params)
 	if err != nil {
-		c.dropPending(id, stop)
+		c.dropPending(id)
 		return fmt.Errorf("%s: %w", method, err)
 	}
-	c.writeMu.Lock()
-	_, err = c.stdin.Write(frame)
-	c.writeMu.Unlock()
-	if err != nil {
-		c.dropPending(id, stop)
-		return fmt.Errorf("%s: writing request: %w", method, err)
+
+	// Waiting for another frame must not make cancellation wait for it.
+	select {
+	case c.writeGate <- struct{}{}:
+	case <-ctx.Done():
+		c.dropPending(id)
+		return ctx.Err()
+	case delivered := <-entry.ch:
+		return delivered.err
 	}
+	if err := ctx.Err(); err != nil {
+		<-c.writeGate
+		c.dropPending(id)
+		return err
+	}
+	c.mu.Lock()
+	if c.unusable {
+		err := c.err
+		c.mu.Unlock()
+		<-c.writeGate
+		return err
+	}
+	c.mu.Unlock()
+
+	// Interrupt a blocked pipe write without closing the transport. Framing
+	// remains usable only when the platform and result prove no partial write.
+	type writeResult struct {
+		err       error
+		unsent    bool
+		cancelled bool
+	}
+	written := make(chan writeResult, 1)
+	var writeMu sync.Mutex
+	writeDone := false
+	deadlineSet := false
+	stopWriteCancel := context.AfterFunc(ctx, func() {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if writeDone {
+			return
+		}
+		if err := c.stdin.SetWriteDeadline(time.Now()); err != nil {
+			c.terminal(fmt.Errorf("%s: interrupting request write: %w", method, err))
+			return
+		}
+		deadlineSet = true
+	})
+	go func() {
+		var n int
+		var err error
+		started := false
+		if ctx.Err() == nil {
+			started = true
+			n, err = c.stdin.Write(frame)
+		} else {
+			err = ctx.Err()
+		}
+
+		writeMu.Lock()
+		writeDone = true
+		stopWriteCancel()
+		if deadlineSet {
+			if resetErr := c.stdin.SetWriteDeadline(time.Time{}); resetErr != nil {
+				c.terminal(fmt.Errorf("%s: resetting request write deadline: %w", method, resetErr))
+			}
+		}
+		unsent, cancelled := classifyInterruptedWrite(started, n, len(frame), err, ctx.Err(), interruptedWriteMayDeliver)
+		if !unsent && err == nil && n != len(frame) {
+			err = io.ErrShortWrite
+		}
+		if !unsent && err != nil {
+			if cancelled {
+				c.terminal(fmt.Errorf("%s: request write interrupted (reported %d bytes): %w", method, n, io.ErrShortWrite))
+			} else {
+				c.terminal(fmt.Errorf("%s: writing request: %w", method, err))
+			}
+		}
+		writeMu.Unlock()
+		<-c.writeGate
+		written <- writeResult{err: err, unsent: unsent, cancelled: cancelled}
+	}()
+	select {
+	case outcome := <-written:
+		if outcome.unsent {
+			c.dropPending(id)
+			return ctx.Err()
+		}
+		if outcome.cancelled {
+			c.mu.Lock()
+			err := c.err
+			c.mu.Unlock()
+			return completedCall(ctx, method, result, callResult{err: err})
+		}
+		err = outcome.err
+	case delivered := <-entry.ch:
+		return completedCall(ctx, method, result, delivered)
+	}
+	if err != nil {
+		c.mu.Lock()
+		err = c.err
+		c.mu.Unlock()
+		return completedCall(ctx, method, result, callResult{err: err})
+	}
+
+	// Register cancellation only after the complete request is on the wire.
+	// dispatch and terminal synchronize with this assignment via c.mu.
+	c.mu.Lock()
+	if !entry.done && !c.unusable {
+		entry.stop = context.AfterFunc(ctx, func() { c.cancel(id, entry) })
+	}
+	c.mu.Unlock()
 
 	select {
 	case delivered := <-entry.ch:
-		if delivered.err != nil {
-			return delivered.err
-		}
-		if err := json.Unmarshal(delivered.result, result); err != nil {
-			return fmt.Errorf("%s: decoding result: %w", method, err)
-		}
-		return nil
+		return completedCall(ctx, method, result, delivered)
 	case <-ctx.Done():
-		return ctx.Err()
 	}
+	timer := time.NewTimer(shortCallTimeout)
+	defer timer.Stop()
+	select {
+	case delivered := <-entry.ch:
+		return completedCall(ctx, method, result, delivered)
+	case <-timer.C:
+		return completedCall(ctx, method, result, c.expireCall(id, entry, method))
+	}
+}
+
+// expireCall decides atomically with dispatch whether cancellation actually
+// timed out. A parsed response may be stashed while the reader waits for
+// another partial frame; it has completed even though it is not delivered.
+func (c *Client) expireCall(id uint64, entry *pendingCall, method string) callResult {
+	c.mu.Lock()
+	// flushDeliveries may have queued this result before an unrelated
+	// protocol failure marked the shared client unusable.
+	select {
+	case result := <-entry.ch:
+		c.mu.Unlock()
+		return result
+	default:
+	}
+	if entry.done && !c.unusable {
+		if c.pending[id] == entry {
+			delete(c.pending, id)
+			result := entry.result
+			c.mu.Unlock()
+			return result
+		}
+		c.mu.Unlock()
+		return <-entry.ch
+	}
+	c.terminalLocked(fmt.Errorf("%s: plugin did not finish canceled request", method))
+	err := c.err
+	c.mu.Unlock()
+	_ = c.stdin.Close()
+	return callResult{err: err}
+}
+
+// classifyInterruptedWrite distinguishes frames definitely not sent from
+// interrupted writes that could have left a partial frame on the stream.
+func classifyInterruptedWrite(started bool, n, frameLen int, err, ctxErr error, mayDeliver bool) (unsent, cancelled bool) {
+	if ctxErr == nil {
+		return false, false
+	}
+	if !started {
+		return true, false
+	}
+	if n == 0 && errors.Is(err, os.ErrDeadlineExceeded) && !mayDeliver {
+		return true, false
+	}
+	if n < frameLen && (n > 0 || mayDeliver) && (err == nil || errors.Is(err, os.ErrDeadlineExceeded)) {
+		return false, true
+	}
+	return false, false
 }
 
 // marshalRequest builds one complete request frame.
@@ -341,15 +539,14 @@ func (c *Client) marshalRequest(id uint64, method string, params any) ([]byte, e
 }
 
 // dropPending removes a request whose frame never reached the plugin.
-func (c *Client) dropPending(id uint64, stop func() bool) {
+func (c *Client) dropPending(id uint64) {
 	c.mu.Lock()
 	delete(c.pending, id)
 	c.mu.Unlock()
-	stop()
 }
 
-// cancel marks the entry canceled and notifies the plugin. Called from
-// the request's context.AfterFunc; never blocks.
+// cancel marks the entry canceled and notifies the plugin. It runs in
+// the request's context.AfterFunc goroutine.
 func (c *Client) cancel(id uint64, entry *pendingCall) {
 	c.mu.Lock()
 	if entry.done || entry.cancelled {
@@ -367,8 +564,7 @@ func (c *Client) cancel(id uint64, entry *pendingCall) {
 	c.writeCancel(id)
 }
 
-// writeCancel sends a perk/v1/cancel notification under the write mutex.
-// Write errors are ignored — the terminal path handles them.
+// writeCancel sends a perk/v1/cancel notification under the write gate.
 func (c *Client) writeCancel(id uint64) {
 	raw, err := json.Marshal(cancelParams{ID: id})
 	if err != nil {
@@ -379,9 +575,19 @@ func (c *Client) writeCancel(id uint64) {
 		return
 	}
 	frame = append(frame, '\n')
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	_, _ = c.stdin.Write(frame)
+	select {
+	case c.writeGate <- struct{}{}:
+	case <-c.done:
+		return
+	}
+	n, err := c.stdin.Write(frame)
+	if err == nil && n != len(frame) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		c.terminal(fmt.Errorf("writing cancel notification: %w", err))
+	}
+	<-c.writeGate
 }
 
 // terminal marks the client unusable, fails every pending call, stops all

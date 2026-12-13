@@ -873,6 +873,7 @@ database order; plugins need not emit UI-only roots.
 | `column_types` | `string[]` | Driver-provided type display strings, parallel to `columns`. |
 | `rows` | `(string \| null)[][]` | Display cells; `null` is SQL NULL. Host caps at 500 rows. |
 | `untruncated_rows` | `(string \| null)[][]` | Full cell values, parallel to `rows`, for the cell viewer. |
+| `typed_rows` | `Value[][]` | Optional storage-preserving cell values, aligned with `rows` and `columns`; required for Browse update and delete. Use `default` for a cell whose identity cannot be represented. |
 | `rows_affected` | number | Integer; rows written/affected. |
 | `has_more` | boolean | More rows exist beyond the returned page. |
 | `duration_ns` | number | Execution time, **integer nanoseconds**. |
@@ -885,6 +886,12 @@ Display conventions (follow the built-in drivers): at most 500 rows with
 `truncated`/`has_more` signaling, display cells sanitized and capped at
 300 runes with an ellipsis suffix, full values preserved in
 `untruncated_rows`.
+
+Browse update and delete require `typed_rows`; display strings do not prove
+the identity of a database value. Plugins that omit it remain usable for
+browsing and other operations, but Browse row mutations are unavailable.
+The published Go SDK v0.1.1 does not expose this field; plugins using it
+cannot yet provide typed Browse identities.
 
 **`StatementMetadata`** — `{language: string, replayable: boolean,
 sensitive: boolean}`. Optional structured metadata for a backend-native
@@ -972,8 +979,11 @@ payload matching `kind` is meaningful; the others are omitted.
 | `"default"` | — | Use the column default; omit the column. |
 | `"null"` | — | Explicit SQL NULL. |
 | `"string"` | `string` | |
+| `"sqlite_text"` | `bytes` | Exact SQLite TEXT bytes, base64 encoded (including invalid UTF-8). |
+| `"sqlite_real"` | `string` | SQLite infinite REAL, `"+Inf"` or `"-Inf"`. |
 | `"bool"` | `bool` | |
-| `"integer"` | `integer` | JSON number. |
+| `"integer"` | `integer` | JSON number; do not use for identities outside JavaScript's safe integer range. |
+| `"integer_text"` | `string` | Exact base-10 integer text; use for integer Browse identities. |
 | `"float"` | `float` | JSON number. |
 | `"bytes"` | `bytes` | **base64** JSON string. |
 | `"decimal"` | `decimal` | Exact decimal text. |

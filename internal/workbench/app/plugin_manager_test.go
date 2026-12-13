@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/database/plugin"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // TestPluginManagerHelperChild is the re-executed plugin child for the
@@ -174,10 +174,15 @@ func TestPluginManager_addPreviewShowsTrustDataWithoutConfigMutation(t *testing.
 		updated, _ = model.Update(tea.KeyPressMsg{Code: character, Text: string(character)})
 		model = updated.(Model)
 	}
+	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	model = updated.(Model)
+	if model.overlay.pluginManager == nil || model.overlay.pluginManager.inspectConfirm == nil {
+		t.Fatal("enter did not warn before running the executable")
+	}
 	updated, command := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = updated.(Model)
 	if command == nil || !model.overlay.pluginManager.busy {
-		t.Fatal("enter did not start the async preview")
+		t.Fatal("confirm did not start the async preview")
 	}
 	message := command().(pluginPreviewMsg)
 	if message.err != nil {
@@ -239,8 +244,13 @@ func TestPluginManager_enablePinsAtomicallyAndRequiresRestart(t *testing.T) {
 		updated, _ = model.Update(tea.KeyPressMsg{Code: character, Text: string(character)})
 		model = updated.(Model)
 	}
+	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	model = updated.(Model)
 	updated, command := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = updated.(Model)
+	if command == nil {
+		t.Fatal("confirm did not start the async preview")
+	}
 	message := command().(pluginPreviewMsg)
 	updated, _ = model.Update(message)
 	model = updated.(Model)
@@ -306,8 +316,13 @@ func TestPluginManager_previewCancelLeavesConfigUntouched(t *testing.T) {
 		updated, _ = model.Update(tea.KeyPressMsg{Code: character, Text: string(character)})
 		model = updated.(Model)
 	}
+	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	model = updated.(Model)
 	updated, command := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = updated.(Model)
+	if command == nil {
+		t.Fatal("confirm did not start the async preview")
+	}
 	updated, _ = model.Update(command().(pluginPreviewMsg))
 	model = updated.(Model)
 	if model.overlay.pluginManager.view != "preview" {
@@ -351,6 +366,8 @@ func TestPluginManager_approveDriftAfterPreviewFailsClosed(t *testing.T) {
 		updated, _ = model.Update(tea.KeyPressMsg{Code: character, Text: string(character)})
 		model = updated.(Model)
 	}
+	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	model = updated.(Model)
 	updated, command := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = updated.(Model)
 	updated, _ = model.Update(command().(pluginPreviewMsg))

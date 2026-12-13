@@ -4,8 +4,8 @@ import (
 	"reflect"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/workbench/notification"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // collectMessages executes a command tree to completion and appends every

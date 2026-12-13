@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	plugindriver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	plugindriver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func (s *Service) TableInfo(ctx context.Context, name string) ([]plugindriver.ColumnInfo, error) {
@@ -114,7 +114,15 @@ func (s *Service) BrowseTable(ctx context.Context, name string, options plugindr
 	if options.Offset < 0 || options.Limit < 1 || options.Limit > maxRows {
 		return plugindriver.Result{}, fmt.Errorf("invalid browse range: offset=%d limit=%d", options.Offset, options.Limit)
 	}
-	statement := "SELECT * FROM " + quoteIdentifier(name)
+	// Expressions have no declared affinity, preventing the driver from
+	// converting DATE/TIMESTAMP text to time.Time. Text is returned as bytes
+	// so arbitrary SQLite TEXT survives JSON's UTF-8 string encoding.
+	statement := "SELECT *"
+	for _, name := range options.Columns {
+		column := quoteIdentifier(name)
+		statement += ", typeof(" + column + "), CASE WHEN typeof(" + column + ") IN ('text', 'blob') THEN CAST(" + column + " AS BLOB) ELSE " + column + " END"
+	}
+	statement += " FROM " + quoteIdentifier(name)
 	args := make([]any, 0, len(options.Filters)+2)
 	valid := make(map[string]bool, len(options.Columns))
 	for _, column := range options.Columns {
@@ -170,7 +178,7 @@ func (s *Service) BrowseTable(ctx context.Context, name string, options plugindr
 	if err != nil {
 		return plugindriver.Result{}, fmt.Errorf("browsing table: %w", err)
 	}
-	result, err := collectRowsWithLimit(rows, options.Limit+1)
+	result, err := collectBrowseRows(rows, options.Limit+1, options.Columns)
 	if err != nil {
 		return plugindriver.Result{}, err
 	}
@@ -178,6 +186,9 @@ func (s *Service) BrowseTable(ctx context.Context, name string, options plugindr
 	if result.HasMore {
 		result.Rows = result.Rows[:options.Limit]
 		result.UntruncatedRows = result.UntruncatedRows[:options.Limit]
+		if result.TypedRows != nil {
+			result.TypedRows = result.TypedRows[:options.Limit]
+		}
 		result.Truncated = false
 	}
 	return result, nil

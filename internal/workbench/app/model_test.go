@@ -7,13 +7,13 @@ import (
 	"strings"
 	"testing"
 
-	"charm.land/bubbles/v2/list"
-	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/profile"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/list"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 var testOpen OpenDatabase = openTestDatabase

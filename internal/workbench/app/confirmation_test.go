@@ -3,8 +3,8 @@ package app
 import (
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestConfirmationDialog_clickingOptionCompletesWithItsAction(t *testing.T) {

@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"strings"
 
-	tea "charm.land/bubbletea/v2"
-	"charm.land/huh/v2"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
+	"github.com/l3aro/perk-workbench/third_party/huh"
 )
 
 // FormAction is the outcome of one form update the root acts on.
@@ -43,6 +43,7 @@ type Form struct {
 	Columns          []string
 	Original         []*string
 	Primary          []int
+	Key              []sharedsql.RowValue
 	Table            string
 	Inserting        bool
 	Width, Height    int
@@ -81,21 +82,113 @@ func NewInsertForm(columns []string) (Form, error) {
 	return form, nil
 }
 
-// NewForm builds an edit-row form over the row's columns and original
-// values. A row without a primary key cannot be edited.
-func NewForm(columns []string, original []*string, info []sharedsql.ColumnInfo) (Form, error) {
-	if len(columns) == 0 || len(columns) != len(original) {
-		return Form{}, fmt.Errorf("selected row is unavailable")
+// PrepareWriteRow returns the complete raw row and its primary-key indices.
+// Display values are unsuitable for writes because they may be truncated or sanitized.
+func PrepareWriteRow(result sharedsql.Result, row int, info []sharedsql.ColumnInfo) (raw []*string, primary []int, err error) {
+	if row < 0 || row >= len(result.UntruncatedRows) {
+		return nil, nil, fmt.Errorf("selected raw row is unavailable")
 	}
-	primaryNames := make(map[string]bool, len(info))
-	for _, column := range info {
-		if column.PrimaryKey > 0 {
-			primaryNames[strings.ToLower(column.Name)] = true
+	raw = result.UntruncatedRows[row]
+	primary, err = writePrimaryKeys(result.Columns, raw, info)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, index := range primary {
+		if raw[index] == nil {
+			return nil, nil, fmt.Errorf("primary key column %q is NULL", result.Columns[index])
 		}
 	}
+	return raw, primary, nil
+}
+
+// WriteKeyValues keeps typed browse identities separate from display values.
+// An advertised but incomplete typed row must never fall back to strings.
+func WriteKeyValues(result sharedsql.Result, row int, raw []*string, primary []int) ([]sharedsql.RowValue, error) {
+	if len(primary) == 0 {
+		return nil, fmt.Errorf("selected row has no primary key")
+	}
+	var typed []sharedsql.Value
+	if result.RequireTypedRows && result.TypedRows == nil {
+		return nil, fmt.Errorf("selected row has no typed identity")
+	}
+	if result.TypedRows != nil {
+		if row < 0 || row >= len(result.TypedRows) || len(result.TypedRows[row]) != len(result.Columns) {
+			return nil, fmt.Errorf("selected typed row is unavailable")
+		}
+		typed = result.TypedRows[row]
+	}
+	key := make([]sharedsql.RowValue, 0, len(primary))
+	for _, index := range primary {
+		var value sharedsql.Value
+		if typed != nil {
+			value = typed[index]
+			if value.Kind == "" || value.Kind == sharedsql.ValueDefault || value.Kind == sharedsql.ValueNull {
+				return nil, fmt.Errorf("primary key column %q has no typed identity", result.Columns[index])
+			}
+		} else {
+			value = sharedsql.Value{Kind: sharedsql.ValueString, String: *raw[index]}
+		}
+		key = append(key, sharedsql.RowValue{Name: result.Columns[index], Value: value})
+	}
+	return key, nil
+}
+
+func writePrimaryKeys(columns []string, original []*string, info []sharedsql.ColumnInfo) ([]int, error) {
+	if len(columns) == 0 || len(columns) != len(original) {
+		return nil, fmt.Errorf("selected raw row is unavailable")
+	}
+	var primary []int
+	for _, column := range info {
+		if column.PrimaryKey <= 0 {
+			continue
+		}
+		match := -1
+		for index, name := range columns {
+			if strings.EqualFold(name, column.Name) {
+				if match >= 0 {
+					return nil, fmt.Errorf("ambiguous primary key column %q", column.Name)
+				}
+				match = index
+			}
+		}
+		if match < 0 {
+			return nil, fmt.Errorf("missing primary key column %q", column.Name)
+		}
+		primary = append(primary, match)
+	}
+	if len(primary) == 0 {
+		return nil, fmt.Errorf("cannot edit rows without a primary key")
+	}
+	return primary, nil
+}
+
+// NewForm builds an edit-row form over the row's columns and original
+// values. A row without a complete, non-NULL primary key cannot be edited.
+func NewForm(columns []string, original []*string, info []sharedsql.ColumnInfo) (Form, error) {
+	primary, err := writePrimaryKeys(columns, original, info)
+	if err != nil {
+		return Form{}, err
+	}
+	for _, index := range primary {
+		if original[index] == nil {
+			return Form{}, fmt.Errorf("primary key column %q is NULL", columns[index])
+		}
+	}
+	return newForm(columns, original, primary), nil
+}
+
+// NewFormWithKey builds an edit form with the already validated typed key.
+func NewFormWithKey(columns []string, original []*string, primary []int, key []sharedsql.RowValue) Form {
+	form := newForm(columns, original, primary)
+	form.Key = key
+	return form
+}
+
+func newForm(columns []string, original []*string, primary []int) Form {
 	form := Form{
 		Columns:     append([]string(nil), columns...),
 		Original:    append([]*string(nil), original...),
+		Primary:     primary,
 		Values:      &FormValues{Fields: make([]string, len(original)), Nulls: make([]bool, len(original))},
 		Keybindings: nil,
 	}
@@ -105,15 +198,9 @@ func NewForm(columns []string, original []*string, info []sharedsql.ColumnInfo) 
 		} else {
 			form.Values.Fields[index] = *value
 		}
-		if primaryNames[strings.ToLower(columns[index])] {
-			form.Primary = append(form.Primary, index)
-		}
-	}
-	if len(form.Primary) == 0 {
-		return Form{}, fmt.Errorf("cannot edit rows without a primary key")
 	}
 	form.RebuildForm()
-	return form, nil
+	return form
 }
 
 // Active reports whether the form holds columns (the zero value is
@@ -336,6 +423,9 @@ func (f Form) RowValues() []sharedsql.RowValue {
 // KeyValues converts the primary-key columns to the RowValue key list
 // using the original values, matching the old WHERE clause.
 func (f Form) KeyValues() ([]sharedsql.RowValue, error) {
+	if f.Key != nil {
+		return f.Key, nil
+	}
 	if len(f.Primary) == 0 {
 		return nil, fmt.Errorf("selected row cannot be updated")
 	}

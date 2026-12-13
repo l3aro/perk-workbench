@@ -3,7 +3,7 @@ package postgres
 import (
 	"testing"
 
-	driver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	driver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func TestPostgresTableIdentifier_qualifiesAndQuotesSchema(t *testing.T) {

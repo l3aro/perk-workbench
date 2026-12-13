@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 
-	plugindriver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	plugindriver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 	_ "modernc.org/sqlite"
 )
 

@@ -7,11 +7,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"charm.land/bubbles/v2/viewport"
-	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/l3aro/perk-workbench/internal/chrome"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/viewport"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // CellViewer is a read-only viewport overlay for inspecting a table cell

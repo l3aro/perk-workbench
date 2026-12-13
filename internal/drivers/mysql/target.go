@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	godrv "github.com/go-sql-driver/mysql"
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 // Target builds the MySQL DSN for the connection form's server fields.

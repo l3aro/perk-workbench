@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestIndexForm_usesHuhControlsForRequiredFields(t *testing.T) {

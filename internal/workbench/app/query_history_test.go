@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/workbench/notification"
 	"github.com/l3aro/perk-workbench/internal/workbench/querylog"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestMain(m *testing.M) {

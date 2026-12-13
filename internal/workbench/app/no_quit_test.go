@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // TestNoQuit_ctrlCDoesNotQuit locks Ctrl+C in a locked session, then

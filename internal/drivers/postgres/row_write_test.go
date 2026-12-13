@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	driver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	driver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func TestPostgresInsertStatement_allDefaultsUsesDefaultValues(t *testing.T) {

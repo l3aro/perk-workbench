@@ -10,12 +10,12 @@ import (
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/go-sql-driver/mysql"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/connection"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestConnectionForm_buildsMySQLDSNFromSeparateFields(t *testing.T) {

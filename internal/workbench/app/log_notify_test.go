@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/log"
 	"github.com/l3aro/perk-workbench/internal/workbench/connection"
 	"github.com/l3aro/perk-workbench/internal/workbench/notification"
 	"github.com/l3aro/perk-workbench/internal/workbench/profile"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // loadNotificationHistory opens the shared data.db through the store and

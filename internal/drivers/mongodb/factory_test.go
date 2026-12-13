@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func TestFactoryCapabilities_advertiseMongoTargetAndWorkspace(t *testing.T) {

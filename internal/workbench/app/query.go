@@ -6,8 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/table"
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dustin/go-humanize"
 	"github.com/l3aro/perk-workbench/internal/chrome"
@@ -15,6 +13,8 @@ import (
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/browse"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/table"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 type tableInfoMsg struct {
@@ -74,16 +74,20 @@ func (m *Model) setResults(result sharedsql.Result) {
 		titles[index] = safeText(column)
 	}
 	rows := make([]table.Row, len(result.Rows))
+	m.queryLog.resultsNulls = make([][]bool, len(result.Rows))
 	for rowIndex, row := range result.Rows {
 		cells := make(table.Row, len(row))
+		nulls := make([]bool, len(row))
 		for cellIndex, cell := range row {
 			if cell == nil {
+				nulls[cellIndex] = true
 				cells[cellIndex] = "NULL"
 			} else {
 				cells[cellIndex] = cellText(*cell)
 			}
 		}
 		rows[rowIndex] = cells
+		m.queryLog.resultsNulls[rowIndex] = nulls
 	}
 	m.queryLog.resultsRaw = result.UntruncatedRows
 	m.queryLog.results.SetRows(nil)
@@ -389,16 +393,18 @@ func (m Model) deleteRow() tea.Cmd {
 	if len(m.schema.component.Structure.Columns) == 0 || m.browse.component.Table.Cursor() < 0 || m.browse.component.Table.Cursor() >= len(m.browse.component.Result.Rows) {
 		return func() tea.Msg { return deleteRowMsg{err: fmt.Errorf("no row selected")} }
 	}
-	columns := m.browse.component.Result.Columns
-	row := m.browse.component.Result.Rows[m.browse.component.Table.Cursor()]
 	table, startedAt := m.SelectedTable, time.Now()
 	capabilities := m.writeCapabilities()
 	if capabilities.RowWriter {
-		key, err := rowKeyValues(columns, row, browsePrimaryKeys(m.schema.component.Structure.Columns, columns))
+		row, primaryKeys, err := browse.PrepareWriteRow(m.browse.component.Result, m.browse.component.Table.Cursor(), m.schema.component.Structure.Columns)
 		if err != nil {
 			return func() tea.Msg { return deleteRowMsg{err: err} }
 		}
-		preview := browseDeletePreview(table, columns, row, browsePrimaryKeys(m.schema.component.Structure.Columns, columns))
+		key, err := browse.WriteKeyValues(m.browse.component.Result, m.browse.component.Table.Cursor(), row, primaryKeys)
+		if err != nil {
+			return func() tea.Msg { return deleteRowMsg{err: err} }
+		}
+		preview := browseDeletePreview(table, key)
 		writer := m.rowWriter()
 		return func() tea.Msg {
 			result, err := writer.DeleteRow(m.appContext, table, key)
@@ -425,56 +431,14 @@ func (m Model) deleteRow() tea.Cmd {
 	return func() tea.Msg { return deleteRowMsg{err: m.rowWriteUnsupportedError()} }
 }
 
-// browsePrimaryKeys maps primary-key structure columns to their browse
-// column indices.
-func browsePrimaryKeys(structure []sharedsql.ColumnInfo, columns []string) []int {
-	var primaryKeys []int
-	for _, info := range structure {
-		if info.PrimaryKey > 0 {
-			for ci, name := range columns {
-				if strings.EqualFold(name, info.Name) {
-					primaryKeys = append(primaryKeys, ci)
-					break
-				}
-			}
-		}
-	}
-	return primaryKeys
-}
-
-// rowKeyValues converts browse row values at the primary-key indices to
-// the RowValue key list; NULL cells stay NULL.
-func rowKeyValues(columns []string, row []*string, primaryKeys []int) ([]sharedsql.RowValue, error) {
-	if len(primaryKeys) == 0 {
-		return nil, fmt.Errorf("cannot delete: no primary key")
-	}
-	key := make([]sharedsql.RowValue, 0, len(primaryKeys))
-	for _, pk := range primaryKeys {
-		value := sharedsql.Value{Kind: sharedsql.ValueString}
-		if row[pk] == nil {
-			value.Kind = sharedsql.ValueNull
-		} else {
-			value.String = *row[pk]
-		}
-		key = append(key, sharedsql.RowValue{Name: columns[pk], Value: value})
-	}
-	return key, nil
-}
-
 // browseDeletePreview renders the structured delete preview for the
 // query-log entry: Table and the primary-key Key.
-func browseDeletePreview(table string, columns []string, row []*string, primaryKeys []int) string {
+func browseDeletePreview(table string, key []sharedsql.RowValue) string {
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "Table: %s", table)
 	builder.WriteString("\nKey:")
-	for _, pk := range primaryKeys {
-		value := sharedsql.Value{Kind: sharedsql.ValueString}
-		if row[pk] == nil {
-			value.Kind = sharedsql.ValueNull
-		} else {
-			value.String = *row[pk]
-		}
-		fmt.Fprintf(&builder, "\n  %s = %s", columns[pk], browse.RowValuePreview(value))
+	for _, column := range key {
+		fmt.Fprintf(&builder, "\n  %s = %s", column.Name, browse.RowValuePreview(column.Value))
 	}
 	return builder.String()
 }

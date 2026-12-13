@@ -1,6 +1,6 @@
 package app
 
-import "charm.land/bubbles/v2/table"
+import "github.com/l3aro/perk-workbench/third_party/bubbles/table"
 
 // formViewportHeight computes the viewport height for forms in the workspace.
 // Editable forms reserve rows for actions, their separating gap, and the mode hint.

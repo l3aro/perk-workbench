@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"time"
 
-	"charm.land/bubbles/v2/list"
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/log"
+	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/chat"
 	"github.com/l3aro/perk-workbench/internal/workbench/notification"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/list"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 	"github.com/stencil-hq/tern-sdk/go/tern"
 )
 
@@ -51,11 +52,27 @@ type browseDebounceMsg struct {
 }
 
 func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	// Only a completion belonging to the current query may answer a viewer
+	// request. The worker has already decided its cancellation outcome.
+	ternQueryCompletion := false
+	if s := m.ternActive; s != nil && s.pending != nil {
+		switch result := message.(type) {
+		case querySucceededMsg:
+			ternQueryCompletion = m.Workflow.MatchesQuery(result.requestID)
+		case queryFailedMsg:
+			ternQueryCompletion = m.Workflow.MatchesQuery(result.requestID)
+		case queryCanceledMsg:
+			ternQueryCompletion = m.Workflow.MatchesQuery(result.requestID)
+		}
+	}
 	previousStatus := m.Status
 	previousCoreRevision := m.StatusRevision()
 	previousRevision := m.notifications.statusRevision
 	updated, cmd := m.updateCore(message)
 	model := updated.(Model)
+	if ternQueryCompletion {
+		model.ternFinishQuery(message)
+	}
 	var cmds []tea.Cmd
 	if cmd != nil {
 		cmds = append(cmds, cmd)
@@ -80,6 +97,9 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, model.notifyLog(entry))
 		}
 	}
+	if model.ternActive != nil {
+		model.ternPublish()
+	}
 	if len(cmds) == 0 {
 		return model, nil
 	}
@@ -99,15 +119,158 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 	// History completions are scoped to the connection generation and must
 	// bypass overlays so a modal cannot consume them.
 	switch historyMessage := message.(type) {
-	case ternViewerFinishedMsg:
-		if historyMessage.model != nil {
-			m = *historyMessage.model
-			m.queryLog.editor.setValue(historyMessage.draft)
+	case ternStartConnectionMsg:
+		if m.autoTernViewer && m.State == stateConnection {
+			m.autoTernViewer = false
+			cmd := m.startTernSession(true)
+			return m, cmd
 		}
-		if historyMessage.err != nil && !(historyMessage.automatic && errors.Is(historyMessage.err, tern.ErrUnsupported)) {
-			m.setStatus("Tern viewer: " + historyMessage.err.Error())
+		return m, nil
+	case ternPluginRequestMsg:
+		return m.ternPluginRequest(historyMessage)
+	case ternPluginResultMsg:
+		return m.ternPluginFinished(historyMessage)
+	case ternConnectionRequestMsg:
+		return m.ternConnectionRequest(historyMessage)
+	case ternConnectionTestResult:
+		return m.ternConnectionTestFinished(historyMessage)
+	case ternQueryRequestMsg:
+		return m.ternRequest(historyMessage)
+	case ternBrowseWriteMsg:
+		return m.ternBrowseWrite(historyMessage)
+	case ternBrowseWriteDoneMsg:
+		return m.ternBrowseWriteFinished(historyMessage)
+	case ternChatRequestMsg:
+		return m.ternChatRequest(historyMessage)
+	case ternChatHistoryMsg:
+		s := m.ternActive
+		if s != nil && s.id == historyMessage.session && s.openTag == m.openTag && s.connectionID == m.connectionID && s.historySeq == historyMessage.seq {
+			if historyMessage.err != nil {
+				s.chatError = "AI history: " + historyMessage.err.Error()
+			} else {
+				s.conversations = historyMessage.conversations
+			}
 		}
-		return m, tea.Batch(historyMessage.commands...)
+		return m, nil
+	case ternChatMessagesMsg:
+		s := m.ternActive
+		if s == nil || s.id != historyMessage.session || s.openTag != m.openTag || s.connectionID != m.connectionID {
+			return m, nil
+		}
+		if historyMessage.message.Seq == m.chat.component.LoadSeq {
+			s.selecting = false
+			s.switchRequestID = s.pendingSwitchID
+			s.switchError = ""
+			if historyMessage.message.Err != nil {
+				s.switchError = historyMessage.message.Err.Error()
+			}
+		}
+		return m.updateChat(historyMessage.message, keys)
+	case databaseOpenedMsg:
+		if m.ternRuntime != nil {
+			m.ternRuntime.claimConnectionOpen(historyMessage.nativeOpen)
+		}
+		if s := m.ternActive; s != nil && historyMessage.openTag == m.openTag {
+			if historyMessage.err != nil {
+				if s.connectionBusy {
+					s.connectionBusy = false
+					s.connectionAccepted = false
+					s.connectionCancel = nil
+					m.ReadOnly = s.connectionPreviousReadOnly
+					m.connectionPlugin = s.connectionPreviousPlugin
+				}
+				// A failed reconnect keeps the old service and the viewer.
+				updated, cmd := m.updateOpen(historyMessage)
+				model := updated.(Model)
+				s.connectionMessage = model.Status
+				if historyMessage.reconnect && s.connectionID == model.connectionID {
+					s.openTag = model.openTag
+				}
+				return model, cmd
+			}
+			// A successful replacement must wait for all viewer workers.
+			s.deferred = append(s.deferred, historyMessage)
+			s.cancel()
+			return m, nil
+		}
+	case ternSessionFinishedMsg:
+		s := m.ternActive
+		if s == nil || historyMessage.session != s.id {
+			return m, nil
+		}
+		s.cancel()
+		if s.connectionCancel != nil {
+			s.connectionCancel()
+		}
+		pendingReplacement := false
+		for _, deferred := range s.deferred {
+			if opened, ok := deferred.(databaseOpenedMsg); ok && opened.err == nil && opened.openTag == m.openTag {
+				pendingReplacement = true
+				break
+			}
+		}
+		if s.connectionBusy && !pendingReplacement && (m.reconnectPending || m.State == stateOpening) {
+			m.openTag++
+			m.ReadOnly = s.connectionPreviousReadOnly
+			m.connectionPlugin = s.connectionPreviousPlugin
+			m.reconnectPending = false
+			if m.Database == nil {
+				m.State = stateConnection
+			}
+		}
+		for gen := range s.chatRuns {
+			if run := m.chat.component.RunByGen(gen); run != nil && run.Loading {
+				if run.RoundState != nil {
+					run.RoundState.ReleaseContexts()
+					run.RoundState = nil
+				}
+				if run.Cancel != nil {
+					run.Cancel()
+					run.Cancel = nil
+				}
+				run.Loading = false
+				run.Canceled = false
+				run.PendingWrite = nil
+				run.StreamBuffer = ""
+			}
+			m.chatTakePendingWrite(gen)
+		}
+		m.ternActive = nil
+		m.ternRuntime.active = nil
+		var commands []tea.Cmd
+		if s.connectionID == m.connectionID && (s.openTag == m.openTag || m.reconnectPending) {
+			if historyMessage.draft != historyMessage.initialDraft && m.queryLog.editor.value != historyMessage.draft {
+				m.queryLog.editor.setValue(historyMessage.draft)
+				m.queryLog.editorValidity = sqlValidityPending
+				commands = append(commands, m.scheduleSQLValidation())
+			}
+			if historyMessage.err != nil &&
+				!(historyMessage.automatic && errors.Is(historyMessage.err, tern.ErrUnsupported)) &&
+				!(len(s.deferred) > 0 && errors.Is(historyMessage.err, context.Canceled)) {
+				m.setStatus("Tern viewer: " + historyMessage.err.Error())
+			}
+		}
+		restartNative := len(s.deferred) > 0
+		for _, deferred := range s.deferred {
+			switch message := deferred.(type) {
+			case databaseOpenedMsg:
+				if s.connectionBusy {
+					message.reconnect = false
+					m.ReadOnly = s.connectionNextReadOnly
+				}
+				updated, command := m.updateOpen(message)
+				m = updated.(Model)
+				commands = append(commands, command)
+			case ternDisconnectMsg:
+				m.disconnect()
+			}
+		}
+		if restartNative && (m.State == stateReady || m.State == stateConnection) {
+			commands = append(commands, m.startTernSession(true))
+		} else if m.State == stateConnection && historyMessage.err != nil {
+			commands = append(commands, m.connection.component.Form.Huh.Init())
+		}
+		return m, tea.Batch(commands...)
 	case queryLogPersistedMsg:
 		if historyMessage.openTag == m.openTag && historyMessage.connectionID == m.connectionID {
 			// Persistence failures are intentionally silent.
@@ -122,6 +285,12 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case historyLoadedMsg:
 		return m.updateHistoryLoaded(historyMessage)
+	case querySucceededMsg:
+		return m.updateQuerySuccess(historyMessage)
+	case queryFailedMsg:
+		return m.updateQueryFailure(historyMessage)
+	case queryCanceledMsg:
+		return m.updateQueryCanceled(historyMessage)
 	}
 
 	if window, ok := message.(tea.WindowSizeMsg); ok {
@@ -326,7 +495,12 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Quit
 		case "disconnect":
-			m.disconnect()
+			if s := m.ternActive; s != nil {
+				s.deferred = append(s.deferred, ternDisconnectMsg{})
+				s.cancel()
+			} else {
+				m.disconnect()
+			}
 		}
 		return m, nil
 	}
@@ -367,10 +541,7 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		if !completed {
 			return m, nil
 		}
-		pending := *m.chat.writePending
-		m.chat.writeConfirmation = nil
-		m.chat.writePending = nil
-		m.overlay.formMode.Mode = formModeNormal
+		pending := *m.chatTakePendingWrite(m.chat.writePending.Generation)
 
 		if action != "run" {
 			// Decline — send error result and stop round.
@@ -392,12 +563,21 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
+		run := m.chat.component.RunByGen(pending.Generation)
+		if run == nil || !run.Loading || run.Canceled || run.RoundState == nil || m.chat.component.ReadOnly {
+			return m, func() tea.Msg {
+				return chat.WriteResultMsg{Gen: pending.Generation, Err: "writes are unavailable"}
+			}
+		}
 		statement := pending.Statement
 		db := m.Database
-		ctx, cancel := context.WithDeadline(m.appContext, pending.Deadline)
+		ctx, cancel := context.WithDeadline(run.RoundState.ChatContext, pending.Deadline)
+		workers := m.chat.workers
 		return m, func() tea.Msg {
 			defer cancel()
-			res, err := db.Execute(ctx, statement)
+			res, err := workers.execute(ctx, func(ctx context.Context) (sharedsql.Result, error) {
+				return db.Execute(ctx, statement)
+			})
 			content := ""
 			errStr := ""
 			if err != nil {
@@ -833,14 +1013,8 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.notifications.skipNotificationPersist = true
 		log.Debug("opening database")
 		return m, m.openTarget(message.target)
-	case querySucceededMsg:
-		return m.updateQuerySuccess(message)
-	case queryFailedMsg:
-		return m.updateQueryFailure(message)
 	case schemaLoadedMsg:
 		return m.updateSchemaLoaded(message)
-	case queryCanceledMsg:
-		return m.updateQueryCanceled(message)
 	case sqlValidationTickMsg:
 		return m.updateSQLValidationTick(message)
 	case sqlValidationMsg:

@@ -8,9 +8,9 @@ import (
 	"slices"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/ai"
 	"github.com/l3aro/perk-workbench/internal/workbench/chat"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestAIWizard_reopensExistingUserConfig(t *testing.T) {

@@ -5,12 +5,12 @@ import (
 	"strconv"
 	"strings"
 
-	"charm.land/bubbles/v2/table"
-	"charm.land/bubbles/v2/textinput"
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/table"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/textinput"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // FilterCell is the edited cell of a filter row.

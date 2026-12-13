@@ -99,14 +99,18 @@ type Opened struct {
 }
 
 type Result struct {
-	Columns         []string      `json:"columns"`
-	ColumnTypes     []string      `json:"column_types"`
-	Rows            [][]*string   `json:"rows"`
-	UntruncatedRows [][]*string   `json:"untruncated_rows"`
-	RowsAffected    int64         `json:"rows_affected"`
-	HasMore         bool          `json:"has_more"`
-	Duration        time.Duration `json:"duration_ns"`
-	Truncated       bool          `json:"truncated"`
+	Columns         []string    `json:"columns"`
+	ColumnTypes     []string    `json:"column_types"`
+	Rows            [][]*string `json:"rows"`
+	UntruncatedRows [][]*string `json:"untruncated_rows"`
+	// TypedRows contains storage-preserving identities aligned with Rows and Columns.
+	TypedRows [][]Value `json:"typed_rows,omitempty"`
+	// RequireTypedRows marks plugin Browse results whose display strings are not identities.
+	RequireTypedRows bool          `json:"-"`
+	RowsAffected     int64         `json:"rows_affected"`
+	HasMore          bool          `json:"has_more"`
+	Duration         time.Duration `json:"duration_ns"`
+	Truncated        bool          `json:"truncated"`
 	// DocumentIDs carries one stable document identity per row, parallel to
 	// Rows, for document-capable browse results. Empty when the backend is
 	// not document-capable or a row has no identity.

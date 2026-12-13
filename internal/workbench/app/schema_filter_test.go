@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"charm.land/bubbles/v2/list"
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/list"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // officeDemoItems mirrors the sidebar shape of the MySQL office demo:

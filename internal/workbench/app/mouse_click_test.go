@@ -3,9 +3,9 @@ package app
 import (
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/core"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // TestMouseClick_pressReleaseActivatesOnce verifies one physical mouse

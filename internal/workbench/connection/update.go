@@ -1,9 +1,9 @@
 package connection
 
 import (
-	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // Update handles the recent-profiles pane messages: filter editing (every

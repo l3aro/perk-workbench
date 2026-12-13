@@ -4,11 +4,13 @@ import (
 	stdsql "database/sql"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 const (
@@ -122,6 +124,10 @@ func CollectRows(rows *stdsql.Rows) (driver.Result, error) {
 }
 
 func collectRowsWithLimit(rows *stdsql.Rows, limit int) (driver.Result, error) {
+	return collectBrowseRows(rows, limit, nil)
+}
+
+func collectBrowseRows(rows *stdsql.Rows, limit int, identityColumns []string) (driver.Result, error) {
 	columns, err := rows.Columns()
 	if err != nil {
 		return driver.Result{}, CloseRows(rows, "reading result columns", err)
@@ -130,12 +136,28 @@ func collectRowsWithLimit(rows *stdsql.Rows, limit int) (driver.Result, error) {
 	if err != nil {
 		return driver.Result{}, CloseRows(rows, "reading result column types", err)
 	}
-	result := driver.Result{Columns: make([]string, len(columns)), ColumnTypes: make([]string, len(columnTypes)), Rows: [][]*string{}, UntruncatedRows: [][]*string{}}
-	for index, column := range columns {
+	displayColumns := len(columns) - 2*len(identityColumns)
+	result := driver.Result{Columns: make([]string, displayColumns), ColumnTypes: make([]string, displayColumns), Rows: [][]*string{}, UntruncatedRows: [][]*string{}}
+	for index, column := range columns[:displayColumns] {
 		result.Columns[index] = sanitizeDisplay(column)
 	}
-	for index, columnType := range columnTypes {
+	for index, columnType := range columnTypes[:displayColumns] {
 		result.ColumnTypes[index] = columnType.DatabaseTypeName()
+	}
+	var identityIndexes []int
+	if identityColumns != nil {
+		indexes := make(map[string]int, displayColumns)
+		for i, name := range columns[:displayColumns] {
+			indexes[name] = i
+		}
+		identityIndexes = make([]int, len(identityColumns))
+		for i, name := range identityColumns {
+			index, ok := indexes[name]
+			if !ok {
+				index = -1
+			}
+			identityIndexes[i] = index
+		}
 	}
 	values := make([]any, len(columns))
 	pointers := make([]any, len(columns))
@@ -150,9 +172,48 @@ func collectRowsWithLimit(rows *stdsql.Rows, limit int) (driver.Result, error) {
 		if err := rows.Scan(pointers...); err != nil {
 			return driver.Result{}, CloseRows(rows, "scanning result row", err)
 		}
-		display, raw := collectRow(values)
+		display, raw := collectRow(values[:displayColumns])
 		result.Rows = append(result.Rows, display)
 		result.UntruncatedRows = append(result.UntruncatedRows, raw)
+		if identityColumns != nil {
+			typed := make([]driver.Value, displayColumns)
+			for i := range typed {
+				typed[i].Kind = driver.ValueDefault
+			}
+			for i, index := range identityIndexes {
+				if index < 0 {
+					continue
+				}
+				value := driver.Value{Kind: driver.ValueDefault}
+				switch values[displayColumns+2*i] {
+				case "null":
+					value.Kind = driver.ValueNull
+				case "integer":
+					value.Kind = driver.ValueIntegerText
+					number, _ := values[displayColumns+2*i+1].(int64)
+					value.String = strconv.FormatInt(number, 10)
+				case "real":
+					value.Kind = driver.ValueFloat
+					value.Float, _ = values[displayColumns+2*i+1].(float64)
+					if math.IsInf(value.Float, 0) {
+						value.Kind = driver.ValueSQLiteReal
+						value.String = strconv.FormatFloat(value.Float, 'g', -1, 64)
+						value.Float = 0
+					} else if math.IsNaN(value.Float) {
+						value.Kind = driver.ValueDefault
+						value.Float = 0
+					}
+				case "text":
+					value.Kind = driver.ValueSQLiteText
+					value.Bytes = append([]byte{}, values[displayColumns+2*i+1].([]byte)...)
+				case "blob":
+					value.Kind = driver.ValueBytes
+					value.Bytes = append([]byte{}, values[displayColumns+2*i+1].([]byte)...)
+				}
+				typed[index] = value
+			}
+			result.TypedRows = append(result.TypedRows, typed)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return driver.Result{}, CloseRows(rows, "iterating result rows", err)

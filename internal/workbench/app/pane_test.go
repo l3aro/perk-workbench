@@ -4,10 +4,10 @@ import (
 	"strings"
 	"testing"
 
-	"charm.land/bubbles/v2/list"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/list"
 )
 
 func TestTitledPane_replacesTopBorderWithPlainTitle(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 // sampleLimit is how many documents are inspected to infer a collection's
@@ -425,7 +426,11 @@ func (s *Service) BrowseTable(ctx context.Context, name string, browse driver.Br
 		limit = maxRows
 	}
 	findOptions.SetLimit(int64(limit) + 1) // one extra document to detect the next page
-	cursor, err := collection.Find(ctx, browseFilter(browse.Filters), findOptions)
+	filter, err := browseFilter(browse.Filters)
+	if err != nil {
+		return driver.Result{}, err
+	}
+	cursor, err := collection.Find(ctx, filter, findOptions)
 	if err != nil {
 		return driver.Result{}, err
 	}
@@ -442,9 +447,9 @@ func (s *Service) BrowseTable(ctx context.Context, name string, browse driver.Br
 }
 
 // browseFilter converts shared browse filters into a MongoDB query document.
-func browseFilter(filters []driver.BrowseFilter) bson.M {
+func browseFilter(filters []driver.BrowseFilter) (bson.M, error) {
 	if len(filters) == 0 {
-		return bson.M{}
+		return bson.M{}, nil
 	}
 	query := make(bson.M, len(filters))
 	for _, filter := range filters {
@@ -474,9 +479,11 @@ func browseFilter(filters []driver.BrowseFilter) bson.M {
 			query[column] = bson.M{"$regex": globToRegex(filter.Value)}
 		case browseFilterNotPattern:
 			query[column] = bson.M{"$not": bson.M{"$regex": globToRegex(filter.Value)}}
+		default:
+			return nil, fmt.Errorf("invalid browse filter operator: %q", filter.Operator)
 		}
 	}
-	return query
+	return query, nil
 }
 
 // filterValue keeps numbers numeric so numeric fields compare correctly;
@@ -485,21 +492,16 @@ func filterValue(value string) any {
 	if number, err := parseInt(value, "filter value"); err == nil {
 		return number
 	}
-	if number, err := parseFloat(value); err == nil {
+	if number, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
 		return number
 	}
 	return value
 }
 
-func parseFloat(value string) (float64, error) {
-	var number float64
-	_, err := fmt.Sscan(value, &number)
-	return number, err
-}
-
 // likeRegex converts an SQL LIKE pattern to a MongoDB regular expression.
 func likeRegex(pattern string) string {
 	var builder strings.Builder
+	builder.WriteString(`(?s)\A`)
 	for _, r := range pattern {
 		switch r {
 		case '%':
@@ -513,6 +515,7 @@ func likeRegex(pattern string) string {
 			builder.WriteRune(r)
 		}
 	}
+	builder.WriteString(`\z`)
 	return builder.String()
 }
 

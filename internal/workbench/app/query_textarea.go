@@ -3,13 +3,13 @@ package app
 import (
 	"strings"
 
-	"charm.land/bubbles/v2/textarea"
-	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/l3aro/perk-workbench/internal/chrome"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/textarea"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 	"github.com/mattn/go-runewidth"
 )
 

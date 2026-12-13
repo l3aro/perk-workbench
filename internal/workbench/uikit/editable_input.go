@@ -1,8 +1,8 @@
 package uikit
 
 import (
-	tea "charm.land/bubbletea/v2"
-	"charm.land/huh/v2"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
+	"github.com/l3aro/perk-workbench/third_party/huh"
 )
 
 // EditableInput is a huh text input bound to a value pointer, extended

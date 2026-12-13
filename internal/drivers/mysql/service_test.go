@@ -5,7 +5,7 @@ import (
 	stdsql "database/sql"
 	"testing"
 
-	driver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	driver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func TestOpenRejectsInvalidDSN(t *testing.T) {

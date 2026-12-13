@@ -1,13 +1,16 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
-	tea "charm.land/bubbletea/v2"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestModel_ctrlEEditsFocusedText(t *testing.T) {
@@ -109,6 +112,111 @@ func TestModel_ctrlEEditsFocusedHuhInput(t *testing.T) {
 	// Then
 	if got := model.connection.component.Form.Values.Name; got != "after" {
 		t.Fatalf("connection editor value = %q, want after", got)
+	}
+}
+
+type editorPanicTrigger struct{}
+type editorPanicModel struct{}
+
+func (editorPanicModel) Init() tea.Cmd { return nil }
+func (m editorPanicModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if _, ok := msg.(editorPanicTrigger); ok {
+		return m, func() tea.Msg { panic("editor shutdown test") }
+	}
+	return m, nil
+}
+func (editorPanicModel) View() tea.View { return tea.NewView("") }
+
+func TestDeferredEditorCommandPanicLeavesNoDraft(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("EDITOR", "true")
+	command, err := externalEditorCommand("sensitive draft", 1, externalEditorLocation{kind: externalEditorTargetQuery})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p := tea.NewProgram(editorPanicModel{}, tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithoutSignalHandler())
+	done := make(chan error, 1)
+	go func() { _, err := p.Run(); done <- err }()
+	started := make(chan struct{})
+	go func() {
+		_ = p.WithTerminal(func(ctx context.Context, _ io.Reader, _ io.Writer) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("terminal owner did not start")
+	}
+	p.Send(command())
+	p.Send(editorPanicTrigger{})
+	select {
+	case err := <-done:
+		if !errors.Is(err, tea.ErrProgramPanic) {
+			t.Fatalf("program error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("program did not terminate")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("discarded editor left files: %v", entries)
+	}
+}
+
+func TestExternalEditorDraftLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		script  string
+		wantErr bool
+	}{
+		{"success", "#!/bin/sh\nprintf 'edited' > \"$1\"\n", false},
+		{"editor failure", "#!/bin/sh\nexit 7\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			editor := filepath.Join(t.TempDir(), "editor.sh")
+			if err := os.WriteFile(editor, []byte(tc.script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("EDITOR", editor)
+			t.Setenv("TMPDIR", dir)
+			process, complete, err := queryEditorProcess("sensitive draft", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertNoDraft := func() {
+				t.Helper()
+				entries, err := os.ReadDir(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != 0 {
+					t.Fatalf("editor left files: %v", entries)
+				}
+			}
+			// A deferred or discarded Exec must never create the draft.
+			assertNoDraft()
+			err = process.Run()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("editor error = %v", err)
+			}
+			assertNoDraft()
+			msg := complete(err).(externalEditorFinishedMsg)
+			if !tc.wantErr && msg.value != "edited" {
+				t.Fatalf("edited value = %q", msg.value)
+			}
+			if tc.wantErr && msg.err == nil {
+				t.Fatal("missing editor error")
+			}
+		})
 	}
 }
 

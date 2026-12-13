@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	plugindriver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	plugindriver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func (s *Service) AlterColumn(ctx context.Context, table string, change plugindriver.ColumnChange) error {

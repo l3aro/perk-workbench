@@ -1,13 +1,15 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
 
-	tea "charm.land/bubbletea/v2"
-	"charm.land/huh/v2"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
+	"github.com/l3aro/perk-workbench/third_party/huh"
 )
 
 type externalEditorTargetKind uint8
@@ -100,14 +102,14 @@ func externalEditorCommand(value string, tag uint64, location externalEditorLoca
 	if err != nil {
 		return nil, err
 	}
-	return tea.ExecProcess(command, complete), nil
+	return tea.Exec(command, complete), nil
 }
 
-func queryEditorProcess(value string, tag uint64) (*exec.Cmd, tea.ExecCallback, error) {
+func queryEditorProcess(value string, tag uint64) (*editorProcess, tea.ExecCallback, error) {
 	return externalEditorProcess(value, tag, externalEditorLocation{kind: externalEditorTargetQuery})
 }
 
-func externalEditorProcess(value string, tag uint64, location externalEditorLocation) (*exec.Cmd, tea.ExecCallback, error) {
+func externalEditorProcess(value string, tag uint64, location externalEditorLocation) (*editorProcess, tea.ExecCallback, error) {
 	editor := strings.Fields(os.Getenv("EDITOR"))
 	if len(editor) == 0 {
 		return nil, nil, fmt.Errorf("$EDITOR is not set")
@@ -116,34 +118,54 @@ func externalEditorProcess(value string, tag uint64, location externalEditorLoca
 	if location.kind == externalEditorTargetQuery {
 		extension = "sql"
 	}
-	file, err := os.CreateTemp("", "perk-workbench-editor-*."+extension)
+	process := &editorProcess{editor: editor, initial: value, extension: extension}
+	return process, func(runErr error) tea.Msg {
+		return externalEditorFinishedMsg{tag: tag, location: location, value: process.updated, err: runErr}
+	}, nil
+}
+
+// editorProcess creates the draft only once Exec actually starts. The file is
+// removed before Run returns, including when the editor fails.
+type editorProcess struct {
+	editor                      []string
+	initial, extension, updated string
+	stdin                       io.Reader
+	stdout, stderr              io.Writer
+}
+
+func (p *editorProcess) SetStdin(r io.Reader)  { p.stdin = r }
+func (p *editorProcess) SetStdout(w io.Writer) { p.stdout = w }
+func (p *editorProcess) SetStderr(w io.Writer) { p.stderr = w }
+
+func (p *editorProcess) Run() (result error) {
+	file, err := os.CreateTemp("", "perk-workbench-editor-*."+p.extension)
 	if err != nil {
-		return nil, nil, fmt.Errorf("creating editor file: %w", err)
+		return fmt.Errorf("creating editor file: %w", err)
 	}
 	name := file.Name()
-	if _, err := file.WriteString(value); err != nil {
-		file.Close()
-		os.Remove(name)
-		return nil, nil, fmt.Errorf("writing editor file: %w", err)
+	defer func() {
+		if err := os.Remove(name); err != nil {
+			result = errors.Join(result, fmt.Errorf("removing editor file: %w", err))
+		}
+	}()
+	if _, err := file.WriteString(p.initial); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("writing editor file: %w", err)
 	}
 	if err := file.Close(); err != nil {
-		os.Remove(name)
-		return nil, nil, fmt.Errorf("closing editor file: %w", err)
+		return fmt.Errorf("closing editor file: %w", err)
 	}
-	return exec.Command(editor[0], append(editor[1:], name)...), func(runErr error) tea.Msg {
-		updated, readErr := os.ReadFile(name)
-		removeErr := os.Remove(name)
-		if runErr != nil {
-			return externalEditorFinishedMsg{tag: tag, location: location, err: runErr}
-		}
-		if readErr != nil {
-			return externalEditorFinishedMsg{tag: tag, location: location, err: fmt.Errorf("reading editor file: %w", readErr)}
-		}
-		if removeErr != nil {
-			return externalEditorFinishedMsg{tag: tag, location: location, err: fmt.Errorf("removing editor file: %w", removeErr)}
-		}
-		return externalEditorFinishedMsg{tag: tag, location: location, value: string(updated)}
-	}, nil
+	command := exec.Command(p.editor[0], append(p.editor[1:], name)...)
+	command.Stdin, command.Stdout, command.Stderr = p.stdin, p.stdout, p.stderr
+	if err := command.Run(); err != nil {
+		return err
+	}
+	updated, err := os.ReadFile(name)
+	if err != nil {
+		return fmt.Errorf("reading editor file: %w", err)
+	}
+	p.updated = string(updated)
+	return nil
 }
 
 func (m Model) updateExternalEditor(message externalEditorFinishedMsg) (tea.Model, tea.Cmd) {

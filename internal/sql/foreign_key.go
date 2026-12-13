@@ -6,9 +6,11 @@ import (
 )
 
 type ForeignKeyInfo struct {
-	ID               string   `json:"id"`
-	Columns          []string `json:"columns"`
-	ReferenceTable   string   `json:"reference_table"`
+	ID             string   `json:"id"`
+	Columns        []string `json:"columns"`
+	ReferenceTable string   `json:"reference_table"`
+	// ReferenceSchema is the referenced database or schema when supplied separately.
+	ReferenceSchema  string   `json:"reference_schema,omitempty"`
 	ReferenceColumns []string `json:"reference_columns"`
 	OnDelete         string   `json:"on_delete"`
 	OnUpdate         string   `json:"on_update"`

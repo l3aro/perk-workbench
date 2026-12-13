@@ -3,10 +3,10 @@ package browse
 import (
 	"unicode/utf8"
 
-	tea "charm.land/bubbletea/v2"
-	"charm.land/huh/v2"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
+	"github.com/l3aro/perk-workbench/third_party/huh"
 )
 
 // The browse feature owns its modal overlays — the cell editor, the

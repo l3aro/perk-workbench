@@ -3,7 +3,7 @@ package sqlite
 import (
 	"context"
 	"fmt"
-	plugindriver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	plugindriver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 	"slices"
 	"strings"
 	"testing"

@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	godrv "github.com/go-sql-driver/mysql"
-	driver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	driver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func TestTarget_buildsDSN(t *testing.T) {

@@ -224,6 +224,8 @@ export interface Result {
   /** Nullable cells; the host caps display at 500 rows / 300 runes per cell. */
   rows: Array<Array<string | null>>;
   untruncated_rows: Array<Array<string | null>>;
+  /** Storage-preserving values aligned with rows and columns for Browse writes. */
+  typed_rows?: Value[][];
   rows_affected: number;
   has_more: boolean;
   /** Execution time in nanoseconds. */
@@ -295,6 +297,8 @@ export interface ForeignKeyInfo {
   id: string;
   columns: string[];
   reference_table: string;
+  /** Referenced database or schema, when known separately from reference_table. */
+  reference_schema?: string;
   reference_columns: string[];
   on_delete: string;
   on_update: string;
@@ -339,8 +343,11 @@ export const ValueKind: {
   readonly Default: 'default';
   readonly Null: 'null';
   readonly String: 'string';
+  readonly SQLiteText: 'sqlite_text';
+  readonly SQLiteReal: 'sqlite_real';
   readonly Bool: 'bool';
   readonly Integer: 'integer';
+  readonly IntegerText: 'integer_text';
   readonly Float: 'float';
   readonly Bytes: 'bytes';
   readonly Decimal: 'decimal';

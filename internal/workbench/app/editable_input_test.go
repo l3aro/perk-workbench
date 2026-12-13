@@ -3,8 +3,8 @@ package app
 import (
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
-	"charm.land/huh/v2"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
+	"github.com/l3aro/perk-workbench/third_party/huh"
 )
 
 // Regression: huh v2.0.0's group update delivered PasteMsg to the focused

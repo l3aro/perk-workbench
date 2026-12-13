@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/l3aro/perk-workbench/internal/ai"
 	"github.com/l3aro/perk-workbench/internal/workbench/chat"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // toolWriteClient simulates a provider that returns write tool calls.

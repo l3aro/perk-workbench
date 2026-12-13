@@ -3,7 +3,7 @@ package mysql
 import (
 	"context"
 
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 type sessionService struct {

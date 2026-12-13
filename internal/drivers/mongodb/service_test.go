@@ -9,7 +9,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 // testURI returns the MongoDB URI for integration tests, or "" when the
@@ -30,6 +30,50 @@ func openTestService(t *testing.T) *Service {
 	}
 	t.Cleanup(func() { _ = service.Close() })
 	return service
+}
+
+func TestIntegration_browseFilter(t *testing.T) {
+	service := openTestService(t)
+	ctx := context.Background()
+	const collection = "perk_test_browse_filter"
+	if _, err := service.Execute(ctx, `db.perk_test_browse_filter.drop()`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = service.Execute(context.Background(), `db.perk_test_browse_filter.drop()`) })
+	if _, err := service.Execute(ctx, `db.perk_test_browse_filter.insertMany([
+		{"name": "cat", "code": "12abc"},
+		{"name": "bobcat", "code": "other"},
+		{"name": "a\nb", "code": "multiline"}
+	])`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		column   string
+		operator string
+		value    string
+		rows     int
+	}{
+		{"name", browseFilterLike, "cat", 1},
+		{"name", browseFilterLike, "%cat", 2},
+		{"name", browseFilterLike, "a_b", 1},
+		{"code", browseFilterEqual, "12abc", 1},
+		{"name", browseFilterLike, "missing", 0},
+	} {
+		result, err := service.BrowseTable(ctx, collection, driver.BrowseOptions{
+			Limit: 10, Filters: []driver.BrowseFilter{{Column: tc.column, Operator: tc.operator, Value: tc.value}},
+		})
+		if err != nil || len(result.Rows) != tc.rows {
+			t.Errorf("%s %s %q: rows = %d, error = %v; want %d rows", tc.column, tc.operator, tc.value, len(result.Rows), err, tc.rows)
+		}
+		if tc.rows == 0 && len(result.Columns) != 0 {
+			t.Errorf("empty result columns = %v, want none", result.Columns)
+		}
+	}
+	if _, err := service.BrowseTable(ctx, collection, driver.BrowseOptions{
+		Limit: 10, Filters: []driver.BrowseFilter{{Column: "name", Operator: "unknown"}},
+	}); err == nil {
+		t.Fatal("unknown filter operator was accepted")
+	}
 }
 
 func TestIntegration_documentsAndSchema(t *testing.T) {

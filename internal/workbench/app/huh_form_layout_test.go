@@ -93,7 +93,8 @@ func TestHuhForms_openAfterResizeUsesCurrentLayoutWidth(t *testing.T) {
 			model := resizeModel(readyModel(t), width, 24)
 			model.SelectedTable = "items"
 			model.schema.component.Structure.Columns = []sharedsql.ColumnInfo{{Name: "id", Type: "INTEGER", PrimaryKey: 1}}
-			model.browse.component.Result = sharedsql.Result{Columns: []string{"id"}, Rows: [][]*string{{stringPointer("1")}}}
+			rows := [][]*string{{stringPointer("1")}}
+			model.browse.component.Result = sharedsql.Result{Columns: []string{"id"}, Rows: rows, UntruncatedRows: rows}
 			model.browse.component.Table.SetCursor(0)
 
 			// When

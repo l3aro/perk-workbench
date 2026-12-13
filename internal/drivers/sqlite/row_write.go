@@ -3,9 +3,11 @@ package sqlite
 import (
 	"context"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
-	plugindriver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	plugindriver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 // WriteCapabilities reports the SQL row-write capability; the sqlite
@@ -73,8 +75,12 @@ func (s *Service) UpdateRow(ctx context.Context, table string, key []plugindrive
 	if err != nil {
 		return plugindriver.Result{}, err
 	}
-	statement := "UPDATE " + quoteIdentifier(table) + " SET " + strings.Join(sets, ", ") + " WHERE " + where
-	execution, err := s.db.ExecContext(ctx, statement, append(args, whereArgs...)...)
+	tableName := quoteIdentifier(table)
+	statement := "UPDATE " + tableName + " SET " + strings.Join(sets, ", ") + " WHERE " + where +
+		" AND (SELECT count(*) FROM " + tableName + " WHERE " + where + ") = 1"
+	args = append(args, whereArgs...)
+	args = append(args, whereArgs...)
+	execution, err := s.db.ExecContext(ctx, statement, args...)
 	if err != nil {
 		return plugindriver.Result{}, fmt.Errorf("updating row: %w", err)
 	}
@@ -85,14 +91,17 @@ func (s *Service) UpdateRow(ctx context.Context, table string, key []plugindrive
 	return plugindriver.Result{RowsAffected: affected}, nil
 }
 
-// DeleteRow removes the row identified by key. NULL key values become
-// IS NULL predicates so NULL primary-key parts still match.
+// DeleteRow removes the row identified by a storage-class-preserving key.
 func (s *Service) DeleteRow(ctx context.Context, table string, key []plugindriver.RowValue) (plugindriver.Result, error) {
 	where, args, err := rowKeyCondition(key)
 	if err != nil {
 		return plugindriver.Result{}, err
 	}
-	execution, err := s.db.ExecContext(ctx, "DELETE FROM "+quoteIdentifier(table)+" WHERE "+where, args...)
+	tableName := quoteIdentifier(table)
+	statement := "DELETE FROM " + tableName + " WHERE " + where +
+		" AND (SELECT count(*) FROM " + tableName + " WHERE " + where + ") = 1"
+	args = append(args, args...)
+	execution, err := s.db.ExecContext(ctx, statement, args...)
 	if err != nil {
 		return plugindriver.Result{}, fmt.Errorf("deleting row: %w", err)
 	}
@@ -117,8 +126,8 @@ func rowWriteArg(value plugindriver.Value) (any, error) {
 	}
 }
 
-// rowKeyCondition builds the WHERE clause identifying a row by key values,
-// preserving NULL predicates and returning the bound arguments in order.
+// rowKeyCondition compares both SQLite storage class and exact value.
+// Stringified legacy keys cannot prove their storage class.
 func rowKeyCondition(key []plugindriver.RowValue) (string, []any, error) {
 	if len(key) == 0 {
 		return "", nil, fmt.Errorf("row key is empty")
@@ -126,16 +135,45 @@ func rowKeyCondition(key []plugindriver.RowValue) (string, []any, error) {
 	terms := make([]string, 0, len(key))
 	args := make([]any, 0, len(key))
 	for _, row := range key {
-		if row.Value.Kind == plugindriver.ValueNull {
-			terms = append(terms, quoteIdentifier(row.Name)+" IS NULL")
-			continue
+		column := quoteIdentifier(row.Name)
+		switch row.Value.Kind {
+		case plugindriver.ValueNull:
+			return "", nil, fmt.Errorf("cannot write row: SQLite key %q is NULL and cannot prove row identity", row.Name)
+		case plugindriver.ValueInteger:
+			terms = append(terms, "typeof("+column+") = 'integer' AND +"+column+" = ?")
+			args = append(args, row.Value.Integer)
+		case plugindriver.ValueIntegerText:
+			value, err := strconv.ParseInt(row.Value.String, 10, 64)
+			if err != nil {
+				return "", nil, fmt.Errorf("invalid integer SQLite key %q: %w", row.Name, err)
+			}
+			terms = append(terms, "typeof("+column+") = 'integer' AND +"+column+" = ?")
+			args = append(args, value)
+		case plugindriver.ValueFloat:
+			terms = append(terms, "typeof("+column+") = 'real' AND +"+column+" = ?")
+			args = append(args, row.Value.Float)
+		case plugindriver.ValueSQLiteReal:
+			value, err := strconv.ParseFloat(row.Value.String, 64)
+			if err != nil || !math.IsInf(value, 0) {
+				return "", nil, fmt.Errorf("invalid infinite SQLite key %q", row.Name)
+			}
+			terms = append(terms, "typeof("+column+") = 'real' AND +"+column+" = ?")
+			args = append(args, value)
+		case plugindriver.ValueSQLiteText, plugindriver.ValueBytes:
+			storage := "blob"
+			if row.Value.Kind == plugindriver.ValueSQLiteText {
+				storage = "text"
+			}
+			terms = append(terms, "typeof("+column+") = '"+storage+"' AND CAST("+column+" AS BLOB) = ?")
+			// JSON omits empty bytes; bind an empty BLOB rather than NULL.
+			bytes := row.Value.Bytes
+			if bytes == nil {
+				bytes = []byte{}
+			}
+			args = append(args, bytes)
+		default:
+			return "", nil, fmt.Errorf("cannot write row: SQLite key %q lacks an unambiguous storage class", row.Name)
 		}
-		arg, err := rowWriteArg(row.Value)
-		if err != nil {
-			return "", nil, err
-		}
-		terms = append(terms, quoteIdentifier(row.Name)+" = ?")
-		args = append(args, arg)
 	}
 	return strings.Join(terms, " AND "), args, nil
 }

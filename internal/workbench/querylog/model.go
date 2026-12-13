@@ -5,11 +5,11 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/table"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/l3aro/perk-workbench/internal/chrome"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/table"
 )
 
 // Limit caps the in-memory entry list and the persisted rows per scope.

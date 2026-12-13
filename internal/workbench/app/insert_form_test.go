@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestInsertForm_aOpensEmptyInsertForm(t *testing.T) {

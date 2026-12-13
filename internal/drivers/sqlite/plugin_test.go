@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/server"
 	"github.com/l3aro/perk-workbench/internal/drivers/sqlite"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/server"
 )
 
 func TestTransportLifecycleFixture(t *testing.T) {

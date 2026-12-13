@@ -4,12 +4,12 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/table"
-	"charm.land/bubbles/v2/textinput"
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/core"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/table"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/textinput"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // Update handles the schema sidebar pane keys: the filter input, the tree

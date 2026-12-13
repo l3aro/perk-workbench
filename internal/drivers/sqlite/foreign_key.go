@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	plugindriver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	plugindriver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 type missingReferenceColumn struct {

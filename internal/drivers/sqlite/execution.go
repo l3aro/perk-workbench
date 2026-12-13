@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	plugindriver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	plugindriver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 func (s *Service) Execute(ctx context.Context, statement string) (plugindriver.Result, error) {

@@ -15,6 +15,40 @@ import (
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 )
 
+func TestBrowseRejectsNestedJSONIntegerIdentity(t *testing.T) {
+	t.Setenv("PERK_PLUGIN_HELPER", "1")
+	t.Setenv("PERK_PLUGIN_BROWSE_TYPED_ROWS", `[[{"kind":"array","array":[{"kind":"object","object":[{"name":"id","value":{"kind":"integer","integer":9007199254740992}}]}]},{"kind":"array","array":[{"kind":"integer_text","string":"9007199254740993"}]}]]`)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shim database.Shim
+	loader, errs := Load(context.Background(), filepath.Join(t.TempDir(), "config.json"), testEntries(executable), func(s database.Shim) error {
+		shim = s
+		return nil
+	})
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	t.Cleanup(func() { _ = loader.Close() })
+	service, err := shim.Open(context.Background(), "pluginkv:svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	result, err := service.BrowseTable(context.Background(), "items", sharedsql.BrowseOptions{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.RequireTypedRows || result.TypedRows[0][0].Kind != sharedsql.ValueDefault {
+		t.Fatalf("unsafe identity was not rejected: %#v", result.TypedRows)
+	}
+	exact := result.TypedRows[0][1]
+	if exact.Kind != sharedsql.ValueArray || len(exact.Array) != 1 || exact.Array[0].String != "9007199254740993" {
+		t.Fatalf("exact identity was not preserved: %#v", exact)
+	}
+}
+
 // TestLoad_configRelativeResolutionAndRegistration: an entry with a path
 // separator resolves relative to the config file's directory.
 func TestLoad_configRelativeResolutionAndRegistration(t *testing.T) {
@@ -402,9 +436,8 @@ func TestLoad_loaderCloseWithPendingCall(t *testing.T) {
 	}
 }
 
-// TestProxy_canceledExecute: canceling the caller's context notifies the
-// plugin with the original request id and the call returns
-// context.Canceled.
+// TestProxy_canceledExecute: cancellation notifies the plugin with the
+// original request id; a canceled mutation has an unknown outcome.
 func TestProxy_canceledExecute(t *testing.T) {
 	t.Setenv("PERK_PLUGIN_HELPER", "1")
 	t.Setenv("PERK_PLUGIN_BEHAVIOR", "block_execute")
@@ -444,8 +477,8 @@ func TestProxy_canceledExecute(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Execute did not return after cancel")
 	}
-	if !errors.Is(execErr, context.Canceled) {
-		t.Fatalf("Execute error = %v, want context.Canceled", execErr)
+	if !errors.Is(execErr, ErrOutcomeUnknown) || errors.Is(execErr, context.Canceled) {
+		t.Fatalf("Execute error = %v, want unknown outcome", execErr)
 	}
 	lines := waitForMarkerLines(t, marker, 2)
 	if executeID := strings.TrimPrefix(lines[0], "execute "); executeID == lines[0] {

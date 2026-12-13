@@ -1,7 +1,7 @@
 package uikit
 
 import (
-	tea "charm.land/bubbletea/v2"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // FormMode is a modal form's input mode: normal (keys route to the form's

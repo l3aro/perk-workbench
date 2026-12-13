@@ -1,7 +1,7 @@
 package postgres
 
 import (
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 	"net/url"
 	"testing"
 )

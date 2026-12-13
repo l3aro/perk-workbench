@@ -3,9 +3,9 @@ package schema
 import (
 	"testing"
 
-	"charm.land/bubbles/v2/list"
 	"github.com/l3aro/perk-workbench/internal/core"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/list"
 )
 
 // selectRootModel builds a schema model with one database root selected,

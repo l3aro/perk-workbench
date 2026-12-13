@@ -4,10 +4,10 @@ import (
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/chat"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // TestNonVim_singleClickEntersInsertOnEditor: without vim mode a single

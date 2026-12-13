@@ -3,8 +3,8 @@ package chat
 import (
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/l3aro/perk-workbench/internal/ai"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // Event is a typed request from the chat component to the root shell.
@@ -53,6 +53,7 @@ func (ConfirmationRequested) isEvent() {}
 type StreamMsg struct {
 	Ch             <-chan ai.StreamEvent
 	ConversationID string
+	Gen            int64
 	Delta          string
 	Response       ai.Response
 	Done           bool
@@ -160,6 +161,12 @@ func OwnsMessage(msg tea.Msg) bool {
 		return true
 	}
 	return false
+}
+
+func readTurnStreamEvent(ch <-chan ai.StreamEvent, conversationID string, gen int64) tea.Msg {
+	message := ReadStreamEvent(ch, conversationID).(StreamMsg)
+	message.Gen = gen
+	return message
 }
 
 // ReadStreamEvent reads one event from the stream channel and returns it

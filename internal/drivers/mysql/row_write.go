@@ -3,9 +3,10 @@ package mysql
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
-	driver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	driver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 // WriteCapabilities reports the SQL row-write capability; the mysql
@@ -45,16 +46,7 @@ func (s *Service) UpdateRow(ctx context.Context, table string, key []driver.RowV
 	if err != nil {
 		return driver.Result{}, err
 	}
-	statement := mysqlUpdateStatement(table, sets, where)
-	execution, err := s.db.ExecContext(ctx, statement, append(args, whereArgs...)...)
-	if err != nil {
-		return driver.Result{}, fmt.Errorf("updating row: %w", err)
-	}
-	affected, err := execution.RowsAffected()
-	if err != nil {
-		return driver.Result{}, fmt.Errorf("reading affected rows: %w", err)
-	}
-	return driver.Result{RowsAffected: affected}, nil
+	return s.mutateRow(ctx, table, where, whereArgs, mysqlUpdateStatement(table, sets, where), append(args, whereArgs...))
 }
 
 // DeleteRow removes the row identified by key. NULL key values become
@@ -64,15 +56,7 @@ func (s *Service) DeleteRow(ctx context.Context, table string, key []driver.RowV
 	if err != nil {
 		return driver.Result{}, err
 	}
-	execution, err := s.db.ExecContext(ctx, mysqlDeleteStatement(table, where), args...)
-	if err != nil {
-		return driver.Result{}, fmt.Errorf("deleting row: %w", err)
-	}
-	affected, err := execution.RowsAffected()
-	if err != nil {
-		return driver.Result{}, fmt.Errorf("reading affected rows: %w", err)
-	}
-	return driver.Result{RowsAffected: affected}, nil
+	return s.mutateRow(ctx, table, where, args, mysqlDeleteStatement(table, where), args)
 }
 
 // mysqlInsertParts maps insert values to quoted columns and bound args,
@@ -134,15 +118,33 @@ func mysqlDeleteStatement(table string, where string) string {
 	return "DELETE FROM " + mysqlTableIdentifier(table) + " WHERE " + where
 }
 
-// rowWriteArg maps one UI-produced tagged value to a bound driver argument.
-// Typed kinds (bool, integer, ...) are rejected until a typed editor emits
-// them; the tri-state form only produces DEFAULT, NULL, and String.
+// rowWriteArg maps a tagged value to a bound driver argument.
 func rowWriteArg(value driver.Value) (any, error) {
 	switch value.Kind {
 	case driver.ValueNull:
 		return nil, nil
 	case driver.ValueString:
 		return value.String, nil
+	case driver.ValueInteger:
+		return value.Integer, nil
+	case driver.ValueIntegerText:
+		if n, err := strconv.ParseInt(value.String, 10, 64); err == nil && strconv.FormatInt(n, 10) == value.String {
+			return n, nil
+		}
+		if n, err := strconv.ParseUint(value.String, 10, 64); err == nil && strconv.FormatUint(n, 10) == value.String {
+			return value.String, nil
+		}
+		return nil, fmt.Errorf("invalid integer row value %q", value.String)
+	case driver.ValueFloat:
+		return value.Float, nil
+	case driver.ValueBool:
+		return value.Bool, nil
+	case driver.ValueBytes:
+		return value.Bytes, nil
+	case driver.ValueDecimal:
+		return value.Decimal, nil
+	case driver.ValueTimestamp:
+		return value.Timestamp, nil
 	default:
 		return nil, fmt.Errorf("unsupported row value kind %s", value.Kind)
 	}
@@ -166,7 +168,13 @@ func mysqlKeyCondition(key []driver.RowValue) (string, []any, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		terms = append(terms, quoteIdentifier(row.Name)+" = ?")
+		placeholder := "?"
+		if row.Value.Kind == driver.ValueIntegerText {
+			if _, ok := arg.(string); ok {
+				placeholder = "CAST(? AS UNSIGNED)"
+			}
+		}
+		terms = append(terms, quoteIdentifier(row.Name)+" = "+placeholder)
 		args = append(args, arg)
 	}
 	return strings.Join(terms, " AND "), args, nil

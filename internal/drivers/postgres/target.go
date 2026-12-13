@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	"github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 // Target builds the PostgreSQL connection URL for the connection form's

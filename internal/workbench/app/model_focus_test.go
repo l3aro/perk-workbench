@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"charm.land/bubbles/v2/list"
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
+	"github.com/l3aro/perk-workbench/third_party/bubbles/list"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestView_sql_renders_huh_text_at_wide_and_compact_sizes(t *testing.T) {

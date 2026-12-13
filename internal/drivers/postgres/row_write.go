@@ -3,9 +3,10 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
-	driver "github.com/l3aro/perk-workbench-plugin-sdk-go/driver"
+	driver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 )
 
 // WriteCapabilities reports the SQL row-write capability; the postgres
@@ -48,15 +49,11 @@ func (s *Service) UpdateRow(ctx context.Context, table string, key []driver.RowV
 	if err != nil {
 		return driver.Result{}, validationError(err)
 	}
-	execution, err := s.db.ExecContext(ctx, postgresUpdateStatement(table, sets, where), append(args, whereArgs...)...)
+	keyWhere, keyArgs, err := postgresKeyCondition(key, 0)
 	if err != nil {
-		return driver.Result{}, fmt.Errorf("updating row: %w", err)
+		return driver.Result{}, validationError(err)
 	}
-	affected, err := execution.RowsAffected()
-	if err != nil {
-		return driver.Result{}, fmt.Errorf("reading affected rows: %w", err)
-	}
-	return driver.Result{RowsAffected: affected}, nil
+	return s.mutateRow(ctx, table, keyWhere, keyArgs, postgresUpdateStatement(table, sets, where), append(args, whereArgs...))
 }
 
 // DeleteRow removes the row identified by key. NULL key values become
@@ -66,15 +63,7 @@ func (s *Service) DeleteRow(ctx context.Context, table string, key []driver.RowV
 	if err != nil {
 		return driver.Result{}, validationError(err)
 	}
-	execution, err := s.db.ExecContext(ctx, postgresDeleteStatement(table, where), args...)
-	if err != nil {
-		return driver.Result{}, fmt.Errorf("deleting row: %w", err)
-	}
-	affected, err := execution.RowsAffected()
-	if err != nil {
-		return driver.Result{}, fmt.Errorf("reading affected rows: %w", err)
-	}
-	return driver.Result{RowsAffected: affected}, nil
+	return s.mutateRow(ctx, table, where, args, postgresDeleteStatement(table, where), args)
 }
 
 // postgresInsertParts maps insert values to quoted columns and bound args,
@@ -139,15 +128,27 @@ func postgresDeleteStatement(table string, where string) string {
 	return "DELETE FROM " + postgresTableIdentifier(table) + " WHERE " + where
 }
 
-// rowWriteArg maps one UI-produced tagged value to a bound driver argument.
-// Typed kinds (bool, integer, ...) are rejected until a typed editor emits
-// them; the tri-state form only produces DEFAULT, NULL, and String.
+// rowWriteArg maps a tagged value to a bound driver argument.
 func rowWriteArg(value driver.Value) (any, error) {
 	switch value.Kind {
 	case driver.ValueNull:
 		return nil, nil
 	case driver.ValueString:
 		return value.String, nil
+	case driver.ValueInteger:
+		return value.Integer, nil
+	case driver.ValueIntegerText:
+		return strconv.ParseInt(value.String, 10, 64)
+	case driver.ValueFloat:
+		return value.Float, nil
+	case driver.ValueBool:
+		return value.Bool, nil
+	case driver.ValueBytes:
+		return value.Bytes, nil
+	case driver.ValueDecimal:
+		return value.Decimal, nil
+	case driver.ValueTimestamp:
+		return value.Timestamp, nil
 	default:
 		return nil, fmt.Errorf("unsupported row value kind %s", value.Kind)
 	}

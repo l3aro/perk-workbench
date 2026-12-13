@@ -83,17 +83,23 @@ type DocumentWriter interface {
 type ValueKind string
 
 const (
-	ValueDefault   ValueKind = "default"
-	ValueNull      ValueKind = "null"
-	ValueString    ValueKind = "string"
-	ValueBool      ValueKind = "bool"
-	ValueInteger   ValueKind = "integer"
-	ValueFloat     ValueKind = "float"
-	ValueBytes     ValueKind = "bytes"
-	ValueDecimal   ValueKind = "decimal"
-	ValueTimestamp ValueKind = "timestamp"
-	ValueArray     ValueKind = "array"
-	ValueObject    ValueKind = "object"
+	ValueDefault ValueKind = "default"
+	ValueNull    ValueKind = "null"
+	ValueString  ValueKind = "string"
+	// ValueSQLiteText carries the exact bytes of a SQLite TEXT value in Bytes.
+	ValueSQLiteText ValueKind = "sqlite_text"
+	// ValueSQLiteReal carries an infinite SQLite REAL as its Go-formatted String.
+	ValueSQLiteReal ValueKind = "sqlite_real"
+	ValueBool       ValueKind = "bool"
+	ValueInteger    ValueKind = "integer"
+	// ValueIntegerText carries an exact integer in String for JSON-safe identities.
+	ValueIntegerText ValueKind = "integer_text"
+	ValueFloat       ValueKind = "float"
+	ValueBytes       ValueKind = "bytes"
+	ValueDecimal     ValueKind = "decimal"
+	ValueTimestamp   ValueKind = "timestamp"
+	ValueArray       ValueKind = "array"
+	ValueObject      ValueKind = "object"
 )
 
 // Value is one tagged cell payload. Exactly the payload matching Kind is

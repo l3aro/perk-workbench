@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestPicker_sanitizes_visible_control_payloads(t *testing.T) {

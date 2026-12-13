@@ -215,6 +215,10 @@ Starts the perk/v1 protocol server over standard input and output.
   - `input` (`ReadableStream`): Host input stream (default: `process.stdin`).
   - `output` (`WritableStream`): Host output stream (default: `process.stdout`).
 
+### Foreign-key metadata
+
+Foreign-key inspection results may include an optional `reference_schema` with the referenced database or schema when it is known separately from `reference_table`. Omission means the namespace was not supplied; it does not imply the reference is local. This field is read-only metadata and is not part of foreign-key write requests.
+
 ### Result Structure and Display Bounds
 
 The host and Node SDK do not automatically truncate or mutate output returned by `execute` or `browseTable`. To conform with the display contract:

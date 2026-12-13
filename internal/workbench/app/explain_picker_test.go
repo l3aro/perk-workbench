@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 func TestExplainOptions_matchesDriverAndStatementCapabilities(t *testing.T) {
@@ -31,6 +31,22 @@ func TestExplainOptions_matchesDriverAndStatementCapabilities(t *testing.T) {
 				t.Fatalf("explain options = %#v, want %#v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestTernExplainOptionsUseDriverCapabilitiesAndValidation(t *testing.T) {
+	model := readyModel(t)
+	model.databaseInfo.Product = "SQLite"
+	options := model.ternViewerSnapshot().ExplainOptions
+	if got := options("SELECT 1"); !reflect.DeepEqual(got, []string{"EXPLAIN", "EXPLAIN QUERY PLAN"}) {
+		t.Fatalf("options = %#v", got)
+	}
+	if got := options("SELECT 1; SELECT 2"); len(got) != 0 {
+		t.Fatalf("multiple statements accepted: %#v", got)
+	}
+	model.databaseInfo.Product = "MongoDB"
+	if got := model.ternViewerSnapshot().ExplainOptions("SELECT 1"); len(got) != 0 {
+		t.Fatalf("unsupported driver options = %#v", got)
 	}
 }
 

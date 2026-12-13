@@ -3,10 +3,10 @@ package uikit
 import (
 	"strings"
 
-	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/l3aro/perk-workbench/internal/chrome"
+	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
 // ConfirmationOption is one selectable action of a confirmation dialog.
