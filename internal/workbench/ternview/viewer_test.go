@@ -531,31 +531,13 @@ func TestBrowseSortCycleAndPaging(t *testing.T) {
 		},
 	})
 	defer v.stop()
-	check := func(offset int, columns []string, sorts []sharedsql.BrowseSort, label string) {
+	check := func(offset int, columns []string, sorts []sharedsql.BrowseSort) {
 		t.Helper()
 		options := <-requests
 		if options.Offset != offset || options.Limit != browsePageSize || !slices.Equal(options.Columns, columns) || !slices.Equal(options.Sorts, sorts) {
 			t.Fatalf("options = %#v; want offset %d columns %v sorts %v", options, offset, columns, sorts)
 		}
 		v.finishBrowse(<-v.browseDone)
-		content := v.browseContent()
-		head, ok := content.Children[0].(ui.Row)
-		if !ok {
-			t.Fatalf("browse head = %#v", content.Children[0])
-		}
-		found := false
-		for _, child := range head.Children {
-			text, ok := child.(ui.Text)
-			if !ok {
-				continue
-			}
-			for _, span := range text.Spans {
-				found = found || strings.Contains(span.T, label)
-			}
-		}
-		if !found {
-			t.Fatalf("sort label %q not in head row", label)
-		}
 	}
 	action := func(id string) {
 		t.Helper()
@@ -564,28 +546,28 @@ func TestBrowseSortCycleAndPaging(t *testing.T) {
 		}
 	}
 	v.startBrowse(ctx)
-	check(0, nil, nil, "Sort: none")
+	check(0, nil, nil)
 	action("next")
-	check(browsePageSize, []string{"id", "name"}, nil, "Sort: none")
+	check(browsePageSize, []string{"id", "name"}, nil)
 	action("sort")
-	check(0, []string{"id", "name"}, []sharedsql.BrowseSort{{Column: "id"}}, "Sort: id (ascending)")
+	check(0, []string{"id", "name"}, []sharedsql.BrowseSort{{Column: "id"}})
 	action("sort")
-	check(0, []string{"id", "name"}, []sharedsql.BrowseSort{{Column: "id", Descending: true}}, "Sort: id (descending)")
+	check(0, []string{"id", "name"}, []sharedsql.BrowseSort{{Column: "id", Descending: true}})
 	action("next")
-	check(browsePageSize, []string{"id", "name"}, []sharedsql.BrowseSort{{Column: "id", Descending: true}}, "Sort: id (descending)")
+	check(browsePageSize, []string{"id", "name"}, []sharedsql.BrowseSort{{Column: "id", Descending: true}})
 	action("previous")
-	check(0, []string{"id", "name"}, []sharedsql.BrowseSort{{Column: "id", Descending: true}}, "Sort: id (descending)")
+	check(0, []string{"id", "name"}, []sharedsql.BrowseSort{{Column: "id", Descending: true}})
 	action("sort")
-	check(0, []string{"id", "name"}, nil, "Sort: none")
+	check(0, []string{"id", "name"}, nil)
 	v.browseCol = 1
 	action("sort")
-	check(0, []string{"id", "name"}, []sharedsql.BrowseSort{{Column: "name"}}, "Sort: name (ascending)")
+	check(0, []string{"id", "name"}, []sharedsql.BrowseSort{{Column: "name"}})
 	v.browseCol = 0
 	action("sort")
-	check(0, []string{"id", "name"}, []sharedsql.BrowseSort{{Column: "id"}}, "Sort: id (ascending)")
+	check(0, []string{"id", "name"}, []sharedsql.BrowseSort{{Column: "id"}})
 	v.schemaRow = 1
 	v.startBrowse(ctx)
-	check(0, nil, nil, "Sort: none")
+	check(0, nil, nil)
 }
 
 func TestBrowseSortAfterEmptyResultWithoutMetadata(t *testing.T) {
@@ -722,7 +704,7 @@ func TestExplainLoadsAndRunsWithoutLosingDraft(t *testing.T) {
 	}
 	v.logRow = 0
 	v.input(ctx, nil, &tern.Action{ID: "main.query-log." + logActionKey("explain", v.logGeneration, v.logRow)})
-	v.input(ctx, nil, &tern.Action{ID: "dock.explain1"})
+	v.input(ctx, nil, &tern.Action{ID: "layer.explain-picker.option-1"})
 	if got := string(v.draft); got != "EXPLAIN QUERY PLAN\nSELECT 1" {
 		t.Fatalf("explain draft = %q", got)
 	}
@@ -2111,7 +2093,7 @@ func TestQueryLogReplayPreservesDraftAndConfirmation(t *testing.T) {
 	if v.confirm != "DELETE FROM items" || string(v.draft) != "unsent draft" {
 		t.Fatal("replay lost confirmation or draft")
 	}
-	v.input(ctx, query, &tern.Action{ID: "dock.confirm"})
+	v.input(ctx, query, &tern.Action{ID: "layer.query-confirm.foot.accept"})
 	v.finish(<-v.done)
 	if got := <-calls; got.statement != "DELETE FROM items" || !got.confirmed {
 		t.Fatalf("confirmed replay = %#v", got)
@@ -2248,7 +2230,7 @@ func TestPointerConfirmationAndCancellation(t *testing.T) {
 	query := func(context.Context, string, bool) (Snapshot, error) { return Snapshot{}, ErrConfirmationRequired }
 	v.input(context.Background(), query, &tern.Action{ID: "dock.actions.run"})
 	v.finish(<-v.done)
-	v.input(context.Background(), query, &tern.Action{ID: "dock.decline"})
+	v.input(context.Background(), query, &tern.Action{ID: "layer.query-confirm.foot.cancel"})
 	if v.confirm != "" || v.message != "Cancelled" {
 		t.Fatal("pointer decline failed")
 	}

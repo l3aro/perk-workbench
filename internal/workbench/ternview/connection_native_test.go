@@ -70,7 +70,10 @@ func TestConnectionDeleteConfirmationAndStaleProfile(t *testing.T) {
 	next := *state
 	next.RequestID, next.Accepted, next.Confirm = requests[0].RequestID, true, "Delete One?"
 	v.updateSnapshot(Snapshot{Connection: &next, ConnectionRequest: callback})
-	v.connectionAction(ctx, "confirm")
+	confirmID := fmt.Sprintf("layer.connection-confirm-%d.foot.accept", v.connection.generation)
+	if changed, _ := v.input(ctx, nil, &tern.Action{ID: confirmID}); !changed {
+		t.Fatal("modal confirmation button was ignored")
+	}
 	if len(requests) != 2 || requests[1].Action != "delete" || requests[1].ProfileID != "one" || !requests[1].Confirmed {
 		t.Fatalf("delete: %#v", requests)
 	}

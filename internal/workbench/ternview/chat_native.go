@@ -121,12 +121,6 @@ func (v *viewer) chatContent() el.Div {
 	if chat.Busy {
 		content.Children = append(content.Children, ui.Text{Text: "Assistant is working…"}, ui.Button{Common: ui.Common{Key: "cancel"}, Text: label("cancel", "Cancel assistant")})
 	}
-	if chat.Approval != nil && !v.chatApprovalHandled {
-		approve, reject := fmt.Sprintf("approve-%d", v.chatApprovalGeneration), fmt.Sprintf("reject-%d", v.chatApprovalGeneration)
-		content.Children = append(content.Children, ui.Text{Text: "Approve database write?\nTarget: " + chat.Approval.Target + "\n" + chat.Approval.Statement + "\nUse the displayed buttons to approve or reject."},
-			ui.Button{Common: ui.Common{Key: approve}, Text: label(approve, "Approve write")},
-			ui.Button{Common: ui.Common{Key: reject}, Text: label(reject, "Reject write")})
-	}
 	cursor := len(utf16.Encode(v.chatDraft[:v.chatCursor]))
 	content.Children = append(content.Children,
 		ui.Editor{Common: ui.Common{Key: "input", Aria: "Assistant message"}, Field: ui.Field{Text: string(v.chatDraft), Cursor: &cursor, Placeholder: ui.T("Message assistant")}, MaxLines: 6},
@@ -167,12 +161,12 @@ func (v *viewer) chatAction(ctx context.Context, id string) bool {
 		v.chatSwitchPending = chatRequestSequence.Add(1)
 		v.snapshot.ChatRequest(ctx, ChatRequest{Action: "new", ConversationID: v.snapshot.Chat.ActiveID, RunID: v.snapshot.Chat.RunID, RequestID: v.chatSwitchPending})
 		return true
-	case fmt.Sprintf("main.chat.approve-%d", v.chatApprovalGeneration), fmt.Sprintf("main.chat.reject-%d", v.chatApprovalGeneration):
+	case v.chatConfirmID("accept"), v.chatConfirmID("cancel"):
 		if v.snapshot.Chat.Approval == nil || v.chatApprovalHandled {
 			return false
 		}
 		action := "approve"
-		if strings.Contains(id, ".reject-") {
+		if strings.HasSuffix(id, ".cancel") {
 			action = "reject"
 		}
 		v.chatApprovalHandled = true
@@ -276,7 +270,20 @@ func (v *viewer) editChat(e *tern.Edit) bool {
 	return true
 }
 
+func (v *viewer) chatConfirmID(button string) string {
+	return fmt.Sprintf("layer.chat-confirm-%d.foot.%s", v.chatApprovalGeneration, button)
+}
+
 func (v *viewer) chatKey(ctx context.Context, key tern.Key) bool {
+	if v.snapshot.Chat.Approval != nil && !v.chatApprovalHandled {
+		switch {
+		case key.Is("escape"), key.Is("n"):
+			return v.chatAction(ctx, v.chatConfirmID("cancel"))
+		case key.Is("y"):
+			return v.chatAction(ctx, v.chatConfirmID("accept"))
+		}
+		return false
+	}
 	if v.focus == 11 {
 		controls := v.chatControls()
 		index := slices.Index(controls, v.chatControl)

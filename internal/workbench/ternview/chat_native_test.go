@@ -43,19 +43,19 @@ func TestNativeChatRejectsStaleAndRepeatedApproval(t *testing.T) {
 	callback := func(_ context.Context, request ChatRequest) { requests = append(requests, request) }
 	v := newViewer(Snapshot{Revision: 1, Chat: ChatSnapshot{Enabled: true, Approval: &ChatApproval{ID: "first", Statement: "delete from a"}}, ChatRequest: callback})
 	v.openChat()
-	old := fmt.Sprintf("main.chat.approve-%d", v.chatApprovalGeneration)
+	old := fmt.Sprintf("layer.chat-confirm-%d.foot.accept", v.chatApprovalGeneration)
 	v.updateSnapshot(Snapshot{Revision: 2, Chat: ChatSnapshot{Enabled: true, Approval: &ChatApproval{ID: "second", Statement: "delete from b"}}, ChatRequest: callback})
 	if changed, _ := v.input(ctx, nil, &tern.Action{ID: old}); changed || len(requests) != 0 {
 		t.Fatal("stale approval accepted")
 	}
-	current := fmt.Sprintf("main.chat.reject-%d", v.chatApprovalGeneration)
+	current := fmt.Sprintf("layer.chat-confirm-%d.foot.cancel", v.chatApprovalGeneration)
 	v.input(ctx, nil, &tern.Action{ID: current})
 	v.input(ctx, nil, &tern.Action{ID: current})
 	if len(requests) != 1 || requests[0].Action != "reject" || requests[0].ID != "second" {
 		t.Fatalf("approval requests: %#v", requests)
 	}
 	v.updateSnapshot(Snapshot{Revision: 3, Chat: ChatSnapshot{Enabled: true, Approval: &ChatApproval{ID: "second", Statement: "delete from b"}}, ChatRequest: callback})
-	v.input(ctx, nil, &tern.Action{ID: fmt.Sprintf("main.chat.approve-%d", v.chatApprovalGeneration)})
+	v.input(ctx, nil, &tern.Action{ID: fmt.Sprintf("layer.chat-confirm-%d.foot.accept", v.chatApprovalGeneration)})
 	if len(requests) != 1 {
 		t.Fatal("approval repeated after update")
 	}
@@ -169,15 +169,15 @@ func TestNativeChatApprovalInvalidatesChangedContentAndTarget(t *testing.T) {
 	base := ChatSnapshot{Enabled: true, ActiveID: "one", Approval: &ChatApproval{ID: "same", Statement: "delete from a", Target: "database A"}}
 	v := newViewer(Snapshot{Chat: base, ChatRequest: callback})
 	v.openChat()
-	old := fmt.Sprintf("main.chat.approve-%d", v.chatApprovalGeneration)
+	old := fmt.Sprintf("layer.chat-confirm-%d.foot.accept", v.chatApprovalGeneration)
 	base.Approval = &ChatApproval{ID: "same", Statement: "delete from b", Target: "database A"}
 	v.updateSnapshot(Snapshot{Chat: base, ChatRequest: callback})
 	v.input(ctx, nil, &tern.Action{ID: old})
-	old = fmt.Sprintf("main.chat.approve-%d", v.chatApprovalGeneration)
+	old = fmt.Sprintf("layer.chat-confirm-%d.foot.accept", v.chatApprovalGeneration)
 	base.Approval = &ChatApproval{ID: "same", Statement: "delete from b", Target: "database B"}
 	v.updateSnapshot(Snapshot{Chat: base, ChatRequest: callback})
 	v.input(ctx, nil, &tern.Action{ID: old})
-	old = fmt.Sprintf("main.chat.approve-%d", v.chatApprovalGeneration)
+	old = fmt.Sprintf("layer.chat-confirm-%d.foot.accept", v.chatApprovalGeneration)
 	base.ActiveID = "two"
 	v.updateSnapshot(Snapshot{Chat: base, ChatRequest: callback})
 	v.input(ctx, nil, &tern.Action{ID: old})
@@ -232,17 +232,26 @@ func TestNativeChatDraftRetentionRecallAndGraphemes(t *testing.T) {
 	}
 }
 
-func TestNativeChatKeyboardHistoryCannotApprove(t *testing.T) {
+func TestNativeChatApprovalTrapsNavigationUntilExplicitYes(t *testing.T) {
 	ctx := context.Background()
 	var requests []ChatRequest
 	v := newViewer(Snapshot{Chat: ChatSnapshot{Enabled: true, Conversations: []ChatConversation{{ID: "history", Title: "Previous"}}, Approval: &ChatApproval{ID: "write", Statement: "update t set x=1"}}, ChatRequest: func(_ context.Context, request ChatRequest) { requests = append(requests, request) }})
 	v.openChat()
+	// The modal owns the keyboard: Tab, arrows and Enter never reach the
+	// conversation controls behind it, and never approve by accident.
 	v.input(ctx, nil, tern.Key{Name: "tab"})
 	v.input(ctx, nil, tern.Key{Name: "down"})
 	v.input(ctx, nil, tern.Key{Name: "enter"})
+	if len(requests) != 0 {
+		t.Fatalf("navigation approved a write: %#v", requests)
+	}
 	v.updateSnapshot(Snapshot{Chat: ChatSnapshot{Enabled: true, Busy: true, Approval: &ChatApproval{ID: "different", Statement: "delete from t"}}, ChatRequest: v.snapshot.ChatRequest})
 	v.input(ctx, nil, tern.Key{Name: "enter"})
-	if len(requests) != 1 || requests[0].Action != "select" || requests[0].ID != "history" {
-		t.Fatalf("keyboard controls: %#v", requests)
+	if len(requests) != 0 {
+		t.Fatalf("stale approval accepted by Enter: %#v", requests)
+	}
+	v.input(ctx, nil, tern.Key{Name: "y"})
+	if len(requests) != 1 || requests[0].Action != "approve" || requests[0].ID != "different" {
+		t.Fatalf("explicit approval: %#v", requests)
 	}
 }

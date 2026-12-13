@@ -21,13 +21,14 @@ func pluginPrefix(v *viewer) string {
 	return fmt.Sprintf("main.plugins-%d.", v.plugin.generation)
 }
 
-// TestPluginViewConfirmationGatesExecution: inspecting sends nothing
-// until the local warning is confirmed, and the confirmed request binds
-// the exact executable.
+// TestPluginViewConfirmationGatesExecution: inspecting primes the app's
+// confirmation gate but runs nothing until the warning is confirmed, and
+// the confirmed request binds the exact executable.
 func TestPluginViewConfirmationGatesExecution(t *testing.T) {
 	ctx := context.Background()
 	requests := make(chan PluginRequest, 4)
-	v := pluginTestViewer(requests)
+	send := func(_ context.Context, request PluginRequest) { requests <- request }
+	v := newViewer(Snapshot{Revision: 1, Plugin: &PluginSnapshot{Open: true}, PluginRequest: send})
 	defer v.stop()
 
 	if changed, _ := v.input(ctx, nil, &tern.Edit{ID: pluginPrefix(v) + "input", Text: "/tmp/plain-plugin", Cursor: 17}); !changed {
@@ -42,12 +43,12 @@ func TestPluginViewConfirmationGatesExecution(t *testing.T) {
 	if v.plugin.confirmAction != "preview" {
 		t.Fatalf("confirmAction = %q, want preview", v.plugin.confirmAction)
 	}
-	select {
-	case request := <-requests:
-		t.Fatalf("inspect sent %+v before confirmation", request)
-	default:
+	prime := <-requests
+	if prime.Action != "preview" || prime.Confirmed || prime.Value != "/tmp/plain-plugin" {
+		t.Fatalf("first request = %+v, want the unconfirmed preview gate", prime)
 	}
 
+	v.updateSnapshot(Snapshot{Revision: 2, Plugin: &PluginSnapshot{Open: true, RequestID: prime.RequestID, Confirm: "Inspect /tmp/plain-plugin?"}, PluginRequest: send})
 	changed, _ := v.input(ctx, nil, tern.Key{Name: "enter"})
 	if !changed {
 		t.Fatal("confirming the warning was rejected")
@@ -72,6 +73,8 @@ func TestPluginViewCancelAndStatusSnapshot(t *testing.T) {
 
 	v.input(ctx, nil, &tern.Edit{ID: pluginPrefix(v) + "input", Text: "/tmp/plugin", Cursor: 11})
 	v.input(ctx, nil, &tern.Action{ID: pluginPrefix(v) + "inspect"})
+	prime := <-requests
+	v.updateSnapshot(Snapshot{Revision: 2, Plugin: &PluginSnapshot{Open: true, RequestID: prime.RequestID, Confirm: "Inspect /tmp/plugin?"}, PluginRequest: send})
 	v.input(ctx, nil, tern.Key{Name: "enter"})
 	inspect := <-requests
 
@@ -105,10 +108,34 @@ func TestPluginViewCancelAndStatusSnapshot(t *testing.T) {
 	if v.plugin.confirmAction != "restart" {
 		t.Fatalf("confirmAction = %q, want restart", v.plugin.confirmAction)
 	}
+	restartPrime := <-requests
+	if restartPrime.Confirmed || restartPrime.Action != "restart" {
+		t.Fatalf("restart prime = %+v", restartPrime)
+	}
+	v.updateSnapshot(Snapshot{Revision: 3, Plugin: &PluginSnapshot{Open: true, RequestID: restartPrime.RequestID, Confirm: "Restart plugin ./kv?"}, PluginRequest: send})
 	v.input(ctx, nil, tern.Key{Name: "enter"})
 	request := <-requests
 	if request.Action != "restart" || !request.Confirmed || request.ID != "./kv" {
 		t.Fatalf("request = %+v, want the confirmed restart", request)
+	}
+}
+
+func TestPluginModalConfirmationAction(t *testing.T) {
+	ctx := context.Background()
+	requests := make(chan PluginRequest, 2)
+	v := pluginTestViewer(requests)
+	defer v.stop()
+	v.input(ctx, nil, &tern.Edit{ID: pluginPrefix(v) + "input", Text: "/tmp/plain-plugin", Cursor: 17})
+	v.input(ctx, nil, &tern.Action{ID: pluginPrefix(v) + "inspect"})
+	prime := <-requests
+	v.updateSnapshot(Snapshot{Revision: 2, Plugin: &PluginSnapshot{Open: true, RequestID: prime.RequestID, Confirm: "Inspect /tmp/plain-plugin?"}, PluginRequest: func(_ context.Context, request PluginRequest) { requests <- request }})
+	id := fmt.Sprintf("layer.plugin-confirm-%d.foot.accept", v.plugin.generation)
+	if changed, _ := v.input(ctx, nil, &tern.Action{ID: id}); !changed {
+		t.Fatal("modal confirmation button was ignored")
+	}
+	request := <-requests
+	if request.Action != "preview" || !request.Confirmed || request.Value != "/tmp/plain-plugin" {
+		t.Fatalf("request = %+v, want the confirmed preview", request)
 	}
 }
 

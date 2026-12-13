@@ -60,7 +60,7 @@ func TestBrowseWriteInsertUsesDefaultsAndTypedValues(t *testing.T) {
 	if !v.browseWrite.Confirming {
 		t.Fatalf("write did not reach confirmation: %#v", v.browseWrite)
 	}
-	v.input(ctx, nil, &tern.Action{ID: "main.browse.write-confirm"})
+	v.input(ctx, nil, &tern.Action{ID: "layer.browse-confirm.foot.accept"})
 	result := <-v.browseWriteDone
 	if result.result.Err != nil {
 		t.Fatalf("write failed: %v", result.result.Err)
@@ -94,7 +94,7 @@ func TestBrowseWriteEditCellCarriesTypedKeyAndNull(t *testing.T) {
 	}
 	v.input(ctx, nil, &tern.Action{ID: "main.browse.write-null-0"})
 	v.input(ctx, nil, &tern.Action{ID: "main.browse.write-review"})
-	v.input(ctx, nil, &tern.Action{ID: "main.browse.write-confirm"})
+	v.input(ctx, nil, &tern.Action{ID: "layer.browse-confirm.foot.accept"})
 	result := <-v.browseWriteDone
 	if result.result.Err != nil {
 		t.Fatalf("write failed: %v", result.result.Err)
@@ -118,7 +118,7 @@ func TestBrowseWriteDeleteKeepsFormOnFailure(t *testing.T) {
 	if changed, _ := v.input(ctx, nil, &tern.Action{ID: "main.browse.write-delete"}); !changed || v.browseWrite == nil || !v.browseWrite.Confirming {
 		t.Fatal("delete did not ask for confirmation")
 	}
-	v.input(ctx, nil, &tern.Action{ID: "main.browse.write-confirm"})
+	v.input(ctx, nil, &tern.Action{ID: "layer.browse-confirm.foot.accept"})
 	result := <-v.browseWriteDone
 	v.finishBrowseWrite(ctx, result)
 	if v.browseWrite == nil || v.browseWrite.Err != "constraint failed" {

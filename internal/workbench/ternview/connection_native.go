@@ -94,6 +94,7 @@ func (v *viewer) remapConnection(s *ConnectionSnapshot) {
 				c.generation++
 			}
 			c.confirmAction, c.confirmProfile = c.pendingAction, c.pendingProfile
+			c.control = "confirm"
 		}
 		if s.Accepted {
 			switch c.pendingAction {
@@ -214,11 +215,6 @@ func (v *viewer) connectionView() tern.View {
 			addButton(fmt.Sprintf("picker-%d", i), label)
 		}
 		addButton("picker-cancel", "Cancel")
-	} else if c.confirmAction != "" || s.Confirm != "" {
-		text := s.Confirm
-		box.Children = append(box.Children, ui.Text{Text: text})
-		addButton("confirm", "Confirm")
-		addButton("cancel-confirm", "Cancel")
 	} else {
 		box.Children = append(box.Children, ui.Text{Text: "Saved profiles"})
 		for i, p := range s.Profiles {
@@ -271,7 +267,55 @@ func (v *viewer) connectionView() tern.View {
 		}
 	}
 	box.Children = append(box.Children, ui.Text{Text: "Tab / Shift+Tab: move · Enter: activate · Esc: cancel or return"})
-	return tern.View{Main: tern.Nodes{box}}
+	return tern.View{Main: tern.Nodes{box}, Layer: v.connectionLayer()}
+}
+
+// connectionLayer draws the pending connection confirmation as a modal.
+func (v *viewer) connectionLayer() tern.Element {
+	s, c := v.snapshot.Connection, &v.connection
+	if c.confirmAction == "" && s.Confirm == "" {
+		return nil
+	}
+	title, icon, accept, danger := "Confirm connection change?", ui.IconWarn, "Confirm", false
+	switch c.confirmAction {
+	case "delete":
+		title, icon, accept, danger = "Delete connection?", ui.IconTrash, "Delete", true
+	case "connect":
+		title = "Connect to database?"
+	case "test":
+		title = "Test connection?"
+	}
+	text := s.Confirm
+	if text == "" {
+		text = "This action needs confirmation."
+	}
+	return ui.Col{Children: tern.Nodes{confirmSpec{
+		Key:         fmt.Sprintf("connection-confirm-%d", c.generation),
+		Title:       title,
+		Icon:        icon,
+		Body:        []tern.Element{ui.Text{Text: text}},
+		AcceptLabel: accept,
+		Danger:      danger,
+		AcceptKey:   "enter",
+	}.overlay()}}
+}
+
+// connectionConfirmActionID maps a layer confirmation button to the same
+// action id the inline controls used. The generation in the key rejects a
+// stale dialog's buttons.
+func (v *viewer) connectionConfirmActionID(id string) string {
+	prefix := fmt.Sprintf("layer.connection-confirm-%d.foot.", v.connection.generation)
+	rest, ok := strings.CutPrefix(id, prefix)
+	if !ok {
+		return ""
+	}
+	switch rest {
+	case "accept":
+		return "confirm"
+	case "cancel":
+		return "cancel-confirm"
+	}
+	return ""
 }
 func (v *viewer) connectionPicker(dir string) {
 	c := &v.connection
@@ -416,6 +460,9 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 	transition := c.pending != 0 && (c.pendingAction == "select" || c.pendingAction == "new" || c.pendingAction == "change")
 	switch e := input.(type) {
 	case *tern.Action:
+		if id := v.connectionConfirmActionID(e.ID); id != "" {
+			return v.connectionAction(ctx, id), false
+		}
 		if id, ok := strings.CutPrefix(e.ID, prefix); ok {
 			return v.connectionAction(ctx, id), false
 		}
@@ -483,6 +530,9 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 			return false, false
 		}
 		index := slices.Index(controls, c.control)
+		if index < 0 {
+			index, c.control = 0, controls[0]
+		}
 		switch {
 		case e.Is("tab"), e.Is("shift+tab"):
 			if e.Is("shift+tab") {

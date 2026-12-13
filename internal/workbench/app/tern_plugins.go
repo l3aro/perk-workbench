@@ -130,6 +130,9 @@ func (m Model) ternPluginRequest(message ternPluginRequestMsg) (tea.Model, tea.C
 		}
 	case "refresh":
 		p.confirm = ""
+	case "cancel-confirm":
+		p.confirm = ""
+		p.confirmHash = [32]byte{}
 	case "preview", "approve", "remove", "restart":
 		hash := ternPluginHash(r.Action, r.ID, r.Value)
 		confirmed := r.Confirmed && p.confirm != "" && p.confirmHash == hash

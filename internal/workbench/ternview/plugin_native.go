@@ -77,7 +77,7 @@ func (v *viewer) pluginSend(ctx context.Context, action, id, value string, confi
 	if v.snapshot.PluginRequest == nil {
 		return false
 	}
-	if v.plugin.pending != 0 && action != "cancel" {
+	if v.plugin.pending != 0 && action != "cancel" && action != "cancel-confirm" {
 		return false
 	}
 	p := &v.plugin
@@ -160,10 +160,6 @@ func (v *viewer) pluginView() tern.View {
 		if s.Cancellable {
 			button("cancel", "Cancel inspection")
 		}
-	} else if p.confirmAction != "" || s.Confirm != "" {
-		box.Children = append(box.Children, ui.Text{Text: v.pluginConfirmText()})
-		button("confirm", "Confirm")
-		button("cancel-confirm", "Cancel")
 	} else {
 		box.Children = append(box.Children, ui.Text{Text: "Plugin executable"})
 		cursor := min(p.cursor, len(p.value))
@@ -202,23 +198,66 @@ func (v *viewer) pluginView() tern.View {
 		}
 	}
 	box.Children = append(box.Children, ui.Text{Text: "Tab / Shift+Tab: move · Enter: activate · Esc: cancel or return"})
-	return tern.View{Main: tern.Nodes{box}}
+	return tern.View{Main: tern.Nodes{box}, Layer: v.pluginLayer()}
+}
+
+// pluginLayer draws the pending plugin confirmation as a modal.
+func (v *viewer) pluginLayer() tern.Element {
+	s, p := v.snapshot.Plugin, &v.plugin
+	if p.confirmAction == "" && s.Confirm == "" {
+		return nil
+	}
+	title, icon, accept, danger := "Confirm plugin action?", ui.IconWarn, "Confirm", false
+	switch p.confirmAction {
+	case "preview":
+		title, accept = "Inspect plugin?", "Inspect"
+	case "approve":
+		title, accept = "Enable plugin?", "Enable"
+	case "remove":
+		title, icon, accept, danger = "Remove plugin?", ui.IconTrash, "Remove", true
+	case "restart":
+		title, icon, accept = "Restart plugin?", ui.IconRepeat, "Restart"
+	}
+	return ui.Col{Children: tern.Nodes{confirmSpec{
+		Key:         fmt.Sprintf("plugin-confirm-%d", p.generation),
+		Title:       title,
+		Icon:        icon,
+		Body:        []tern.Element{ui.Text{Text: v.pluginConfirmText()}},
+		AcceptLabel: accept,
+		Danger:      danger,
+		AcceptKey:   "enter",
+	}.overlay()}}
+}
+
+// pluginConfirmActionID maps a layer confirmation button to the inline
+// action ids. The generation in the key rejects a stale dialog's buttons.
+func (v *viewer) pluginConfirmActionID(id string) string {
+	prefix := fmt.Sprintf("layer.plugin-confirm-%d.foot.", v.plugin.generation)
+	rest, ok := strings.CutPrefix(id, prefix)
+	if !ok {
+		return ""
+	}
+	switch rest {
+	case "accept":
+		return "confirm"
+	case "cancel":
+		return "cancel-confirm"
+	}
+	return ""
 }
 
 func (v *viewer) pluginAction(ctx context.Context, id string) bool {
 	s, p := v.snapshot.Plugin, &v.plugin
-	if s.Busy || p.pending != 0 {
-		if id == "cancel" && s.Cancellable {
-			return v.pluginSend(ctx, "cancel", "", "", false)
-		}
-		return false
-	}
 	if p.confirmAction != "" || s.Confirm != "" {
 		switch id {
 		case "cancel-confirm":
+			hadConfirm := p.confirmAction != "" || s.Confirm != ""
 			p.confirmAction, p.confirmTarget, p.confirmValue = "", "", ""
 			p.control = "inspect"
 			p.generation++
+			if hadConfirm {
+				return v.pluginSend(ctx, "cancel-confirm", "", "", false)
+			}
 			return true
 		case "confirm":
 			action, target, value := p.confirmAction, p.confirmTarget, p.confirmValue
@@ -226,8 +265,17 @@ func (v *viewer) pluginAction(ctx context.Context, id string) bool {
 				action = "preview"
 				value = strings.TrimSpace(string(p.value))
 			}
+			if !v.pluginSend(ctx, action, target, value, true) {
+				return false
+			}
 			p.confirmAction, p.confirmTarget, p.confirmValue = "", "", ""
-			return v.pluginSend(ctx, action, target, value, true)
+			return true
+		}
+		return false
+	}
+	if s.Busy || p.pending != 0 {
+		if id == "cancel" && s.Cancellable {
+			return v.pluginSend(ctx, "cancel", "", "", false)
 		}
 		return false
 	}
@@ -253,7 +301,7 @@ func (v *viewer) pluginAction(ctx context.Context, id string) bool {
 		p.confirmAction, p.confirmTarget, p.confirmValue = "preview", "", value
 		p.control = "confirm"
 		p.generation++
-		return true
+		return v.pluginSend(ctx, "preview", "", value, false)
 	case "approve":
 		if s.Preview == nil || s.Preview.Entry != strings.TrimSpace(string(p.value)) {
 			return false
@@ -261,7 +309,7 @@ func (v *viewer) pluginAction(ctx context.Context, id string) bool {
 		p.confirmAction, p.confirmTarget = "approve", s.Preview.Entry
 		p.control = "confirm"
 		p.generation++
-		return true
+		return v.pluginSend(ctx, "approve", s.Preview.Entry, "", false)
 	case "restart", "remove":
 		if p.selected == "" {
 			return false
@@ -269,7 +317,7 @@ func (v *viewer) pluginAction(ctx context.Context, id string) bool {
 		p.confirmAction, p.confirmTarget = id, p.selected
 		p.control = "confirm"
 		p.generation++
-		return true
+		return v.pluginSend(ctx, id, p.selected, "", false)
 	case "refresh", "close":
 		return v.pluginSend(ctx, id, "", "", false)
 	}
@@ -281,6 +329,9 @@ func (v *viewer) pluginInput(ctx context.Context, input tern.Input) (bool, bool)
 	prefix := fmt.Sprintf("main.plugins-%d.", p.generation)
 	switch e := input.(type) {
 	case *tern.Action:
+		if id := v.pluginConfirmActionID(e.ID); id != "" {
+			return v.pluginAction(ctx, id), false
+		}
 		if id, ok := strings.CutPrefix(e.ID, prefix); ok {
 			return v.pluginAction(ctx, id), false
 		}

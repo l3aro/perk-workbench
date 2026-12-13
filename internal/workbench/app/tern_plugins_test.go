@@ -130,6 +130,10 @@ func TestNativePluginStaleRequestsAndRestartGate(t *testing.T) {
 	if snapshot := model.ternPluginSnapshot(); snapshot.Busy || !strings.Contains(snapshot.Confirm, "Restart plugin ./other") {
 		t.Fatalf("mismatched restart = %+v, want no execution", snapshot)
 	}
+	model = nativePluginRequest(t, &model, ternview.PluginRequest{Action: "cancel-confirm"})
+	if confirm := model.ternPluginSnapshot().Confirm; confirm != "" {
+		t.Fatalf("cancel-confirm left warning %q", confirm)
+	}
 	model = nativePluginRequest(t, &model, ternview.PluginRequest{Action: "restart", ID: "./kv"})
 	model = nativePluginRequest(t, &model, ternview.PluginRequest{Action: "restart", ID: "./kv", Confirmed: true})
 	if !model.ternPluginSnapshot().Busy {

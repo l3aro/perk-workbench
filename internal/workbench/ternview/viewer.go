@@ -283,6 +283,7 @@ type viewer struct {
 	confirm                  string
 	explainStatement         string
 	explainChoices           []string
+	explainChoice            int
 	message                  string
 	cancel                   context.CancelFunc
 	cancelling               bool
@@ -494,7 +495,7 @@ const (
 func canonicalViewID(id string) string {
 	switch {
 	case strings.HasPrefix(id, "main.header."):
-		return "dock." + strings.TrimPrefix(id, "main.header.")
+		return "dock." + flattenAnonymous(strings.TrimPrefix(id, "main.header."))
 	case strings.HasPrefix(id, nativeWorkspaceID+"."):
 		rest := strings.TrimPrefix(id, nativeWorkspaceID+".")
 		switch {
@@ -569,7 +570,7 @@ func (v *viewer) view() tern.View {
 		} else {
 			content = v.notificationContent()
 		}
-		return tern.View{Main: tern.Nodes{v.headerRow(), tabs, content}, Dock: v.statusDock()}
+		return tern.View{Main: tern.Nodes{v.headerRow(), tabs, content}, Dock: v.statusDock(), Layer: v.workspaceLayer()}
 	}
 	right := ui.Col{Common: ui.Common{Key: "right", Grow: 1}, Children: tern.Nodes{v.workspacePane(tabs)}}
 	body := ui.Split{
@@ -581,7 +582,7 @@ func (v *viewer) view() tern.View {
 		Min:      []ui.Extent{ui.Ch(28), ui.Ch(40)},
 		Children: tern.Nodes{v.sidebarPane(), right},
 	}
-	return tern.View{Main: tern.Nodes{v.headerRow(), body}, Dock: v.statusDock()}
+	return tern.View{Main: tern.Nodes{v.headerRow(), body}, Dock: v.statusDock(), Layer: v.workspaceLayer()}
 }
 
 // viewTabs is the workspace tab strip, mirroring the TUI policy: the query
@@ -820,18 +821,118 @@ func (v *viewer) queryLogPane() tern.Element {
 	return pane
 }
 
-// statusDock is the footer: confirmations, status and the key legend.
+// workspaceLayer holds the active modal: a destructive-query confirmation,
+// an open browse write, an assistant write approval, or the explain picker.
+func (v *viewer) workspaceLayer() tern.Element {
+	var overlay tern.Element
+	switch {
+	case v.confirm != "":
+		overlay = v.queryConfirmOverlay()
+	case v.browseWrite != nil && v.browseWrite.Confirming:
+		overlay = v.browseConfirmOverlay()
+	case v.snapshot.Chat.Approval != nil && !v.chatApprovalHandled:
+		overlay = v.chatConfirmOverlay()
+	case len(v.explainChoices) > 0:
+		overlay = v.explainOverlay()
+	}
+	if overlay == nil {
+		return nil
+	}
+	return ui.Col{Children: tern.Nodes{overlay}}
+}
+
+// queryConfirmOverlay asks before running a statement that may modify data.
+func (v *viewer) queryConfirmOverlay() tern.Element {
+	return confirmSpec{
+		Key:         "query-confirm",
+		Title:       "Run statement?",
+		Icon:        ui.IconWarn,
+		Body:        []tern.Element{ui.Text{Spans: []ui.Span{{T: "This statement may modify data.", S: "muted"}}}, confirmCode(v.confirm)},
+		AcceptLabel: "Run",
+		Danger:      true,
+		AcceptKey:   "ctrl+enter",
+	}.overlay()
+}
+
+// browseConfirmOverlay asks before writing the open browse row.
+func (v *viewer) browseConfirmOverlay() tern.Element {
+	state := v.browseWrite
+	title, icon, accept := "Write row?", ui.IconPen, "Confirm write"
+	switch state.Mode {
+	case "insert":
+		title, icon, accept = "Insert row?", ui.IconPlus, "Insert row"
+	case "delete":
+		title, icon, accept = "Delete row?", ui.IconTrash, "Delete row"
+	}
+	body := []tern.Element{confirmCode(v.browseWriteSummary())}
+	if state.Err != "" {
+		body = append(body, ui.Text{Spans: []ui.Span{{T: state.Err, S: "error"}}})
+	}
+	return confirmSpec{
+		Key:         "browse-confirm",
+		Title:       title,
+		Meta:        v.browseItem.Name,
+		Icon:        icon,
+		Body:        body,
+		AcceptLabel: accept,
+		Danger:      state.Mode == "delete",
+		AcceptKey:   "enter",
+	}.overlay()
+}
+
+// chatConfirmOverlay asks before the assistant executes a database write.
+func (v *viewer) chatConfirmOverlay() tern.Element {
+	approval := v.snapshot.Chat.Approval
+	key := fmt.Sprintf("chat-confirm-%d", v.chatApprovalGeneration)
+	return confirmSpec{
+		Key:         key,
+		Title:       "Approve database write?",
+		Meta:        approval.Target,
+		Icon:        ui.IconWarn,
+		Body:        []tern.Element{confirmCode(approval.Statement)},
+		AcceptLabel: "Approve write",
+		Danger:      true,
+	}.overlay()
+}
+
+// explainOverlay is the native explain-flavor picker.
+func (v *viewer) explainOverlay() tern.Element {
+	options := tern.Nodes{confirmCode(v.explainStatement)}
+	for i, choice := range v.explainChoices {
+		variant := ui.ButtonQuiet
+		if i == v.explainChoice {
+			variant = ui.ButtonPrimary
+		}
+		options = append(options, ui.Button{Common: ui.Common{Key: "option-" + strconv.Itoa(i)}, Text: choice, Variant: variant})
+	}
+	foot := ui.Row{
+		Common:  ui.Common{Key: "foot"},
+		Justify: ui.JustifyEnd,
+		Children: tern.Nodes{
+			ui.Button{Common: ui.Common{Key: "cancel"}, Text: "Cancel", Variant: ui.ButtonQuiet, Keys: []string{"escape"}},
+		},
+	}
+	return ui.Overlay{
+		Common:   ui.Common{Key: "explain-picker"},
+		Modal:    true,
+		Size:     ui.SizeSM,
+		Icon:     ui.IconLightbulb,
+		Head:     ui.T("Explain query with"),
+		Foot:     foot,
+		Children: options,
+	}
+}
+
+// statusDock is the footer: status and the key legend.
 func (v *viewer) statusDock() tern.Nodes {
 	dock := tern.Nodes{}
-	if v.confirm != "" {
-		dock = append(dock, ui.Text{Text: "This statement may modify data. Run it?\n" + v.confirm}, ui.Button{Common: ui.Common{Key: "confirm"}, Text: "Confirm"}, ui.Button{Common: ui.Common{Key: "decline"}, Text: "Cancel"})
-	}
-	if len(v.explainChoices) > 0 {
-		dock = append(dock, ui.Text{Text: "Explain query with"})
-		for i, choice := range v.explainChoices {
-			dock = append(dock, ui.Button{Common: ui.Common{Key: "explain" + strconv.Itoa(i)}, Text: choice})
-		}
-		dock = append(dock, ui.Button{Common: ui.Common{Key: "cancel-explain"}, Text: "Cancel explain"})
+	switch {
+	case v.confirm != "":
+		dock = append(dock, ui.Text{Spans: []ui.Span{{T: "Ctrl+Enter: run · Esc: cancel", S: "muted"}}})
+	case v.browseWrite != nil && v.browseWrite.Confirming:
+		dock = append(dock, ui.Text{Spans: []ui.Span{{T: "Enter: confirm · Esc: cancel", S: "muted"}}})
+	case len(v.explainChoices) > 0:
+		dock = append(dock, ui.Text{Spans: []ui.Span{{T: "↑/↓: choose · Enter: explain · Esc: cancel", S: "muted"}}})
 	}
 	if popup := v.snapshot.NotificationPopup; popup != nil {
 		dock = append(dock, ui.Text{Text: "Notification: " + popup.Title + " — " + popup.Description}, ui.Button{Common: ui.Common{Key: fmt.Sprintf("notification-%d", v.snapshot.NotificationPopupGeneration)}, Text: "View notifications"})
@@ -1242,6 +1343,21 @@ func (v *viewer) closeBrowseWrite() {
 	v.browseWriteCancel, v.browseWriteDone, v.browseWrite = nil, nil, nil
 }
 
+// cancelBrowseWrite leaves the confirmation for edit/insert (back to the
+// form) and closes it for a delete, as the TUI does.
+func (v *viewer) cancelBrowseWrite() bool {
+	if v.browseWrite == nil || v.browseWrite.Saving {
+		return false
+	}
+	if v.browseWrite.Confirming && v.browseWrite.Mode != "delete" {
+		v.browseWrite.Confirming = false
+		v.browseWrite.Err = ""
+		return true
+	}
+	v.closeBrowseWrite()
+	return true
+}
+
 // browseWriteRequest converts the open form to a typed write request.
 func (v *viewer) browseWriteRequest() (BrowseWriteRequest, error) {
 	state := v.browseWrite
@@ -1421,44 +1537,6 @@ func (v *viewer) applyBrowseFilter(ctx context.Context) bool {
 
 func (v *viewer) browseContent() el.Div {
 	content := el.Div{Common: ui.Common{Key: "browse"}}
-	access := "read-only"
-	if info := v.browseSnapshot.BrowseWriteInfo; info != nil && info.Enabled && !info.ReadOnly {
-		access = "writable"
-	}
-	sortLabel := "Sort: none"
-	if v.browseSort != nil {
-		direction := "ascending"
-		if v.browseSort.Descending {
-			direction = "descending"
-		}
-		sortLabel = fmt.Sprintf("Sort: %s (%s)", v.browseSort.Column, direction)
-	}
-	summary := sortLabel
-	if len(v.browseFilters) == 0 {
-		summary += " · Filters: none"
-	} else {
-		parts := make([]string, 0, len(v.browseFilters))
-		for _, filter := range v.browseFilters {
-			label := filter.Column + " " + string(filter.Operator)
-			if filter.Operator != sharedsql.BrowseFilterIsNull && filter.Operator != sharedsql.BrowseFilterIsNotNull {
-				label += fmt.Sprintf(" %q", filter.Value)
-			}
-			parts = append(parts, label)
-		}
-		summary += " · Filters: " + strings.Join(parts, " · ")
-	}
-	content.Children = append(content.Children, ui.Row{
-		Justify: ui.JustifyBetween,
-		Wrap:    true,
-		Children: tern.Nodes{
-			ui.Row{Common: ui.Common{Key: "title"}, Gap: ui.GapSM, Children: tern.Nodes{
-				v.browseTableMenu(),
-				ui.Text{Spans: []ui.Span{{T: access, S: "muted"}}},
-			}},
-			ui.Text{Spans: []ui.Span{{T: summary, S: "muted"}}},
-			compactButton(ui.Button{Common: ui.Common{Key: "close"}, Text: "Close"}),
-		},
-	})
 	actions := tern.Nodes{
 		compactButton(ui.Button{Common: ui.Common{Key: "sort"}, Text: "Sort column", Keys: []string{"s"}}),
 		compactButton(ui.Button{Common: ui.Common{Key: "filter-toggle"}, Text: "Filter", Keys: []string{"/"}}),
@@ -1481,7 +1559,7 @@ func (v *viewer) browseContent() el.Div {
 	if info := v.browseSnapshot.BrowseWriteInfo; info != nil && !info.Enabled && !info.ReadOnly {
 		content.Children = append(content.Children, ui.Text{Spans: []ui.Span{{T: "Writes unavailable: " + info.Reason, S: "muted"}}})
 	}
-	if v.browseWrite != nil {
+	if v.browseWrite != nil && !v.browseWrite.Confirming {
 		content.Children = append(content.Children, v.browseWritePanel()...)
 		content.Children = append(content.Children, ui.Button{Common: ui.Common{Key: "close"}, Text: "Close browse"})
 		return content
@@ -1519,27 +1597,6 @@ func (v *viewer) browseContent() el.Div {
 		}
 	}
 	return content
-}
-
-// browseTableMenu lists the tables of the browsed database so the grid can
-// switch without returning to the sidebar, as the database block does.
-func (v *viewer) browseTableMenu() ui.Menu {
-	menu := ui.Menu{
-		Common:  ui.Common{Key: "table-menu"},
-		Text:    v.browseItem.Name,
-		Caret:   true,
-		Trigger: ui.ButtonQuiet,
-		Size:    ui.SizeSM,
-	}
-	selected := v.selectedSchema()
-	for i, item := range v.snapshot.Schema {
-		if !inspectable(item) || item.Database != v.browseItem.Database {
-			continue
-		}
-		checked := i == selected
-		menu.Items = append(menu.Items, ui.MenuItem{ID: "table-" + strconv.Itoa(i), Label: item.Name, Checked: &checked})
-	}
-	return menu
 }
 
 // requireFilterPanel reports whether the filter editor is open for a table
@@ -1621,11 +1678,6 @@ func (v *viewer) browseWritePanel() tern.Nodes {
 	switch {
 	case state.Saving:
 		nodes = append(nodes, ui.Text{Text: "Writing…"})
-	case state.Confirming:
-		nodes = append(nodes, ui.Text{Text: v.browseWriteSummary()})
-		nodes = append(nodes,
-			ui.Button{Common: ui.Common{Key: "write-confirm"}, Text: "Confirm write", Variant: ui.ButtonPrimary},
-			ui.Button{Common: ui.Common{Key: "write-cancel"}, Text: "Cancel"})
 	default:
 		nodes = append(nodes, ui.Button{Common: ui.Common{Key: "write-review"}, Text: "Review write"}, ui.Button{Common: ui.Common{Key: "write-cancel"}, Text: "Cancel"})
 	}
@@ -2300,7 +2352,7 @@ func (v *viewer) loadStatement(statement string) {
 }
 
 func (v *viewer) openExplain(statement string) {
-	v.explainStatement, v.explainChoices = "", nil
+	v.explainStatement, v.explainChoices, v.explainChoice = "", nil, 0
 	if v.cancel != nil || v.confirm != "" {
 		v.message = "Finish the current query first"
 		return
@@ -2314,6 +2366,18 @@ func (v *viewer) openExplain(statement string) {
 	}
 	v.explainStatement = statement
 	v.message = ""
+}
+
+// chooseExplain loads one explain flavor in front of the statement.
+func (v *viewer) chooseExplain(index int) bool {
+	if index < 0 || index >= len(v.explainChoices) {
+		return false
+	}
+	statement := v.explainChoices[index] + "\n" + v.explainStatement
+	v.explainStatement, v.explainChoices = "", nil
+	v.loadStatement(statement)
+	v.message = "Explain loaded; Next query restores the previous draft"
+	return true
 }
 
 func (v *viewer) historyMove(older bool) {
@@ -2944,6 +3008,40 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 	}()
 	switch e := input.(type) {
 	case tern.Key:
+		if v.confirm != "" {
+			switch {
+			case e.Is("escape"), e.Is("ctrl+c"):
+				v.confirm = ""
+				v.message = "Cancelled"
+			case e.Is("ctrl+enter"), e.Is("f5"):
+				v.start(ctx, query, true)
+			}
+			return true, false
+		}
+		if v.browseWrite != nil && v.browseWrite.Confirming {
+			switch {
+			case e.Is("escape"), e.Is("ctrl+c"), e.Is("n"):
+				v.cancelBrowseWrite()
+			case e.Is("enter"), e.Is("y"):
+				v.startBrowseWrite(ctx)
+			}
+			return true, false
+		}
+		if len(v.explainChoices) > 0 {
+			switch {
+			case e.Is("escape"):
+				v.explainStatement, v.explainChoices = "", nil
+			case e.Is("up"), e.Is("k"):
+				v.explainChoice = max(0, v.explainChoice-1)
+			case e.Is("down"), e.Is("j"):
+				v.explainChoice = min(len(v.explainChoices)-1, v.explainChoice+1)
+			case e.Is("enter"):
+				v.chooseExplain(v.explainChoice)
+			case len(e.Text) == 1 && e.Text >= "1" && e.Text <= "9":
+				v.chooseExplain(int(e.Text[0] - '1'))
+			}
+			return true, false
+		}
 		if v.writeFieldKey(e) {
 			return true, false
 		}
@@ -3336,6 +3434,38 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			}
 		}
 	case *tern.Action:
+		if strings.HasPrefix(e.ID, "layer.chat-confirm-") {
+			return v.chatAction(ctx, e.ID), false
+		}
+		if v.confirm != "" {
+			switch e.ID {
+			case "layer.query-confirm.foot.accept":
+				v.start(ctx, query, true)
+				return true, false
+			case "layer.query-confirm.foot.cancel":
+				v.confirm = ""
+				v.message = "Cancelled"
+				return true, false
+			}
+		}
+		if v.browseWrite != nil && v.browseWrite.Confirming {
+			switch e.ID {
+			case "layer.browse-confirm.foot.accept":
+				return v.startBrowseWrite(ctx), false
+			case "layer.browse-confirm.foot.cancel":
+				return v.cancelBrowseWrite(), false
+			}
+		}
+		if index, ok := strings.CutPrefix(e.ID, "layer.explain-picker.option-"); ok {
+			i, err := strconv.Atoi(index)
+			if err == nil && i >= 0 {
+				return v.chooseExplain(i), false
+			}
+		}
+		if e.ID == "layer.explain-picker.foot.cancel" {
+			v.explainStatement, v.explainChoices = "", nil
+			return true, false
+		}
 		if v.chatView && strings.HasPrefix(e.ID, "main.chat.") {
 			return v.chatAction(ctx, e.ID), false
 		}
@@ -3389,16 +3519,6 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 					return true, false
 				}
 				return false, false
-			}
-		}
-		if index, ok := strings.CutPrefix(e.ID, "dock.explain"); ok {
-			i, err := strconv.Atoi(index)
-			if err == nil && i >= 0 && i < len(v.explainChoices) {
-				statement := v.explainChoices[i] + "\n" + v.explainStatement
-				v.explainStatement, v.explainChoices = "", nil
-				v.loadStatement(statement)
-				v.message = "Explain loaded; Next query restores the previous draft"
-				return true, false
 			}
 		}
 		if e.Act == "sort" && v.browseView && e.ID == "main.browse.results.table" {
@@ -3517,22 +3637,8 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				return true, false
 			}
 			return false, false
-		case "main.browse.write-confirm":
-			if v.browseWrite != nil && v.browseWrite.Confirming && v.browseWriteDone == nil {
-				return v.startBrowseWrite(ctx), false
-			}
-			return false, false
 		case "main.browse.write-cancel":
-			if v.browseWrite == nil || v.browseWrite.Saving {
-				return false, false
-			}
-			if v.browseWrite.Confirming && v.browseWrite.Mode != "delete" {
-				v.browseWrite.Confirming = false
-				v.browseWrite.Err = ""
-				return true, false
-			}
-			v.closeBrowseWrite()
-			return true, false
+			return v.cancelBrowseWrite(), false
 		case "main.browse-schema":
 			if !v.browseView && !v.results && !v.logView {
 				return v.startBrowse(ctx), false
@@ -3632,9 +3738,6 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		case "dock.actions.explain":
 			v.openExplain(string(v.draft))
 			return true, false
-		case "dock.cancel-explain":
-			v.explainStatement, v.explainChoices = "", nil
-			return true, false
 		case "main.query-log.prevpage", "main.query-log.nextpage":
 			delta := -1
 			if e.ID == "main.query-log.nextpage" {
@@ -3682,15 +3785,6 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			} else if v.confirm == "" {
 				v.start(ctx, query, false)
 			}
-			return true, false
-		case "dock.confirm":
-			if v.confirm != "" {
-				v.start(ctx, query, true)
-			}
-			return true, false
-		case "dock.decline":
-			v.confirm = ""
-			v.message = "Cancelled"
 			return true, false
 		}
 	}
