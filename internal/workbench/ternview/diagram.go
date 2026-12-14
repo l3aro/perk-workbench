@@ -11,46 +11,6 @@ import (
 	"github.com/stencil-hq/tern-sdk/go/tern/ui"
 )
 
-// schemaRelationshipDiagram shows each known outgoing foreign key separately.
-// Inspection only supplies the selected object's keys, so neither incoming
-// relationships nor cardinalities can be inferred from this data.
-func schemaRelationshipDiagram(item SchemaItem, keys []SchemaForeignKey) el.Div {
-	view := el.Div{Common: ui.Common{Key: "relationship-diagram"}}
-	view.Children = append(view.Children,
-		ui.Text{Text: "Relationship diagram · read-only"},
-		ui.Text{Text: "Outgoing foreign keys only; incoming relationships and cardinality are not shown."})
-	if len(keys) == 0 {
-		view.Children = append(view.Children, ui.Text{Text: "No outgoing foreign keys"})
-		return view
-	}
-	child := diagramName(item.Name)
-	if item.Database != "" {
-		child = diagramName(item.Database) + " / " + child
-	}
-	for _, key := range keys {
-		parent := diagramName(key.ReferenceTable)
-		if parent == "" {
-			parent = "(unknown referenced table)"
-		}
-		if key.ReferenceSchema != "" {
-			parent = diagramName(key.ReferenceSchema) + " / " + parent
-		}
-		namespace := ""
-		if key.ReferenceSchema == "" {
-			namespace = "\n  Reference namespace not supplied separately"
-		}
-		label := "Foreign key"
-		if key.ID != "" {
-			label += ": " + diagramName(key.ID)
-		}
-		// Parent above child matches the scope diagram's direction. Separate
-		// connectors preserve multiple and self-referencing foreign keys.
-		view.Children = append(view.Children, ui.Text{Text: fmt.Sprintf("%s\n[%s]%s\n  %s\n  │\n  ▼\n[%s]\n  %s",
-			label, parent, namespace, diagramColumns(key.ReferenceColumns), child, diagramColumns(key.Columns))})
-	}
-	return view
-}
-
 func (v *viewer) closeScopeDiagram() {
 	if v.scopeCancel != nil {
 		v.scopeCancel()
@@ -62,16 +22,23 @@ func (v *viewer) closeScopeDiagram() {
 
 func (v *viewer) startScopeDiagram(ctx context.Context) bool {
 	i := v.selectedSchema()
-	if i < 0 || v.snapshot.ScopeDiagram == nil {
+	if i < 0 {
 		return false
 	}
-	item := v.snapshot.Schema[i]
-	if !strings.EqualFold(item.Kind, "database") && !strings.EqualFold(item.Kind, "schema") {
+	return v.startScopeDiagramItem(ctx, v.snapshot.Schema[i])
+}
+
+// startScopeDiagramItem opens the scope diagram for an explicit object, so
+// the Diagram tab keeps its target after the sidebar cursor moves.
+func (v *viewer) startScopeDiagramItem(ctx context.Context, item SchemaItem) bool {
+	if v.snapshot.ScopeDiagram == nil || (!strings.EqualFold(item.Kind, "database") && !strings.EqualFold(item.Kind, "schema")) {
 		return false
 	}
 	v.closeScopeDiagram()
 	v.closeInspect()
+	v.closeBrowse()
 	v.scopeOpen, v.scopeItem, v.scopeRow, v.focus = true, item, 0, 9
+	v.targetItem, v.targetOpen = item, true
 	v.loadScopeDiagram(ctx)
 	return true
 }

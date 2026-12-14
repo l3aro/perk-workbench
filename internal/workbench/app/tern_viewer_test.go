@@ -435,7 +435,7 @@ func TestTernViewerSnapshotAndPalette(t *testing.T) {
 	if !reflect.DeepEqual(snapshot.Schema, []ternview.SchemaItem{{Name: "people", Kind: "table"}, {Name: "active", Kind: "view"}}) ||
 		!reflect.DeepEqual(snapshot.Columns, []string{"name", "note"}) ||
 		!reflect.DeepEqual(snapshot.Rows, [][]string{{"NULL", "NULL"}}) ||
-		!reflect.DeepEqual(snapshot.Nulls, [][]bool{{false, true}}) || snapshot.Status != model.queryLog.resultsStatus {
+		!reflect.DeepEqual(snapshot.Nulls, [][]bool{{false, true}}) || snapshot.ResultsStatus != model.queryLog.resultsStatus {
 		t.Fatalf("unexpected snapshot: %#v", snapshot)
 	}
 	model.queryLog.results.SetRows(nil)

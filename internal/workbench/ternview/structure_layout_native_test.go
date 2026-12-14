@@ -37,11 +37,7 @@ func TestNativeStructurePrecedesSchemaAndKeepsNavigation(t *testing.T) {
 	if structure.Key != "structure" {
 		t.Fatal("structure is not rendered in the workspace")
 	}
-	diagram, ok := structure.Children[1].(el.Div)
-	if !ok || diagram.Key != "relationship-diagram" {
-		t.Fatal("diagram is not ahead of the foreign-key table")
-	}
-	if table, ok := structure.Children[2].(ui.Table); !ok || table.Key != "structure-foreign-keys" {
+	if table, ok := structure.Children[1].(ui.Table); !ok || table.Key != "structure-foreign-keys" {
 		t.Fatal("foreign keys are not rendered as a table")
 	}
 	foundList := false
@@ -71,7 +67,7 @@ func TestNativeForeignKeyDetailsShowReferenceNamespace(t *testing.T) {
 		{ReferenceTable: "public.users"},
 	}
 	content := v.structureView()
-	table, ok := content.Children[2].(ui.Table)
+	table, ok := content.Children[1].(ui.Table)
 	if !ok {
 		t.Fatal("foreign keys are not rendered as a table")
 	}

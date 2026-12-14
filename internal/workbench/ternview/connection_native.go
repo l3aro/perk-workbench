@@ -11,7 +11,6 @@ import (
 	"unicode/utf16"
 
 	"github.com/stencil-hq/tern-sdk/go/tern"
-	"github.com/stencil-hq/tern-sdk/go/tern/el"
 	"github.com/stencil-hq/tern-sdk/go/tern/ui"
 )
 
@@ -71,6 +70,10 @@ func (v *viewer) loadConnectionFields(s *ConnectionSnapshot) {
 		}
 	}
 	v.connection.cursor = 0
+	v.connection.control = "new"
+	if len(s.Profiles) > 0 {
+		v.connection.control = "profile-0"
+	}
 }
 func (v *viewer) remapConnection(s *ConnectionSnapshot) {
 	c := &v.connection
@@ -185,89 +188,192 @@ func connectionMasked(f ConnectionField) bool {
 	return f.Secret || f.Key == "database" || f.Key == "target" && !f.Picker
 }
 
+// connectionProfileFocused reports whether the keys are on the profiles
+// pane: a profile row or the New profile action.
+func connectionProfileFocused(c *connectionUI) bool {
+	return c.control == "new" || strings.HasPrefix(c.control, "profile-")
+}
+
 func (v *viewer) connectionView() tern.View {
 	s, c := v.snapshot.Connection, &v.connection
-	box := el.Div{Common: ui.Common{Key: fmt.Sprintf("connection-%d", c.generation)}}
-	addButton := func(id, label string) {
-		if c.control == id {
-			label = "▶ " + label
+	profiles := ui.Col{Common: ui.Common{Key: "profiles", Grow: 1}, Gap: ui.GapSM}
+	profiles.Children = append(profiles.Children, ui.Row{
+		Common:   ui.Common{Key: "head"},
+		Justify:  ui.JustifyBetween,
+		Align:    ui.AlignCenter,
+		Children: tern.Nodes{paneTitle("Profiles", 1, connectionProfileFocused(c)), paneCount(len(s.Profiles), "profile", "profiles")},
+	})
+	for i, p := range s.Profiles {
+		variant := ui.ButtonQuiet
+		if i == s.Selected {
+			variant = ui.ButtonPrimary
 		}
-		box.Children = append(box.Children, ui.Button{Common: ui.Common{Key: id}, Text: label})
+		profiles.Children = append(profiles.Children, ui.Button{
+			Common:  ui.Common{Key: fmt.Sprintf("profile-%d", i), Grow: 1},
+			Text:    p.Name,
+			Variant: variant,
+			Size:    ui.SizeSM,
+			Keys:    driverKey(p.Driver),
+		})
 	}
-	box.Children = append(box.Children, ui.Text{Text: "Connections"})
-	if s.Busy {
-		box.Children = append(box.Children, ui.Text{Text: "Working…"})
+	if len(s.Profiles) == 0 {
+		profiles.Children = append(profiles.Children, ui.Text{Spans: []ui.Span{{T: "No saved connections", S: "muted"}}})
+	}
+	profiles.Children = append(profiles.Children, compactButton(ui.Button{Common: ui.Common{Key: "new"}, Text: "New profile", Icon: ui.IconPlus}))
+
+	form := ui.Col{Common: ui.Common{Key: "form", Grow: 1}, Gap: ui.GapSM}
+	form.Children = append(form.Children, ui.Row{
+		Common:   ui.Common{Key: "head"},
+		Justify:  ui.JustifyBetween,
+		Align:    ui.AlignCenter,
+		Children: tern.Nodes{paneTitle("Connection", 2, !connectionProfileFocused(c)), ui.Text{Spans: []ui.Span{{T: "Tab moves controls", S: "muted"}}}},
+	})
+	switch {
+	case s.Busy:
+		form.Children = append(form.Children, ui.Text{Spans: []ui.Span{{T: "Working…", S: "muted"}}})
 		if s.Message != "" {
-			box.Children = append(box.Children, ui.Text{Text: s.Message})
+			form.Children = append(form.Children, ui.Text{Text: s.Message})
 		}
-		addButton("cancel", "Cancel")
-	} else if c.picker {
-		box.Children = append(box.Children, ui.Text{Text: "Choose SQLite file: " + c.directory})
+		form.Children = append(form.Children, ui.Button{Common: ui.Common{Key: "cancel"}, Text: "Cancel", Variant: ui.ButtonDanger})
+	case c.picker:
+		form.Children = append(form.Children, ui.Text{Text: "Choose SQLite file"}, ui.Text{Spans: []ui.Span{{T: c.directory, S: "muted"}}})
 		if c.pickerError != "" {
-			box.Children = append(box.Children, ui.Text{Text: c.pickerError})
+			form.Children = append(form.Children, ui.Text{Spans: []ui.Span{{T: c.pickerError, S: "error"}}})
 		}
-		addButton("picker-parent", "Parent directory")
+		files := ui.Col{Common: ui.Common{Key: "picker", Grow: 1}, Gap: ui.GapXS}
+		files.Children = append(files.Children, compactButton(ui.Button{Common: ui.Common{Key: "picker-parent"}, Text: "Parent directory", Icon: ui.IconArrowUp}))
 		for i, entry := range c.entries {
 			label := entry.Name()
+			icon := ui.IconFile
 			if entry.IsDir() {
 				label += "/"
+				icon = ui.IconFolder
 			}
-			addButton(fmt.Sprintf("picker-%d", i), label)
+			files.Children = append(files.Children, compactButton(ui.Button{Common: ui.Common{Key: fmt.Sprintf("picker-%d", i)}, Text: label, Icon: icon}))
 		}
-		addButton("picker-cancel", "Cancel")
-	} else {
-		box.Children = append(box.Children, ui.Text{Text: "Saved profiles"})
-		for i, p := range s.Profiles {
-			label := p.Name
-			if p.Driver != "" {
-				label += " · " + p.Driver
-			}
-			if i == s.Selected {
-				label += " (selected)"
-			}
-			addButton(fmt.Sprintf("profile-%d", i), label)
-		}
-		addButton("new", "New profile")
+		form.Children = append(form.Children, files)
+		form.Children = append(form.Children, ui.Button{Common: ui.Common{Key: "picker-cancel"}, Text: "Cancel", Variant: ui.ButtonQuiet})
+	default:
 		for i, f := range s.Fields {
 			id := fmt.Sprintf("field-%d", i)
-			value := c.values[f.Key]
 			if len(f.Options) > 0 {
-				addButton(id, f.Label+": "+value+" (change)")
+				options := make([]ui.SelectOption, len(f.Options))
+				for j, option := range f.Options {
+					options[j] = ui.SelectOption{Value: option, Label: option}
+				}
+				form.Children = append(form.Children, ui.Select{
+					Common:   ui.Common{Key: id, Aria: f.Label},
+					Label:    f.Label,
+					Value:    c.values[f.Key],
+					Options:  options,
+					Disabled: disabledUnless(!f.ReadOnly),
+				})
 			} else {
-				display := value
-				cursor := c.cursor
+				value := c.values[f.Key]
+				cursor := len([]rune(value))
+				if connectionMasked(f) {
+					value = strings.Repeat("•", len([]rune(value)))
+				}
 				if c.control != id {
 					cursor = len([]rune(value))
 				}
 				cursor = min(cursor, len([]rune(value)))
-				if connectionMasked(f) {
-					display = strings.Repeat("•", len([]rune(value)))
-				}
-				offset := len(utf16.Encode([]rune(display)[:cursor]))
-				box.Children = append(box.Children, ui.Text{Text: f.Label}, ui.Input{Common: ui.Common{Key: id, Aria: f.Label}, Field: ui.Field{Text: display, Cursor: &offset, Readonly: f.ReadOnly}})
+				offset := len(utf16.Encode([]rune(value)[:cursor]))
+				form.Children = append(form.Children, ui.Text{Spans: []ui.Span{{T: f.Label, S: "muted"}}}, ui.Input{
+					Common: ui.Common{Key: id, Aria: f.Label},
+					Field:  ui.Field{Text: value, Cursor: &offset, Readonly: f.ReadOnly, Variant: ui.InputField},
+				})
 			}
 			if f.Secret && !f.ReadOnly {
-				addButton(fmt.Sprintf("clear-secret-%d", i), "Clear saved "+f.Label)
+				form.Children = append(form.Children, compactButton(ui.Button{Common: ui.Common{Key: fmt.Sprintf("clear-secret-%d", i)}, Text: "Clear saved " + f.Label}))
 			}
 			if f.Picker {
-				addButton("pick-file", "Choose SQLite file")
+				form.Children = append(form.Children, compactButton(ui.Button{Common: ui.Common{Key: "pick-file"}, Text: "Choose file…", Icon: ui.IconFolder}))
 			}
 		}
-		for _, button := range []struct{ id, label string }{{"save", "Save profile"}, {"delete", "Delete profile"}, {"test", "Test connection"}, {"connect", "Connect"}} {
-			addButton(button.id, button.label)
+		actions := ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter, Wrap: true}
+		actions.Children = append(actions.Children,
+			compactButton(ui.Button{Common: ui.Common{Key: "save"}, Text: "Save profile"}))
+		if s.Selected >= 0 {
+			actions.Children = append(actions.Children, compactButton(ui.Button{Common: ui.Common{Key: "delete"}, Text: "Delete profile", Variant: ui.ButtonDanger}))
 		}
+		actions.Children = append(actions.Children,
+			compactButton(ui.Button{Common: ui.Common{Key: "test"}, Text: "Test connection"}),
+			ui.Button{Common: ui.Common{Key: "connect"}, Text: "Connect", Variant: ui.ButtonPrimary})
 		if s.Connected {
-			addButton("close", "Return to workspace")
+			actions.Children = append(actions.Children, compactButton(ui.Button{Common: ui.Common{Key: "close"}, Text: "Return to workspace"}))
 		}
-		if s.Busy {
-			box.Children = append(box.Children, ui.Text{Text: "Working…"})
-		}
+		form.Children = append(form.Children, actions)
 		if s.Message != "" && c.version == c.statusVersion {
-			box.Children = append(box.Children, ui.Text{Text: s.Message})
+			form.Children = append(form.Children, ui.Text{Spans: []ui.Span{{T: s.Message, S: "muted"}}})
 		}
 	}
-	box.Children = append(box.Children, ui.Text{Text: "Tab / Shift+Tab: move · Enter: activate · Esc: cancel or return"})
-	return tern.View{Main: tern.Nodes{box}, Layer: v.connectionLayer()}
+
+	panes := ui.Split{
+		Common:   ui.Common{Key: fmt.Sprintf("connection-%d", c.generation), Grow: 1},
+		Dir:      ui.SplitRow,
+		Variant:  ui.SplitGutter,
+		H:        ui.Frac(1),
+		Sizes:    []float64{0.28, 0.72},
+		Min:      []ui.Extent{ui.Ch(28), ui.Ch(40)},
+		Children: tern.Nodes{profiles, form},
+	}
+	return tern.View{Main: tern.Nodes{v.connectionHeader(), panes}, Dock: v.connectionDock(), Layer: v.connectionLayer()}
+}
+
+// connectionHeader is the connection screen's header: the product mark on
+// the left and the mode on the right. The workspace controls belong to the
+// workspace, not this screen.
+func (v *viewer) connectionHeader() ui.Row {
+	return ui.Row{
+		Common:  ui.Common{Key: "header"},
+		Justify: ui.JustifyBetween,
+		Align:   ui.AlignCenter,
+		Children: tern.Nodes{
+			ui.Badge{Common: ui.Common{Tone: ui.ToneAccent}, Text: "PERK WORKBENCH"},
+			ui.Text{Spans: []ui.Span{{T: "Connections", S: "muted"}}},
+		},
+	}
+}
+
+// driverKey renders the profile driver as a quiet keycap.
+func driverKey(driver string) []string {
+	if driver == "" {
+		return nil
+	}
+	return []string{strings.ToLower(driver)}
+}
+
+// connectionDock is the connection screen's footer, mirroring the TUI's
+// key legend.
+func (v *viewer) connectionDock() tern.Nodes {
+	s, c := v.snapshot.Connection, &v.connection
+	status := ""
+	if s.Message != "" && c.version == c.statusVersion {
+		status = s.Message
+	}
+	if c.picker {
+		status = "Choose a SQLite database file"
+	} else if s.Busy {
+		status = "Working…"
+	}
+	if status == "" {
+		status = "Select a saved connection or enter a new one"
+	}
+	return tern.Nodes{ui.Row{
+		Common:  ui.Common{Key: "status"},
+		Justify: ui.JustifyBetween,
+		Align:   ui.AlignCenter,
+		Wrap:    true,
+		Children: tern.Nodes{
+			ui.Text{Spans: []ui.Span{{T: status, S: "muted"}}},
+			ui.Text{Spans: []ui.Span{
+				{T: "Tab", S: "key"}, {T: " controls  ", S: "muted"},
+				{T: "Enter", S: "key"}, {T: " activate  ", S: "muted"},
+				{T: "Esc", S: "key"}, {T: " back", S: "muted"},
+			}},
+		},
+	}}
 }
 
 // connectionLayer draws the pending connection confirmation as a modal.
@@ -454,6 +560,25 @@ func (v *viewer) connectionAction(ctx context.Context, id string) bool {
 	}
 	return false
 }
+
+// connectionRest reduces a rendered connection control id to the flat
+// control key the handlers use, dropping the layout paths the native cards
+// add around the pane.
+func connectionRest(id, prefix string) (string, bool) {
+	rest, ok := strings.CutPrefix(id, prefix)
+	if !ok {
+		return "", false
+	}
+	parts := strings.Split(rest, ".")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if _, err := strconv.Atoi(parts[i]); err == nil {
+			continue
+		}
+		return strings.Join(parts[i:], "."), true
+	}
+	return rest, true
+}
+
 func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, bool) {
 	s, c := v.snapshot.Connection, &v.connection
 	prefix := fmt.Sprintf("main.connection-%d.", c.generation)
@@ -463,11 +588,28 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 		if id := v.connectionConfirmActionID(e.ID); id != "" {
 			return v.connectionAction(ctx, id), false
 		}
-		if id, ok := strings.CutPrefix(e.ID, prefix); ok {
+		if id, ok := connectionRest(e.ID, prefix); ok {
 			return v.connectionAction(ctx, id), false
 		}
+	case *tern.Change:
+		id, ok := connectionRest(e.ID, prefix)
+		if !ok || !strings.HasPrefix(id, "field-") || s.Busy || c.picker || c.confirmAction != "" || s.Confirm != "" {
+			return false, false
+		}
+		i, err := strconv.Atoi(strings.TrimPrefix(id, "field-"))
+		if err != nil || i < 0 || i >= len(s.Fields) || s.Fields[i].ReadOnly {
+			return false, false
+		}
+		value, ok := e.Value.(string)
+		if !ok || !slices.Contains(s.Fields[i].Options, value) {
+			return false, false
+		}
+		c.values[s.Fields[i].Key], c.control = value, id
+		c.version++
+		v.connectionSend(ctx, "change", "", false)
+		return true, false
 	case *tern.Focus:
-		if id, ok := strings.CutPrefix(e.ID, prefix); ok && slices.Contains(v.connectionControls(), id) {
+		if id, ok := connectionRest(e.ID, prefix); ok && slices.Contains(v.connectionControls(), id) {
 			c.control = id
 			if p, ok := strings.CutPrefix(id, "field-"); ok {
 				i, err := strconv.Atoi(p)
@@ -481,7 +623,11 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 		if transition || s.Busy || c.picker || c.confirmAction != "" || s.Confirm != "" {
 			return false, false
 		}
-		id, ok := strings.CutPrefix(e.ID, prefix+"field-")
+		rest, ok := connectionRest(e.ID, prefix)
+		if !ok {
+			return false, false
+		}
+		id, ok := strings.CutPrefix(rest, "field-")
 		if !ok {
 			return false, false
 		}

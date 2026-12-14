@@ -21,10 +21,14 @@ func modalOverlay(layer tern.Element) (ui.Overlay, bool) {
 	return ui.Overlay{}, false
 }
 
-func TestCanonicalHeaderActionIDs(t *testing.T) {
+func TestCanonicalActionIDs(t *testing.T) {
 	for raw, want := range map[string]string{
-		"main.header.1.connections": "dock.connections",
-		"main.header.1.plugins":     "dock.plugins",
+		"main.header.1.connections":                    "dock.connections",
+		"main.header.1.plugins":                        "dock.plugins",
+		"main.body.right.query-log.2.0.load-3-0":       "main.query-log.load-3-0",
+		"main.body.right.query-log.2.1.prevpage":       "main.query-log.prevpage",
+		"main.body.right.query-log.list.item-3-0":      "main.query-log.list.item-3-0",
+		"main.body.right.query-log.list.item-3-0.copy": "main.query-log.list.item-3-0.copy",
 	} {
 		if got := canonicalViewID(raw); got != want {
 			t.Errorf("canonicalViewID(%q) = %q, want %q", raw, got, want)

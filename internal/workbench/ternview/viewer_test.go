@@ -263,9 +263,8 @@ func TestQueryLogDirectReplayRequiresKnownMatchingTarget(t *testing.T) {
 	if changed, _ := v.input(context.Background(), nil, action); changed || v.cancel != nil {
 		t.Fatal("replayed an entry with an unknown execution target")
 	}
-	content := nativeLogChildren(v)
-	for _, child := range content {
-		if button, ok := child.(ui.Button); ok && button.Text == "Run query" {
+	for _, child := range nativeLogActions(v) {
+		if button, ok := child.(ui.Button); ok && button.Text == "Run" {
 			t.Fatal("offered direct replay for an unknown target")
 		}
 	}
@@ -761,7 +760,7 @@ func TestResultGridSelectionAndValues(t *testing.T) {
 	if v.resultCol != 2 {
 		t.Fatalf("keyboard column = %d", v.resultCol)
 	}
-	if got := resultCell(v.snapshot, v.resultRow, v.resultCol); got != `"NULL"` {
+	if got := resultCell(v.snapshot, v.resultRow, v.resultCol); got != "NULL" {
 		t.Fatalf("literal value = %q", got)
 	}
 	v.key(tern.Key{Name: "left"})
@@ -772,8 +771,8 @@ func TestResultGridSelectionAndValues(t *testing.T) {
 	if changed, _ := v.input(context.Background(), nil, &tern.Action{ID: "main.results.table.cell-30-0", Act: "select-cell"}); changed {
 		t.Fatal("accepted a cell outside the visible page")
 	}
-	if got := resultCell(Snapshot{Rows: [][]string{{"NULL"}}}, 0, 0); !strings.Contains(got, "null status unavailable") {
-		t.Fatalf("unknown null status = %q", got)
+	if got := resultCell(Snapshot{Rows: [][]string{{"NULL"}}}, 0, 0); got != "NULL" {
+		t.Fatalf("literal value without null metadata = %q", got)
 	}
 }
 
@@ -806,26 +805,6 @@ func TestResultDetailFocusKeepsGridSelection(t *testing.T) {
 	}
 }
 
-func TestQueryLogDetailFocusKeepsEntry(t *testing.T) {
-	for _, id := range []string{"main.query-log.message", "main.query-log.statement"} {
-		v := newViewer(Snapshot{QueryLog: []QueryLogEntry{{Statement: "first"}, {Statement: "second"}}})
-		v.focus, v.logView = 3, true
-		for _, event := range []tern.Input{&tern.Action{ID: id, Act: "focus-detail"}, &tern.Focus{ID: id}} {
-			v.focus = 3
-			v.input(context.Background(), nil, event)
-			v.input(context.Background(), nil, tern.Key{Name: "down"})
-			if v.focus != 6 || v.logRow != 0 {
-				t.Fatalf("%s event=%T: detail navigation changed focus or selected entry", id, event)
-			}
-		}
-		v.input(context.Background(), nil, tern.Key{Name: "escape"})
-		v.input(context.Background(), nil, tern.Key{Name: "down"})
-		if v.logRow != 1 {
-			t.Fatalf("%s: log navigation did not resume", id)
-		}
-	}
-}
-
 func TestDetailFocusEndsWhenContentChanges(t *testing.T) {
 	ctx := context.Background()
 	v := newViewer(Snapshot{
@@ -843,12 +822,6 @@ func TestDetailFocusEndsWhenContentChanges(t *testing.T) {
 		t.Fatal("browse reload left focus on removed detail")
 	}
 	v.finishBrowse(<-v.browseDone)
-	v.browseView, v.logView, v.focus = false, true, 6
-	v.cancel = func() {}
-	v.finish(queryResult{snapshot: Snapshot{Columns: []string{"result"}}})
-	if v.focus != 2 || !v.results || v.logView {
-		t.Fatal("query completion left focus on removed log detail")
-	}
 }
 
 func TestQueryCompletionFocusFollowsVisibleResults(t *testing.T) {
@@ -1156,7 +1129,7 @@ func TestBrowseGridPointerAndAccessiblePageCoordinates(t *testing.T) {
 	if row := first[0].(el.Td).Text; row != "101" {
 		t.Fatalf("browse row header = %q", row)
 	}
-	if value := first[2].(el.Td).Text; value != `"display"` {
+	if value := first[2].(el.Td).Text; value != "display" {
 		t.Fatalf("browse cell value = %q", value)
 	}
 	if first[1].(el.Td).Attrs["aria-selected"] != true {
@@ -1180,12 +1153,12 @@ func TestRawCellDetails(t *testing.T) {
 		Nulls:   [][]bool{{false, false, true, false, false}},
 		RawRows: [][]*string{{&long, &empty, nil, &literal}},
 	}
-	if got := resultCell(s, 0, 0); got != `"`+strings.Repeat("界", 299)+`…"` {
+	if got := resultCell(s, 0, 0); got != strings.Repeat("界", 299)+"…" {
 		t.Fatalf("grid value was not marked as truncated: %q", got)
 	}
 	for _, n := range []int{299, 300} {
 		value := strings.Repeat("界", n)
-		if got := resultCell(Snapshot{Rows: [][]string{{value}}, Nulls: [][]bool{{false}}}, 0, 0); got != `"`+value+`"` {
+		if got := resultCell(Snapshot{Rows: [][]string{{value}}, Nulls: [][]bool{{false}}}, 0, 0); got != value {
 			t.Fatalf("%d-rune value changed: %q", n, got)
 		}
 	}
@@ -1575,7 +1548,7 @@ func TestSchemaInspectSectionsAndCancellation(t *testing.T) {
 	if v.inspectDone != nil || v.inspectSection != SchemaForeignKeys {
 		t.Fatal("right at last section started another request")
 	}
-	fkTable, ok := v.structureView().Children[2].(ui.Table)
+	fkTable, ok := v.structureView().Children[1].(ui.Table)
 	if !ok {
 		t.Fatal("foreign keys are not rendered as a table")
 	}
@@ -1598,11 +1571,7 @@ func TestSchemaInspectSectionsAndCancellation(t *testing.T) {
 		v.input(ctx, nil, &tern.Select{ID: "main.tabs", Item: string(tc.section)})
 		v.finishInspect(<-v.inspectDone)
 		content := v.structureView()
-		index := 1
-		if _, ok := content.Children[1].(el.Div); ok {
-			index = 2
-		}
-		if text := content.Children[index].(ui.Text).Text; text != tc.empty {
+		if text := content.Children[1].(ui.Text).Text; text != tc.empty {
 			t.Fatalf("empty %s: %q", tc.section, text)
 		}
 	}
@@ -1692,28 +1661,37 @@ func TestQueryLogNavigationAndDetail(t *testing.T) {
 		t.Fatalf("query log focus = %d, active = %v", v.focus, v.logView)
 	}
 	v.key(tern.Key{Name: "down"})
-	if tabs := v.viewTabs(); tabs.Active != "query-log" {
-		t.Fatalf("active tab = %q", tabs.Active)
-	}
-	content := el.Div{Children: nativeLogChildren(v)}
-	if list := content.Children[0].(ui.List); list.Selected != nativeQueryLogListID+"."+logActionKey("item", v.logGeneration, 1) {
-		t.Fatalf("selected log entry = %q", list.Selected)
-	}
-	for i, want := range []string{"Time: 10:01", "Status: failed", "Message"} {
-		if got := content.Children[i+1].(ui.Text).Text; got != want {
-			t.Fatalf("detail %d = %q, want %q", i, got, want)
+	for _, tab := range v.viewTabs().Items {
+		if tab.ID == "query-log" {
+			t.Fatal("query log must not be a workspace tab")
 		}
 	}
-	for _, detail := range []struct {
-		index int
-		want  string
-	}{{4, "bad query"}, {6, "select 2"}} {
-		field := content.Children[detail.index].(ui.Editor)
-		if field.Text != detail.want || !field.Readonly || len(field.Buttons) != 1 || field.Buttons[0].Act != "copy" {
-			t.Fatalf("copyable detail = %#v", field)
+	body := v.view().Main.(tern.Nodes)[1].(ui.Split)
+	right := body.Children[1].(ui.Split)
+	if right.Dir != ui.SplitCol || len(right.Children) != 2 {
+		t.Fatalf("right pane = %#v, want workspace over query log", right)
+	}
+	if logPane, ok := right.Children[1].(ui.Col); !ok || logPane.Key != "query-log" {
+		t.Fatalf("query log is not pinned under the workspace: %#v", right.Children[1])
+	}
+	table := nativeLogTable(v)
+	if len(table.Rows) != 2 {
+		t.Fatalf("log rows = %d, want the two-entry page", len(table.Rows))
+	}
+	selected := nativeQueryLogListID + "." + logActionKey("item", v.logGeneration, 1)
+	if table.Selected != selected {
+		t.Fatalf("selected log entry = %q, want %q", table.Selected, selected)
+	}
+	row := table.Rows[1]
+	for _, want := range []struct {
+		col  string
+		text string
+	}{{"time", "10:01"}, {"status", "failed"}, {"statement", "select 2"}, {"message", "bad query"}} {
+		if got := row.Cells[want.col].(ui.TextCell).Text.String(); got != want.text {
+			t.Fatalf("%s cell = %q, want %q", want.col, got, want.text)
 		}
 	}
-	v.input(context.Background(), nil, &tern.Select{ID: "main.query-log.list", Item: "main.query-log.list." + logActionKey("item", v.logGeneration, 0)})
+	v.input(context.Background(), nil, &tern.Select{ID: "main.query-log.list", Item: nativeQueryLogListID + "." + logActionKey("item", v.logGeneration, 0)})
 	if v.logRow != 0 || v.focus != 3 {
 		t.Fatalf("pointer selection = %d, focus %d", v.logRow, v.focus)
 	}
@@ -1727,19 +1705,29 @@ func TestQueryLogNavigationAndDetail(t *testing.T) {
 	}
 }
 
-func TestQueryLogAdvisories(t *testing.T) {
-	content := queryLog([]QueryLogEntry{{Statement: "GET key", Time: "10:00", DateTime: "2024-01-02 10:00:00", Duration: "1.235ms", Hint: "wrong type", SuggestedStatement: "HGETALL key"}}, 0, 10, 0, nativeQueryLogListID)
-	var hint, suggestion, fullTime, duration bool
-	for _, child := range content.Children {
-		if text, ok := child.(ui.Text); ok {
-			hint = hint || text.Text == "Hint: wrong type"
-			suggestion = suggestion || text.Text == "Try: HGETALL key"
-			fullTime = fullTime || text.Text == "Time: 2024-01-02 10:00:00"
-			duration = duration || text.Text == "Duration: 1.235ms"
-		}
+func TestQueryLogTableMetadata(t *testing.T) {
+	table := queryLogTable([]QueryLogEntry{{Statement: "GET key", Time: "10:00", DateTime: "2024-01-02 10:00:00", Duration: "1.235ms", Hint: "wrong type", SuggestedStatement: "HGETALL key"}}, 0, 10, 0)
+	row := table.Rows[0]
+	timeCell := row.Cells["time"].(ui.TextCell)
+	if timeCell.Text.String() != "10:00" || !strings.Contains(timeCell.Title, "2024-01-02 10:00:00") {
+		t.Fatalf("time cell = %#v", timeCell)
 	}
-	if !hint || !suggestion || !fullTime || !duration {
-		t.Fatal("query log omitted detail metadata")
+	if duration := row.Cells["duration"].(ui.TextCell).Text.String(); duration != "1.235ms" {
+		t.Fatalf("duration = %q", duration)
+	}
+	message := row.Cells["message"].(ui.TextCell)
+	if !strings.Contains(message.Title, "wrong type") || !strings.Contains(message.Title, "HGETALL key") {
+		t.Fatalf("message advisories missing: %#v", message)
+	}
+}
+
+func TestQueryLogActionsWorkFromPinnedTable(t *testing.T) {
+	v := newViewer(Snapshot{Statement: "draft", QueryLog: []QueryLogEntry{{Statement: "select 1", Replayable: true}}})
+	if changed, _ := v.input(context.Background(), nil, &tern.Action{ID: "main.query-log." + logActionKey("load", v.logGeneration, 0)}); !changed {
+		t.Fatal("pinned query log Load button was ignored")
+	}
+	if string(v.draft) != "select 1" || v.focus != 0 {
+		t.Fatalf("loaded draft = %q, focus %d", v.draft, v.focus)
 	}
 }
 
@@ -1752,9 +1740,8 @@ func TestQueryLogLoad(t *testing.T) {
 	v := newViewer(Snapshot{Statement: "draft😀", History: []string{"old"}, QueryLog: entries, QueryLogPageSize: 1, Rows: [][]string{{"result"}}})
 	v.cursor, v.focus, v.logView = 2, 3, true
 	hasLoad := func() bool {
-		content := nativeLogChildren(v)
-		for _, child := range content {
-			if button, ok := child.(ui.Button); ok && button.Key == logActionKey("load", v.logGeneration, v.logRow) && button.Text == "Load query" {
+		for _, child := range nativeLogActions(v) {
+			if button, ok := child.(ui.Button); ok && button.Key == logActionKey("load", v.logGeneration, v.logRow) && button.Text == "Load" {
 				return true
 			}
 		}
@@ -1777,7 +1764,7 @@ func TestQueryLogLoad(t *testing.T) {
 	if !changed || stop || string(v.draft) != entries[1].Statement || v.cursor != len([]rune(entries[1].Statement)) || v.focus != 0 || v.logRow != 1 || v.snapshot.Rows[0][0] != "result" {
 		t.Fatal("button did not load selected query without changing results")
 	}
-	v.focus = 3
+	v.focus, v.logView = 3, true
 	v.key(tern.Key{Name: "n"})
 	if !v.key(tern.Key{Name: "enter"}) || string(v.draft) != entries[2].Statement || v.focus != 0 {
 		t.Fatal("Enter did not load selected query")
@@ -1825,10 +1812,9 @@ func TestQueryLogPagination(t *testing.T) {
 	if v.logRow != 2 {
 		t.Fatalf("next page selected row %d", v.logRow)
 	}
-	content := nativeLogChildren(v)
-	list := content[0].(ui.List)
-	if len(list.Children) != 2 || list.Selected != nativeQueryLogListID+"."+logActionKey("item", v.logGeneration, 2) {
-		t.Fatalf("page list = %#v", list)
+	table := nativeLogTable(v)
+	if len(table.Rows) != 2 || table.Selected != nativeQueryLogListID+"."+logActionKey("item", v.logGeneration, 2) {
+		t.Fatalf("page table = %#v", table)
 	}
 	v.input(context.Background(), nil, &tern.Action{ID: "main.query-log.nextpage"})
 	v.input(context.Background(), nil, &tern.Action{ID: "main.query-log.nextpage"})
@@ -2247,13 +2233,32 @@ func TestUnsupportedTern(t *testing.T) {
 	}
 }
 
-// nativeLogChildren returns the query log pane body, excluding its title row.
-func nativeLogChildren(v *viewer) []tern.Element {
+// nativeLogTable returns the query log table from the pinned pane.
+func nativeLogTable(v *viewer) ui.Table {
 	pane, ok := v.queryLogPane().(ui.Col)
 	if !ok || len(pane.Children) < 2 {
+		return ui.Table{}
+	}
+	table, _ := pane.Children[1].(ui.Table)
+	return table
+}
+
+// nativeLogActions returns the selected entry's action buttons in the
+// query log header.
+func nativeLogActions(v *viewer) []tern.Element {
+	pane, ok := v.queryLogPane().(ui.Col)
+	if !ok || len(pane.Children) == 0 {
 		return nil
 	}
-	return pane.Children[1:]
+	header, ok := pane.Children[0].(ui.Row)
+	if !ok || len(header.Children) < 2 {
+		return nil
+	}
+	end, ok := header.Children[1].(ui.Row)
+	if !ok {
+		return nil
+	}
+	return end.Children
 }
 
 // nativeEditor returns the workspace editor node.

@@ -187,7 +187,10 @@ func ternSchemaInspector(service sharedsql.Service, info sharedsql.DatabaseInfo)
 func (m Model) ternViewerSnapshot() ternview.Snapshot {
 	product, version := m.databaseInfo.Product, m.databaseInfo.Version
 	snapshot := ternview.Snapshot{
-		Status:                      m.queryLog.resultsStatus,
+		ResultsStatus:               m.queryLog.resultsStatus,
+		ReadOnly:                    m.ReadOnly,
+		Product:                     product,
+		Version:                     version,
 		EditorLabel:                 m.editorLanguage().EditorLabel,
 		Statement:                   m.queryLog.editor.value,
 		History:                     append([]string(nil), m.queryLog.history...),

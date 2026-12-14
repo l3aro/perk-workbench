@@ -10,33 +10,6 @@ import (
 	"github.com/stencil-hq/tern-sdk/go/tern/ui"
 )
 
-func TestSchemaRelationshipDiagramOutgoingKeys(t *testing.T) {
-	view := schemaRelationshipDiagram(SchemaItem{Name: "orders", Database: "shop"}, []SchemaForeignKey{
-		{ID: "customer_fk", Columns: []string{"tenant_id", "customer_id"}, ReferenceTable: "customers", ReferenceSchema: "archive", ReferenceColumns: []string{"tenant_id", "id"}},
-		{ID: "parent_fk", Columns: []string{"parent_id"}, ReferenceTable: "orders", ReferenceColumns: []string{"id"}},
-	})
-	if len(view.Children) != 4 {
-		t.Fatalf("expected heading, limitation and two relationships, got %#v", view.Children)
-	}
-	limitation := view.Children[1].(ui.Text).Text
-	if !strings.Contains(limitation, "Outgoing foreign keys only") || !strings.Contains(limitation, "cardinality") {
-		t.Fatalf("missing scope limitation: %q", limitation)
-	}
-	first := view.Children[2].(ui.Text).Text
-	for _, text := range []string{"customer_fk", "[archive / customers]", "Columns: tenant_id, id", "▼", "[shop / orders]", "Columns: tenant_id, customer_id"} {
-		if !strings.Contains(first, text) {
-			t.Errorf("relationship missing %q: %q", text, first)
-		}
-	}
-	if strings.Index(first, "[archive / customers]") > strings.Index(first, "[shop / orders]") {
-		t.Errorf("referenced parent must precede child: %q", first)
-	}
-	second := view.Children[3].(ui.Text).Text
-	if !strings.Contains(second, "[orders]") || !strings.Contains(second, "[shop / orders]") || !strings.Contains(second, "parent_id") {
-		t.Errorf("self-reference missing: %q", second)
-	}
-}
-
 func TestScopeDiagramDuplicateNamesAndNavigation(t *testing.T) {
 	ctx := context.Background()
 	scope := SchemaItem{Name: "db", Kind: "database"}
@@ -190,22 +163,5 @@ func TestScopeDiagramRevisionCancelsLoading(t *testing.T) {
 	<-old
 	if v.scopeOpen || v.scopeDone != nil || v.focus != 1 {
 		t.Fatal("revision did not cancel and discard pending load")
-	}
-}
-
-func TestSchemaRelationshipDiagramEmptyAndIncomplete(t *testing.T) {
-	empty := schemaRelationshipDiagram(SchemaItem{Name: "items"}, nil)
-	if text := empty.Children[2].(ui.Text).Text; text != "No outgoing foreign keys" {
-		t.Fatalf("empty diagram: %q", text)
-	}
-	view := schemaRelationshipDiagram(SchemaItem{Name: "items\nforged"}, []SchemaForeignKey{{ID: "fk\x1b[31m", Columns: []string{"child\ncolumn"}}})
-	text := view.Children[2].(ui.Text).Text
-	for _, want := range []string{"(unknown referenced table)", "Reference namespace not supplied separately", "Columns: unspecified", "[items forged]", "Columns: child column"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("diagram missing %q: %q", want, text)
-		}
-	}
-	if strings.ContainsRune(text, '\x1b') {
-		t.Errorf("diagram contains terminal escape: %q", text)
 	}
 }

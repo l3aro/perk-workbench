@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -44,8 +45,17 @@ type Snapshot struct {
 	BrowseKeys []BrowseRowKey
 	// BrowseWriteInfo describes the page's write surface.
 	BrowseWriteInfo *BrowseWriteInfo
-	Status          string
-	Statement       string
+	// Status is the caller's transient status message (a notification's
+	// text), shown at the dock's start while it is set.
+	Status string
+	// ResultsStatus describes the last result set, shown at the workspace
+	// status line's end like the TUI's pane status.
+	ResultsStatus string
+	// ReadOnly marks a locked connection in the footer.
+	ReadOnly bool
+	// Product and Version name the connected database in the footer.
+	Product, Version string
+	Statement        string
 	// History contains previously run statements, newest first.
 	History []string
 	// QueryLog contains sanitized query log entries in display order.
@@ -291,48 +301,52 @@ type viewer struct {
 	inspect                  SchemaInspectFunc
 	inspectOpen              bool
 	inspectItem              int
-	inspectSection           SchemaSection
-	inspection               SchemaInspection
-	inspectErr               error
-	inspectCancel            context.CancelFunc
-	inspectDone              chan inspectResult
-	inspectWorkers           sync.WaitGroup
-	scopeOpen                bool
-	scopeItem                SchemaItem
-	scopeData                ScopeDiagramData
-	scopeRow                 int
-	scopeGeneration          uint64
-	scopeErr                 error
-	scopeCancel              context.CancelFunc
-	scopeDone                chan scopeDiagramResult
-	scopeWorkers             sync.WaitGroup
-	browse                   BrowseFunc
-	browseOpen               bool
-	browseView               bool
-	browseItem               SchemaItem
-	browseSnapshot           Snapshot
-	browseColumns            []string
-	browseSort               *sharedsql.BrowseSort
-	browseFilters            []sharedsql.BrowseFilter
-	browseFilterOperator     sharedsql.BrowseFilterOperator
-	browseFilterValue        []rune
-	browseFilterCursor       int
-	browseFilterOpen         bool
-	suppressAutoInspect      bool
-	browseOffset             int
-	browseMore               bool
-	browseErr                error
-	browseCancel             context.CancelFunc
-	browseDone               chan browseResult
-	browseWorkers            sync.WaitGroup
-	browseRow, browseCol     int
-	browseWriteFn            BrowseWriteFunc
-	browseWrite              *browseWriteState
-	browseWriteDone          chan browseWriteResult
-	browseWriteCancel        context.CancelFunc
-	browseWriteWorkers       sync.WaitGroup
-	connection               connectionUI
-	plugin                   pluginUI
+	// targetItem is the object whose tabs the workspace shows, kept across
+	// closing the structure, browse, or diagram view like the TUI target.
+	targetItem           SchemaItem
+	targetOpen           bool
+	inspectSection       SchemaSection
+	inspection           SchemaInspection
+	inspectErr           error
+	inspectCancel        context.CancelFunc
+	inspectDone          chan inspectResult
+	inspectWorkers       sync.WaitGroup
+	scopeOpen            bool
+	scopeItem            SchemaItem
+	scopeData            ScopeDiagramData
+	scopeRow             int
+	scopeGeneration      uint64
+	scopeErr             error
+	scopeCancel          context.CancelFunc
+	scopeDone            chan scopeDiagramResult
+	scopeWorkers         sync.WaitGroup
+	browse               BrowseFunc
+	browseOpen           bool
+	browseView           bool
+	browseItem           SchemaItem
+	browseSnapshot       Snapshot
+	browseColumns        []string
+	browseSort           *sharedsql.BrowseSort
+	browseFilters        []sharedsql.BrowseFilter
+	browseFilterOperator sharedsql.BrowseFilterOperator
+	browseFilterValue    []rune
+	browseFilterCursor   int
+	browseFilterOpen     bool
+	suppressAutoInspect  bool
+	browseOffset         int
+	browseMore           bool
+	browseErr            error
+	browseCancel         context.CancelFunc
+	browseDone           chan browseResult
+	browseWorkers        sync.WaitGroup
+	browseRow, browseCol int
+	browseWriteFn        BrowseWriteFunc
+	browseWrite          *browseWriteState
+	browseWriteDone      chan browseWriteResult
+	browseWriteCancel    context.CancelFunc
+	browseWriteWorkers   sync.WaitGroup
+	connection           connectionUI
+	plugin               pluginUI
 }
 
 func newViewer(s Snapshot) *viewer {
@@ -375,6 +389,13 @@ func (v *viewer) updateSnapshot(snapshot Snapshot) {
 	v.snapshot = snapshot
 	if !snapshot.Chat.Enabled && v.chatView {
 		v.chatView, v.focus = false, 0
+	}
+	if v.targetOpen {
+		if index := slices.Index(snapshot.Schema, v.targetItem); index < 0 {
+			v.targetOpen, v.targetItem = false, SchemaItem{}
+		} else {
+			v.targetItem = snapshot.Schema[index]
+		}
 	}
 	v.browse = snapshot.Browse
 	if v.scopeOpen && (snapshot.ScopeDiagramRevision != oldScopeRevision || snapshot.SchemaForeignKeysRevision != oldForeignKeysRevision || snapshot.SchemaIndexesRevision != oldIndexesRevision || !slices.Contains(snapshot.Schema, v.scopeItem)) {
@@ -475,7 +496,7 @@ const nativeGridCSS = `
 .perk-grid { width: 100%; border-collapse: collapse; }
 .perk-grid thead th { padding: 2px 10px; text-align: left; font-size: 11.5px; font-weight: 600; color: var(--ink3); border-bottom: 1px solid var(--l2); white-space: nowrap; }
 .perk-grid th.perk-rownum, .perk-grid td.perk-rownum { width: 1%; text-align: right; padding-right: 8px; }
-.perk-grid td { padding: 1px 10px; font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: nowrap; border-bottom: 1px solid var(--l1); }
+.perk-grid td { padding: 0 10px; font-family: var(--mono); font-size: 12px; line-height: 1.4; white-space: nowrap; border-bottom: 1px solid var(--l1); }
 .perk-grid td.perk-rownum { color: var(--ink3); font-size: 11.5px; }
 .perk-grid tbody tr:hover td { background: var(--l1); }
 .perk-grid td[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 0 0 0 2px var(--accent); }
@@ -506,7 +527,8 @@ func canonicalViewID(id string) string {
 		}
 		return "main." + flattenAnonymous(rest)
 	case strings.HasPrefix(id, "main.body.right.query-log."):
-		return "main." + strings.TrimPrefix(id, "main.body.right.")
+		rest := strings.TrimPrefix(id, "main.body.right.query-log.")
+		return "main.query-log." + flattenAnonymous(rest)
 	case strings.HasPrefix(id, "main.body.sidebar."):
 		rest := strings.TrimPrefix(id, "main.body.sidebar.")
 		return "main." + flattenAnonymous(strings.TrimPrefix(rest, "actions."))
@@ -572,11 +594,22 @@ func (v *viewer) view() tern.View {
 		}
 		return tern.View{Main: tern.Nodes{v.headerRow(), tabs, content}, Dock: v.statusDock(), Layer: v.workspaceLayer()}
 	}
-	right := ui.Col{Common: ui.Common{Key: "right", Grow: 1}, Children: tern.Nodes{v.workspacePane(tabs)}}
+	right := ui.Split{
+		Common:  ui.Common{Key: "right", Grow: 1},
+		Dir:     ui.SplitCol,
+		Variant: ui.SplitGutter,
+		H:       ui.Frac(1),
+		Sizes:   []float64{0.72, 0.28},
+		Min:     []ui.Extent{ui.Lines(8), ui.Lines(6)},
+		Children: tern.Nodes{
+			v.workspacePane(tabs),
+			v.queryLogPane(),
+		},
+	}
 	body := ui.Split{
 		Common:   ui.Common{Key: "body", Grow: 1},
 		Dir:      ui.SplitRow,
-		Variant:  ui.SplitHairline,
+		Variant:  ui.SplitGutter,
 		H:        ui.Frac(1),
 		Sizes:    []float64{0.24, 0.76},
 		Min:      []ui.Extent{ui.Ch(28), ui.Ch(40)},
@@ -594,8 +627,9 @@ func (v *viewer) viewTabs() ui.Tabs {
 		label = "SQL"
 	}
 	tabs := ui.Tabs{Common: ui.Common{Key: "tabs"}, Items: []ui.Tab{{ID: "query", Label: ui.T(label)}}}
-	selected := v.selectedSchema()
-	if selected >= 0 && inspectable(v.snapshot.Schema[selected]) {
+	// The tab strip follows the open target, not the sidebar cursor, as the
+	// TUI does: moving over a row never changes the workspace tabs.
+	if item, open := v.openSchemaItem(); open && inspectable(item) {
 		if v.browse != nil {
 			tabs.Items = append(tabs.Items, ui.Tab{ID: "browse", Label: ui.T("Browse")})
 		}
@@ -605,8 +639,8 @@ func (v *viewer) viewTabs() ui.Tabs {
 				ui.Tab{ID: string(SchemaIndexes), Label: ui.T("Indexes")},
 				ui.Tab{ID: string(SchemaForeignKeys), Label: ui.T("Foreign Keys")})
 		}
-	} else if selected >= 0 && v.snapshot.ScopeDiagram != nil {
-		kind := strings.ToLower(v.snapshot.Schema[selected].Kind)
+	} else if open && v.snapshot.ScopeDiagram != nil {
+		kind := strings.ToLower(item.Kind)
 		if kind == "database" || kind == "schema" {
 			tabs.Items = append(tabs.Items, ui.Tab{ID: "diagram", Label: ui.T("Diagram")})
 		}
@@ -614,13 +648,7 @@ func (v *viewer) viewTabs() ui.Tabs {
 	if v.notificationView || len(v.snapshot.Notifications) > 0 {
 		tabs.Items = append(tabs.Items, ui.Tab{ID: "notifications", Label: ui.T("Notifications")})
 	}
-	if v.logView || len(v.snapshot.QueryLog) > 0 {
-		label := "Query Log"
-		if len(v.snapshot.QueryLog) > 0 {
-			label = fmt.Sprintf("Query Log %d", len(v.snapshot.QueryLog))
-		}
-		tabs.Items = append(tabs.Items, ui.Tab{ID: "query-log", Label: ui.T(label)})
-	}
+
 	if v.snapshot.Chat.Enabled {
 		tabs.Items = append(tabs.Items, ui.Tab{ID: "chat", Label: ui.T("Assistant")})
 	}
@@ -636,33 +664,64 @@ func (v *viewer) viewTabs() ui.Tabs {
 		active = "diagram"
 	case v.inspectOpen:
 		active = string(v.inspectSection)
-	case v.logView:
-		active = "query-log"
 	}
 	tabs.Active = active
 	return tabs
 }
 
-// headerRow mirrors the TUI header: the product name and connection status on
-// the left, the global connections and plugin controls on the right.
-func (v *viewer) headerRow() ui.Row {
-	meta := v.snapshot.Status
-	if v.message != "" {
-		meta = v.message
+// openSchemaItem returns the object whose tabs and views are open, if any:
+// the inspected table, the browsed table, or the diagrammed scope.
+func (v *viewer) openSchemaItem() (SchemaItem, bool) {
+	return v.targetItem, v.targetOpen
+}
+
+// paneTitle renders a pane title the way the TUI frames its panes: the name
+// and the focus-order number. The focused pane's title takes the accent.
+func paneTitle(label string, index int, focused bool) ui.Text {
+	style := "strong"
+	if focused {
+		style = "strong accent"
 	}
+	return ui.Text{Spans: []ui.Span{
+		{T: label, S: style},
+		{T: " <" + strconv.Itoa(index) + ">", S: "muted"},
+	}}
+}
+
+// paneCount renders the muted count at a pane title's end.
+func paneCount(count int, singular, plural string) ui.Text {
+	label := plural
+	if count == 1 {
+		label = singular
+	}
+	return ui.Text{Spans: []ui.Span{{T: fmt.Sprintf("%d %s", count, label), S: "muted"}}}
+}
+
+// inSidebar reports whether the keys are driving the schema pane.
+func (v *viewer) inSidebar() bool { return v.focus == 1 || v.focus == 4 }
+
+// inWorkspace reports whether the keys are driving the workspace pane.
+func (v *viewer) inWorkspace() bool {
+	return v.focus != 3 && !v.inSidebar()
+}
+
+// inQueryLog reports whether the keys are driving the pinned query log.
+func (v *viewer) inQueryLog() bool { return v.focus == 3 }
+
+// headerRow mirrors the TUI header: the product mark on the left and the
+// global controls at the right. The connection status belongs in the dock,
+// not the header.
+func (v *viewer) headerRow() ui.Row {
 	end := ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter}
 	if v.snapshot.Connection != nil && v.snapshot.ConnectionRequest != nil {
-		end.Children = append(end.Children, ui.Button{Common: ui.Common{Key: "connections"}, Text: "Connections"})
+		end.Children = append(end.Children, compactButton(ui.Button{Common: ui.Common{Key: "connections"}, Text: "Connections"}))
 	}
 	if v.snapshot.Plugin != nil && v.snapshot.PluginRequest != nil {
-		end.Children = append(end.Children, ui.Button{Common: ui.Common{Key: "plugins"}, Text: "Plugins (Ctrl+Shift+P)"})
+		end.Children = append(end.Children, compactButton(ui.Button{Common: ui.Common{Key: "plugins"}, Text: "Plugins", Keys: []string{"ctrl", "shift", "p"}}))
 	}
-	start := ui.Row{Gap: ui.GapSM, Align: ui.AlignBaseline, Children: tern.Nodes{
-		ui.Text{Text: "PERK WORKBENCH"},
+	start := ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter, Children: tern.Nodes{
+		ui.Badge{Common: ui.Common{Tone: ui.ToneAccent}, Text: "PERK WORKBENCH"},
 	}}
-	if meta != "" {
-		start.Children = append(start.Children, ui.Text{Spans: []ui.Span{{T: meta, S: "muted"}}})
-	}
 	return ui.Row{Common: ui.Common{Key: "header"}, Justify: ui.JustifyBetween, Align: ui.AlignCenter, Children: tern.Nodes{start, end}}
 }
 
@@ -678,11 +737,11 @@ func (v *viewer) sidebarPane() tern.Element {
 			databases[item.Database] = struct{}{}
 		}
 	}
-	count := ui.Text{Spans: []ui.Span{{T: strconv.Itoa(len(databases)), S: "muted"}}}
 	pane.Children = append(pane.Children, ui.Row{
+		Common:   ui.Common{Key: "head"},
 		Justify:  ui.JustifyBetween,
 		Align:    ui.AlignCenter,
-		Children: tern.Nodes{ui.Text{Text: "Databases"}, count},
+		Children: tern.Nodes{paneTitle("Databases", 1, v.inSidebar()), paneCount(len(databases), "database", "databases")},
 	})
 	cursor := len(utf16.Encode(v.filter[:v.filterCursor]))
 	pane.Children = append(pane.Children, ui.Input{
@@ -696,23 +755,17 @@ func (v *viewer) sidebarPane() tern.Element {
 	list.Grow = 1
 	pane.Children = append(pane.Children, list)
 	if actions := v.schemaActions(); len(actions) > 0 {
-		pane.Children = append(pane.Children, ui.Row{Gap: ui.GapSM, Wrap: true, Children: actions})
+		pane.Children = append(pane.Children, ui.Row{Common: ui.Common{Key: "actions"}, Gap: ui.GapSM, Wrap: true, Children: actions})
 	}
 	return pane
 }
 
 // schemaActions lists the pointer actions available for the current scope.
 func (v *viewer) schemaActions() []tern.Element {
-	if v.results || v.logView || v.browseView || v.notificationView || v.chatView {
+	if v.results || v.browseView || v.notificationView || v.chatView {
 		return nil
 	}
 	var actions []tern.Element
-	actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "filter-schema"}, Text: "Filter", Keys: []string{"/"}}))
-	if len(v.filter) == 0 && v.hasSchemaGroups() {
-		actions = append(actions,
-			compactButton(ui.Button{Common: ui.Common{Key: "expand-schema-groups"}, Text: "Expand all"}),
-			compactButton(ui.Button{Common: ui.Common{Key: "collapse-schema-groups"}, Text: "Collapse all"}))
-	}
 	i := v.selectedSchema()
 	if i < 0 {
 		return actions
@@ -752,20 +805,14 @@ func compactButton(button ui.Button) ui.Button {
 // workspacePane is the editor and its results, or the active browse view.
 func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 	pane := ui.Col{Common: ui.Common{Key: "workspace", Grow: 1}, Gap: ui.GapSM}
+	pane.Children = append(pane.Children, ui.Row{
+		Common:   ui.Common{Key: "head"},
+		Justify:  ui.JustifyBetween,
+		Align:    ui.AlignCenter,
+		Children: tern.Nodes{paneTitle("Workspace", 2, v.inWorkspace()), ui.Text{Spans: []ui.Span{{T: "Ctrl+Enter runs · Tab moves focus", S: "muted"}}}},
+	})
 	pane.Children = append(pane.Children, tabs)
-	if !v.browseView && !v.logView && !v.inspectOpen && !v.scopeOpen {
-		hint := ui.Text{Spans: []ui.Span{{T: "Ctrl+Enter runs · Tab moves focus", S: "muted"}}}
-		pane.Children = append(pane.Children, ui.Row{
-			Common:   ui.Common{Key: "head"},
-			Justify:  ui.JustifyBetween,
-			Align:    ui.AlignCenter,
-			Children: tern.Nodes{ui.Text{Text: "Workspace"}, hint},
-		})
-	}
 	switch {
-	case v.logView:
-		pane.Children = append(pane.Children, v.queryLogPane())
-		return pane
 	case v.browseView:
 		pane.Children = append(pane.Children, v.browseContent())
 		return pane
@@ -776,15 +823,30 @@ func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 		pane.Children = append(pane.Children, v.scopeDiagramView())
 		return pane
 	}
+	lang := "sql"
+	if strings.EqualFold(v.snapshot.EditorLabel, "command") {
+		lang = "javascript"
+	}
 	cursor := len(utf16.Encode(v.draft[:v.cursor]))
-	editor := ui.Editor{Common: ui.Common{Key: "editor"}, Field: ui.Field{Text: string(v.draft), Cursor: &cursor, Placeholder: ui.T("SQL or mongosh statement")}, MaxLines: 8}
+	editor := ui.Editor{
+		Common: ui.Common{Key: "editor", Tone: v.editorTone(), Min: &ui.Bounds{H: ui.Lines(4)}},
+		Field: ui.Field{
+			Text:        string(v.draft),
+			Cursor:      &cursor,
+			Placeholder: ui.T("Enter a query…"),
+			Lang:        lang,
+			Variant:     ui.InputField,
+		},
+		MaxLines: 4,
+	}
 	if v.selecting && v.anchor != v.cursor {
 		anchor := len(utf16.Encode(v.draft[:v.anchor]))
 		editor.Anchor = &anchor
 	}
-	button := ui.Button{Common: ui.Common{Key: "run"}, Text: "Run", Variant: ui.ButtonPrimary, Keys: []string{"ctrl", "enter"}}
+	button := compactButton(ui.Button{Common: ui.Common{Key: "run"}, Text: "Run", Variant: ui.ButtonPrimary, Keys: []string{"ctrl", "enter"}})
 	if v.cancel != nil {
 		button.Text = "Cancel"
+		button.Variant = ui.ButtonDanger
 		button.Keys = []string{"ctrl", "c"}
 	}
 	pane.Children = append(pane.Children, editor, ui.Row{
@@ -792,33 +854,217 @@ func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 		Gap:    ui.GapSM,
 		Wrap:   true,
 		Children: ui.Nodes(button,
-			ui.Button{Common: ui.Common{Key: "explain"}, Text: "Explain draft"},
-			ui.Button{Common: ui.Common{Key: "undo"}, Text: "Undo"},
-			ui.Button{Common: ui.Common{Key: "redo"}, Text: "Redo"},
-			ui.Button{Common: ui.Common{Key: "previous-query"}, Text: "Previous query"},
-			ui.Button{Common: ui.Common{Key: "next-query"}, Text: "Next query"}),
+			compactButton(ui.Button{Common: ui.Common{Key: "explain"}, Text: "Explain draft"}),
+			compactButton(ui.Button{Common: ui.Common{Key: "undo"}, Text: "Undo", Keys: []string{"ctrl", "z"}}),
+			compactButton(ui.Button{Common: ui.Common{Key: "redo"}, Text: "Redo", Keys: []string{"ctrl", "y"}}),
+			compactButton(ui.Button{Common: ui.Common{Key: "previous-query"}, Text: "Previous query", Keys: []string{"ctrl", "p"}}),
+			compactButton(ui.Button{Common: ui.Common{Key: "next-query"}, Text: "Next query", Keys: []string{"ctrl", "n"}})),
 	})
 	if len(v.snapshot.Columns) > 0 || v.results {
-		pane.Children = append(pane.Children, resultGrid(v.snapshot, v.resultRow, v.resultCol, 0))
+		first, last := v.resultWindow()
+		pane.Children = append(pane.Children, resultGrid(v.snapshot, v.resultRow, v.resultCol, 0, gridOptions{
+			PagePrev: first > 0,
+			PageNext: last < len(v.snapshot.Rows),
+			Pager:    len(v.snapshot.Rows) > resultPageRows,
+		}))
+	} else {
+		pane.Children = append(pane.Children, ui.Table{
+			Common: ui.Common{Key: "results", Grow: 1},
+			Cols:   []ui.Column{{ID: "results", Head: ui.T("Results"), Grow: 1}},
+			Empty:  ui.T("Run a query to see rows"),
+		})
 	}
+	pane.Children = append(pane.Children, v.workspaceStatus())
 	return pane
+}
+
+// editorTone mirrors the TUI editor's validity border: success for a valid
+// statement, error for an invalid one, neutral while empty.
+func (v *viewer) editorTone() ui.Tone {
+	statement := strings.TrimSpace(string(v.draft))
+	if statement == "" {
+		return ""
+	}
+	if sharedsql.ValidateStatement(statement) != nil {
+		return ui.ToneError
+	}
+	return ui.ToneSuccess
+}
+
+// resultWindow returns the inclusive first and exclusive last row of the
+// visible result page, one-based for display.
+func (v *viewer) resultWindow() (int, int) {
+	if len(v.snapshot.Rows) == 0 {
+		return 0, 0
+	}
+	first := v.resultRow / resultPageRows * resultPageRows
+	last := min(first+resultPageRows, len(v.snapshot.Rows))
+	return first + 1, last
+}
+
+// workspaceStatus is the query pane's status line: the completion hint on
+// the left, the last result summary on the right, as the TUI shows it.
+func (v *viewer) workspaceStatus() ui.Row {
+	left := []ui.Span{}
+	if statement := strings.TrimSpace(string(v.draft)); statement != "" {
+		if err := sharedsql.ValidateStatement(statement); err != nil {
+			left = append(left, ui.Span{T: "Invalid statement: " + err.Error(), S: "error"})
+		}
+	}
+	if len(left) == 0 && len(v.editorLanguageCommands()) > 0 {
+		left = append(left, ui.Span{T: "Tab complete", S: "muted"})
+	}
+	status := v.snapshot.ResultsStatus
+	if v.message != "" {
+		status = v.message
+	}
+	return ui.Row{
+		Common:   ui.Common{Key: "status"},
+		Justify:  ui.JustifyBetween,
+		Align:    ui.AlignCenter,
+		Children: tern.Nodes{ui.Text{Spans: left}, ui.Text{Spans: []ui.Span{{T: status, S: "muted"}}}},
+	}
+}
+
+// editorLanguageCommands reports whether the active language advertises a
+// command catalog (the TUI's completion hint condition).
+func (v *viewer) editorLanguageCommands() []string {
+	if strings.EqualFold(v.snapshot.EditorLabel, "command") {
+		return []string{"command"}
+	}
+	return nil
 }
 
 // queryLogPane pins the query log under the workspace, as the TUI does.
 func (v *viewer) queryLogPane() tern.Element {
-	content := queryLog(v.snapshot.QueryLog, v.logRow, v.logPageSize(), v.logGeneration, nativeQueryLogListID)
-	pane := ui.Col{Common: ui.Common{Key: "query-log", Grow: 1}, Gap: ui.GapSM}
-	page := "empty"
-	if len(v.snapshot.QueryLog) > 0 && v.logRow >= 0 {
-		page = fmt.Sprintf("%d/%d", v.logRow+1, len(v.snapshot.QueryLog))
+	pane := ui.Col{Common: ui.Common{Key: "query-log"}, Gap: ui.GapSM}
+	entries := v.snapshot.QueryLog
+	size := v.logPageSize()
+	pages := 1
+	if len(entries) > 0 {
+		pages = (len(entries) + size - 1) / size
+	}
+	actions := ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter, Wrap: true}
+	if v.logRow >= 0 && v.logRow < len(entries) {
+		entry := entries[v.logRow]
+		if entry.Replayable {
+			actions.Children = append(actions.Children,
+				compactButton(ui.Button{Common: ui.Common{Key: logActionKey("load", v.logGeneration, v.logRow)}, Text: "Load", Keys: []string{"enter"}}),
+				compactButton(ui.Button{Common: ui.Common{Key: logActionKey("explain", v.logGeneration, v.logRow)}, Text: "Explain"}))
+			if entry.DirectReplay {
+				actions.Children = append(actions.Children, compactButton(ui.Button{Common: ui.Common{Key: logActionKey("replay", v.logGeneration, v.logRow)}, Text: "Run"}))
+			}
+		}
 	}
 	pane.Children = append(pane.Children, ui.Row{
+		Common:   ui.Common{Key: "head"},
 		Justify:  ui.JustifyBetween,
 		Align:    ui.AlignCenter,
-		Children: tern.Nodes{ui.Text{Text: "Query Log"}, ui.Text{Spans: []ui.Span{{T: page, S: "muted"}}}},
+		Children: tern.Nodes{paneTitle("Query Log", 3, v.inQueryLog()), actions},
 	})
-	pane.Children = append(pane.Children, content.Children...)
+	table := queryLogTable(entries, v.logRow, size, v.logGeneration)
+	table.Grow = 1
+	pane.Children = append(pane.Children, table)
+	pageActions := ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter, Children: tern.Nodes{ui.Text{Spans: []ui.Span{{T: "n/p page", S: "muted"}}}}}
+	if pages > 1 {
+		pageActions.Children = append(pageActions.Children,
+			compactButton(ui.Button{Common: ui.Common{Key: "prevpage"}, Text: "Prev"}),
+			compactButton(ui.Button{Common: ui.Common{Key: "nextpage"}, Text: "Next"}))
+	}
+	pane.Children = append(pane.Children, ui.Row{
+		Common:   ui.Common{Key: "status"},
+		Justify:  ui.JustifyBetween,
+		Align:    ui.AlignCenter,
+		Children: tern.Nodes{pageActions, ui.Text{Spans: []ui.Span{{T: v.logSummary(pages), S: "muted"}}}},
+	})
 	return pane
+}
+
+// logSummary renders the query log's right-hand status: page and duration
+// range, matching the TUI's summary line.
+func (v *viewer) logSummary(pages int) string {
+	size := v.logPageSize()
+	entries := v.snapshot.QueryLog
+	page := 1
+	if len(entries) > 0 {
+		page = min(max(v.logRow, 0)/size+1, pages)
+	}
+	summary := fmt.Sprintf("page %d/%d", page, pages)
+	if len(entries) == 0 {
+		return summary
+	}
+	fastest, slowest := time.Duration(0), time.Duration(0)
+	for i, entry := range entries {
+		duration, err := time.ParseDuration(entry.Duration)
+		if err != nil {
+			continue
+		}
+		if i == 0 || duration < fastest {
+			fastest = duration
+		}
+		if duration > slowest {
+			slowest = duration
+		}
+	}
+	return fmt.Sprintf("%s | fastest %s | slowest %s", summary, fastest.Round(time.Microsecond), slowest.Round(time.Microsecond))
+}
+
+// queryLogTable renders the current log page as the TUI's table: time,
+// status, statement, duration and message. Selecting a row drives the
+// pane's load, explain and replay actions.
+func queryLogTable(entries []QueryLogEntry, selected, size int, generation uint64) ui.Table {
+	table := ui.Table{
+		Common:     ui.Common{Key: "list"},
+		Selectable: true,
+		Empty:      ui.T("No query log entries"),
+		Cols: []ui.Column{
+			{ID: "time", Head: ui.T("Time"), Mono: true},
+			{ID: "status", Head: ui.T("Status")},
+			{ID: "statement", Head: ui.T("Statement"), Mono: true, Grow: 1},
+			{ID: "duration", Head: ui.T("Duration"), Mono: true, Priority: 1},
+			{ID: "message", Head: ui.T("Message"), Grow: 1, Priority: 2},
+		},
+	}
+	if len(entries) == 0 {
+		return table
+	}
+	start := max(selected, 0) / size * size
+	for i := start; i < min(start+size, len(entries)); i++ {
+		entry := entries[i]
+		id := nativeQueryLogListID + "." + logActionKey("item", generation, i)
+		tone := ui.ToneSuccess
+		switch entry.Status {
+		case "failed":
+			tone = ui.ToneError
+		case "canceled":
+			tone = ui.ToneWarning
+		}
+		timeTitle := entry.DateTime
+		if timeTitle == "" {
+			timeTitle = entry.Time
+		}
+		messageTitle := entry.Message
+		if entry.Hint != "" {
+			messageTitle += "\nHint: " + entry.Hint
+		}
+		if entry.SuggestedStatement != "" {
+			messageTitle += "\nTry: " + entry.SuggestedStatement
+		}
+		table.Rows = append(table.Rows, ui.TableRow{
+			ID: id,
+			Cells: map[string]ui.Cell{
+				"time":      ui.TextCell{Text: ui.T(entry.Time), Title: timeTitle},
+				"status":    ui.TextCell{Text: ui.T(entry.Status), Dot: tone},
+				"statement": ui.TextCell{Text: ui.T(entry.Statement), Title: entry.Statement},
+				"duration":  ui.TextCell{Text: ui.T(entry.Duration)},
+				"message":   ui.TextCell{Text: ui.T(entry.Message), Title: messageTitle},
+			},
+		})
+	}
+	if selected >= start && selected < min(start+size, len(entries)) {
+		table.Selected = nativeQueryLogListID + "." + logActionKey("item", generation, selected)
+	}
+	return table
 }
 
 // workspaceLayer holds the active modal: a destructive-query confirmation,
@@ -923,25 +1169,57 @@ func (v *viewer) explainOverlay() tern.Element {
 	}
 }
 
-// statusDock is the footer: status and the key legend.
+// statusDock is the footer: one status line, the way the TUI keeps a
+// single-line footer with the session facts and the global keys.
 func (v *viewer) statusDock() tern.Nodes {
 	dock := tern.Nodes{}
 	switch {
 	case v.confirm != "":
-		dock = append(dock, ui.Text{Spans: []ui.Span{{T: "Ctrl+Enter: run · Esc: cancel", S: "muted"}}})
+		dock = append(dock, ui.Text{Spans: []ui.Span{{T: "Ctrl+Enter run · Esc cancel", S: "muted"}}})
 	case v.browseWrite != nil && v.browseWrite.Confirming:
-		dock = append(dock, ui.Text{Spans: []ui.Span{{T: "Enter: confirm · Esc: cancel", S: "muted"}}})
+		dock = append(dock, ui.Text{Spans: []ui.Span{{T: "Enter confirm · Esc cancel", S: "muted"}}})
 	case len(v.explainChoices) > 0:
-		dock = append(dock, ui.Text{Spans: []ui.Span{{T: "↑/↓: choose · Enter: explain · Esc: cancel", S: "muted"}}})
+		dock = append(dock, ui.Text{Spans: []ui.Span{{T: "↑/↓ choose · Enter explain · Esc cancel", S: "muted"}}})
 	}
 	if popup := v.snapshot.NotificationPopup; popup != nil {
-		dock = append(dock, ui.Text{Text: "Notification: " + popup.Title + " — " + popup.Description}, ui.Button{Common: ui.Common{Key: fmt.Sprintf("notification-%d", v.snapshot.NotificationPopupGeneration)}, Text: "View notifications"})
+		dock = append(dock, ui.Row{
+			Common:  ui.Common{Key: "notification-popup"},
+			Justify: ui.JustifyBetween,
+			Align:   ui.AlignCenter,
+			Children: tern.Nodes{
+				ui.Text{Spans: []ui.Span{{T: "● ", S: "warning"}, {T: popup.Title, S: "strong"}, {T: " — " + popup.Description, S: "muted"}}},
+				ui.Button{Common: ui.Common{Key: fmt.Sprintf("notification-%d", v.snapshot.NotificationPopupGeneration)}, Text: "View notifications", Variant: ui.ButtonQuiet, Size: ui.SizeSM},
+			},
+		})
 	}
-	status := v.snapshot.Status
-	if v.message != "" {
-		status = v.message
+	left := []ui.Span{}
+	if v.snapshot.ReadOnly {
+		left = append(left, ui.Span{T: "READONLY", S: "warning strong"})
 	}
-	dock = append(dock, ui.Text{Text: status}, ui.Text{Text: "Ctrl+Enter: run  Ctrl+C: cancel  Ctrl+G: assistant  Ctrl+P/N: history  Ctrl+B: return to Browse  Editor: Ctrl+arrows word, Ctrl+Home/End draft, Shift selects  Tab: focus  Tabs: switch view  Schema: / filter, Enter inspect, B browse, D diagram  Results: arrows / hjkl, PgUp/PgDn, Home/End  Esc: leave structure"})
+	if v.snapshot.Product != "" {
+		if len(left) > 0 {
+			left = append(left, ui.Span{T: "  |  ", S: "muted"})
+		}
+		left = append(left, ui.Span{T: strings.TrimSpace(v.snapshot.Product + " " + v.snapshot.Version), S: "muted"})
+	}
+	if len(left) == 0 {
+		left = append(left, ui.Span{T: "Ready", S: "muted"})
+	}
+	right := []ui.Span{
+		{T: "Ctrl+Enter", S: "key"}, {T: " run  ", S: "muted"},
+		{T: "Ctrl+C", S: "key"}, {T: " cancel  ", S: "muted"},
+		{T: "Tab", S: "key"}, {T: " focus", S: "muted"},
+	}
+	if v.snapshot.Chat.Enabled {
+		right = append(right, ui.Span{T: "  " + "Ctrl+G", S: "key"}, ui.Span{T: " assistant", S: "muted"})
+	}
+	dock = append(dock, ui.Row{
+		Common:   ui.Common{Key: "status"},
+		Justify:  ui.JustifyBetween,
+		Align:    ui.AlignCenter,
+		Wrap:     true,
+		Children: tern.Nodes{ui.Text{Spans: left}, ui.Text{Spans: right}},
+	})
 	return dock
 }
 
@@ -1184,11 +1462,21 @@ func (v *viewer) closeBrowse() {
 
 func (v *viewer) startBrowse(ctx context.Context) bool {
 	i := v.selectedSchema()
-	if i < 0 || v.browse == nil || !inspectable(v.snapshot.Schema[i]) {
+	if i < 0 {
+		return false
+	}
+	return v.startBrowseItem(ctx, v.snapshot.Schema[i])
+}
+
+// startBrowseItem opens Browse for the given object, keeping the tab strip
+// on the open target rather than the sidebar cursor.
+func (v *viewer) startBrowseItem(ctx context.Context, item SchemaItem) bool {
+	if v.browse == nil || !inspectable(item) {
 		return false
 	}
 	v.closeBrowse()
-	v.browseItem = v.snapshot.Schema[i]
+	v.browseItem = item
+	v.targetItem, v.targetOpen = item, true
 	v.browseColumns, v.browseSort = nil, nil
 	v.browseFilters, v.browseFilterValue = nil, nil
 	v.browseFilterOperator, v.browseFilterCursor = sharedsql.BrowseFilterLike, 0
@@ -1579,10 +1867,11 @@ func (v *viewer) browseContent() el.Div {
 			gridSnapshot.Columns = v.browseColumns
 		}
 		if len(gridSnapshot.Columns) > 0 {
-			windowStart := v.browseRow / resultPageRows * resultPageRows
-			first, last := v.browseOffset+windowStart+1, v.browseOffset+min(windowStart+resultPageRows, len(gridSnapshot.Rows))
-			if len(gridSnapshot.Rows) == 0 {
-				first, last = 0, 0
+			rows := len(gridSnapshot.Rows)
+			first, last := v.browseOffset+1, v.browseOffset+rows
+			position := min(v.browseRow+1, rows)
+			if rows == 0 {
+				first, last, position = 0, 0, 0
 			}
 			content.Children = append(content.Children, resultGrid(gridSnapshot, v.browseRow, v.browseCol, v.browseOffset,
 				gridOptions{
@@ -1590,7 +1879,9 @@ func (v *viewer) browseContent() el.Div {
 					Sort:     v.browseSort,
 					PagePrev: v.browseOffset > 0,
 					PageNext: v.browseMore,
-					Status:   fmt.Sprintf("%s | %d–%d | page %d", v.browseItem.Name, first, last, v.browseOffset/browsePageSize+1),
+					Pager:    true,
+					Hint:     "/ filter | r reset | s sort column",
+					Status:   fmt.Sprintf("%s | %d-%d | %d/%d | page %d", v.browseItem.Name, first, last, position, rows, v.browseOffset/browsePageSize+1),
 				}))
 		} else {
 			content.Children = append(content.Children, ui.Text{Text: "No rows"})
@@ -1731,11 +2022,24 @@ func (v *viewer) startInspect(ctx context.Context) bool {
 // startInspectSection opens the structure view on one section.
 func (v *viewer) startInspectSection(ctx context.Context, section SchemaSection) bool {
 	i := v.selectedSchema()
-	if i < 0 || v.inspect == nil || !inspectable(v.snapshot.Schema[i]) {
+	if i < 0 {
+		return false
+	}
+	return v.startInspectItem(ctx, v.snapshot.Schema[i], section)
+}
+
+// startInspectItem opens the structure view for an explicit object, so a
+// tab click keeps the open target even when the sidebar cursor moved.
+func (v *viewer) startInspectItem(ctx context.Context, item SchemaItem, section SchemaSection) bool {
+	i := slices.Index(v.snapshot.Schema, item)
+	if i < 0 || v.inspect == nil || !inspectable(item) {
 		return false
 	}
 	v.closeInspect()
+	v.closeBrowse()
+	v.closeScopeDiagram()
 	v.schemaRow, v.inspectItem, v.inspectOpen = i, i, true
+	v.targetItem, v.targetOpen = item, true
 	v.loadInspectSection(ctx, section)
 	return true
 }
@@ -1768,9 +2072,6 @@ func (v *viewer) structureView() el.Div {
 	item := v.snapshot.Schema[v.inspectItem]
 	content := el.Div{Common: ui.Common{Key: "structure"}}
 	content.Children = append(content.Children, ui.Text{Spans: []ui.Span{{T: item.Name, S: "muted"}}})
-	if v.inspectSection == SchemaForeignKeys && v.inspectDone == nil && v.inspectErr == nil {
-		content.Children = append(content.Children, schemaRelationshipDiagram(item, v.inspection.ForeignKeys))
-	}
 	switch {
 	case v.inspectDone != nil:
 		content.Children = append(content.Children, ui.Text{Text: "Loading structure…"})
@@ -1939,82 +2240,15 @@ func (v *viewer) remapLogSelection(entries []QueryLogEntry) {
 	} else {
 		v.logRow = -1
 	}
-	if v.logRow < 0 && v.logView && v.focus == 6 {
-		v.focus = 3
-	}
+
 }
 
 func logActionKey(action string, generation uint64, row int) string {
 	return fmt.Sprintf("%s-%d-%d", action, generation, row)
 }
 
-func queryLog(entries []QueryLogEntry, selected, size int, generation uint64, listID string) el.Div {
-	content := el.Div{Common: ui.Common{Key: "query-log"}}
-	list := ui.List{CommonWithoutMax: ui.CommonWithoutMax{Key: "list"}, Empty: ui.T("No query log entries"), Max: ui.MaxFrac(0.8)}
-	if len(entries) > 0 {
-		start := max(selected, 0) / size * size
-		for i := start; i < min(start+size, len(entries)); i++ {
-			entry := entries[i]
-			list.Children = append(list.Children, ui.Item{
-				Common: ui.Common{Key: logActionKey("item", generation, i)},
-				Label:  ui.T(entry.Statement), Detail: ui.T(entry.Time + " · " + entry.Status),
-			})
-		}
-		if selected >= 0 && selected < len(entries) {
-			list.Selected = listID + "." + logActionKey("item", generation, selected)
-		}
-	}
-	content.Children = append(content.Children, list)
-	if len(entries) > 0 && (selected < 0 || selected >= len(entries)) {
-		content.Children = append(content.Children, ui.Text{Text: "Select a query log entry"})
-	}
-	if selected >= 0 && selected < len(entries) {
-		entry := entries[selected]
-		detailTime := entry.DateTime
-		if detailTime == "" {
-			detailTime = entry.Time
-		}
-		content.Children = append(content.Children,
-			ui.Text{Text: "Time: " + detailTime},
-			ui.Text{Text: "Status: " + entry.Status})
-		if entry.Duration != "" {
-			content.Children = append(content.Children, ui.Text{Text: "Duration: " + entry.Duration})
-		}
-		content.Children = append(content.Children,
-			ui.Text{Text: "Message"},
-			ui.Editor{Common: ui.Common{Key: "message", Aria: "Query log message", Actions: &ui.Actions{Click: "focus-detail"}}, Field: ui.Field{
-				Text: entry.Message, Readonly: true,
-				Buttons: []ui.FieldButton{{Act: "copy", Text: "Copy", Title: "Copy message"}},
-			}, MaxLines: 4},
-			ui.Text{Text: "Statement"},
-			ui.Editor{Common: ui.Common{Key: "statement", Aria: "Query log statement", Actions: &ui.Actions{Click: "focus-detail"}}, Field: ui.Field{
-				Text: entry.Statement, Readonly: true,
-				Buttons: []ui.FieldButton{{Act: "copy", Text: "Copy", Title: "Copy statement"}},
-			}, MaxLines: 4})
-		if entry.Hint != "" {
-			content.Children = append(content.Children, ui.Text{Text: "Hint: " + entry.Hint})
-		}
-		if entry.SuggestedStatement != "" {
-			content.Children = append(content.Children, ui.Text{Text: "Try: " + entry.SuggestedStatement})
-		}
-		content.Children = append(content.Children,
-			ui.Text{Text: fmt.Sprintf("Page %d of %d · PgUp/PgDn: page · Home/End: first/last entry", selected/size+1, (len(entries)-1)/size+1)},
-			ui.Button{Common: ui.Common{Key: "prevpage"}, Text: "Previous log page"},
-			ui.Button{Common: ui.Common{Key: "nextpage"}, Text: "Next log page"})
-		if entry.Replayable {
-			content.Children = append(content.Children, ui.Button{Common: ui.Common{Key: logActionKey("load", generation, selected)}, Text: "Load query"}, ui.Button{Common: ui.Common{Key: logActionKey("explain", generation, selected)}, Text: "Explain query"})
-			if entry.DirectReplay {
-				content.Children = append(content.Children, ui.Button{Common: ui.Common{Key: logActionKey("replay", generation, selected)}, Text: "Run query"})
-			} else {
-				content.Children = append(content.Children, ui.Text{Text: "Direct replay unavailable: original execution target is unknown or differs. Load the query to review it before running."})
-			}
-		}
-	}
-	return content
-}
-
 const (
-	resultPageRows = 22
+	resultPageRows = 18
 	resultPageCols = 3
 )
 
@@ -2025,9 +2259,14 @@ type gridOptions struct {
 	Sortable bool
 	Sort     *sharedsql.BrowseSort
 	// PagePrev and PageNext enable the database page buttons; Status is the
-	// footer summary the database block draws on the right.
+	// footer summary the database block draws on the right, Hint the mute
+	// key legend on its left.
 	PagePrev, PageNext bool
 	Status             string
+	Hint               string
+	// Pager draws the Prev/Next row even when both sides are disabled, as
+	// the TUI's browse pager always does.
+	Pager bool
 }
 
 // resultGrid renders the visible window of a result set as a cell-selectable
@@ -2094,14 +2333,23 @@ func resultGrid(snapshot Snapshot, row, col, rowOffset int, options ...gridOptio
 	}
 	grid.Children = append(grid.Children, table)
 
-	if opts.Status != "" {
+	if opts.Hint != "" || opts.Status != "" {
 		grid.Children = append(grid.Children, ui.Row{
+			Common:   ui.Common{Key: "status"},
+			Justify:  ui.JustifyBetween,
+			Align:    ui.AlignCenter,
+			Wrap:     true,
+			Children: tern.Nodes{ui.Text{Spans: []ui.Span{{T: opts.Hint, S: "muted"}}}, ui.Text{Spans: []ui.Span{{T: opts.Status, S: "muted"}}}},
+		})
+	}
+	if opts.Pager || opts.PagePrev || opts.PageNext {
+		grid.Children = append(grid.Children, ui.Row{
+			Common:  ui.Common{Key: "pager"},
 			Justify: ui.JustifyBetween,
-			Wrap:    true,
+			Align:   ui.AlignCenter,
 			Children: tern.Nodes{
-				ui.Button{Common: ui.Common{Key: "previous"}, Text: "◀ Prev", Disabled: disabledUnless(opts.PagePrev)},
-				ui.Text{Spans: []ui.Span{{T: opts.Status, S: "muted"}}},
-				ui.Button{Common: ui.Common{Key: "next"}, Text: "Next ▶", Disabled: disabledUnless(opts.PageNext)},
+				compactButton(ui.Button{Common: ui.Common{Key: "prevpage"}, Text: "◀ Prev", Disabled: disabledUnless(opts.PagePrev)}),
+				compactButton(ui.Button{Common: ui.Common{Key: "nextpage"}, Text: "Next ▶", Disabled: disabledUnless(opts.PageNext)}),
 			},
 		})
 	}
@@ -2142,6 +2390,8 @@ func gridColumnFromID(id string) (int, bool) {
 }
 
 // resultCell describes the supplied display value, not the untruncated source.
+// Values render as the TUI table renders them; only a known SQL NULL becomes
+// the word NULL, so ordinary text stays unquoted.
 func resultCell(snapshot Snapshot, row, col int) string {
 	if row >= len(snapshot.Rows) || col >= len(snapshot.Rows[row]) {
 		return "(unavailable)"
@@ -2161,10 +2411,7 @@ func resultCell(snapshot Snapshot, row, col int) string {
 		_, size := utf8.DecodeRuneInString(value[offset:])
 		offset += size
 	}
-	if row >= len(snapshot.Nulls) || col >= len(snapshot.Nulls[row]) {
-		return strconv.Quote(value) + " (null status unavailable)"
-	}
-	return strconv.Quote(value)
+	return value
 }
 
 func (v *viewer) start(ctx context.Context, query queryFunc, confirmed bool) {
@@ -2327,8 +2574,15 @@ func (v *viewer) insert(text string) {
 }
 
 func (v *viewer) loadLogQuery() bool {
-	if !v.logView || v.logRow < 0 || v.logRow >= len(v.snapshot.QueryLog) || !v.snapshot.QueryLog[v.logRow].Replayable {
+	if v.logRow < 0 || v.logRow >= len(v.snapshot.QueryLog) || !v.snapshot.QueryLog[v.logRow].Replayable {
 		return false
+	}
+	v.chatView, v.notificationView, v.browseView, v.logView = false, false, false, false
+	if v.inspectOpen {
+		v.closeInspect()
+	}
+	if v.scopeOpen {
+		v.closeScopeDiagram()
 	}
 	v.loadStatement(v.snapshot.QueryLog[v.logRow].Statement)
 	v.message = "Query loaded; Next query restores the previous draft"
@@ -3288,8 +3542,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			return true, false
 		}
 		if e.ID == "main.results.detail" && v.results ||
-			e.ID == "main.browse.results.detail" && v.browseView ||
-			(e.ID == "main.query-log.message" || e.ID == "main.query-log.statement") && v.logView {
+			e.ID == "main.browse.results.detail" && v.browseView {
 			v.focus = 6
 			return true, false
 		}
@@ -3326,16 +3579,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 					return true, false
 				}
 			}
-		case "query-log":
-			v.chatView, v.notificationView, v.browseView, v.results, v.logView = false, false, false, false, true
-			if v.inspectOpen {
-				v.closeInspect()
-			}
-			if v.scopeOpen {
-				v.closeScopeDiagram()
-			}
-			v.focus = 3
-			return true, false
+
 		case "main.tabs":
 			switch e.Item {
 			case "chat":
@@ -3347,8 +3591,15 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				v.openNotifications(false)
 				return true, false
 			case "browse":
-				selected := v.selectedSchema()
-				if selected < 0 || !inspectable(v.snapshot.Schema[selected]) {
+				item, open := v.openSchemaItem()
+				if !open {
+					selected := v.selectedSchema()
+					if selected < 0 {
+						return false, false
+					}
+					item = v.snapshot.Schema[selected]
+				}
+				if !inspectable(item) {
 					return false, false
 				}
 				v.chatView, v.notificationView, v.results, v.logView = false, false, false, false
@@ -3358,19 +3609,23 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				if v.scopeOpen {
 					v.closeScopeDiagram()
 				}
-				if !v.browseOpen && !v.startBrowse(ctx) {
+				if !v.browseOpen && !v.startBrowseItem(ctx, item) {
 					return false, false
 				}
 				v.browseView, v.focus = true, 2
 				return true, false
 			case string(SchemaColumns), string(SchemaIndexes), string(SchemaForeignKeys):
 				section := SchemaSection(e.Item)
+				item, open := v.openSchemaItem()
+				if !open {
+					return false, false
+				}
 				v.chatView, v.notificationView, v.browseView, v.results = false, false, false, false
 				if v.scopeOpen {
 					v.closeScopeDiagram()
 				}
-				if !v.inspectOpen {
-					return v.startInspectSection(ctx, section), false
+				if !v.inspectOpen || v.inspectItem != slices.Index(v.snapshot.Schema, item) {
+					return v.startInspectItem(ctx, item, section), false
 				}
 				if section != v.inspectSection {
 					v.loadInspectSection(ctx, section)
@@ -3378,12 +3633,16 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				v.focus = 1
 				return true, false
 			case "diagram":
+				item, open := v.openSchemaItem()
+				if !open {
+					return false, false
+				}
 				v.chatView, v.notificationView, v.browseView = false, false, false
 				if v.inspectOpen {
 					v.closeInspect()
 				}
 				if !v.scopeOpen {
-					return v.startScopeDiagram(ctx), false
+					return v.startScopeDiagramItem(ctx, item), false
 				}
 				v.focus = 9
 				return true, false
@@ -3409,7 +3668,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			}
 			i, err := strconv.Atoi(item)
 			if index >= 0 && err == nil && i >= 0 && i < len(v.snapshot.QueryLog) {
-				v.logRow, v.focus, v.results, v.logView = i, 3, false, true
+				v.logRow, v.focus, v.logView = i, 3, true
 				return true, false
 			}
 		case "main.schema":
@@ -3486,7 +3745,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			v.focus = 7
 			return true, false
 		}
-		if v.logView && v.logRow >= 0 && v.logRow < len(v.snapshot.QueryLog) {
+		if v.logRow >= 0 && v.logRow < len(v.snapshot.QueryLog) {
 			switch e.ID {
 			case "main.query-log." + logActionKey("load", v.logGeneration, v.logRow):
 				return v.loadLogQuery(), false
@@ -3505,8 +3764,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			}
 		}
 		if e.Act == "focus-detail" && (e.ID == "main.results.detail" && v.results ||
-			e.ID == "main.browse.results.detail" && v.browseView ||
-			(e.ID == "main.query-log.message" || e.ID == "main.query-log.statement") && v.logView) {
+			e.ID == "main.browse.results.detail" && v.browseView) {
 			v.focus = 6
 			return true, false
 		}
@@ -3616,11 +3874,15 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			v.browseCol, v.focus = min(max(0, len(v.browseColumns)-1), v.browseCol+1), 2
 			return true, false
 		case "main.browse.results.prevpage":
-			v.browseRow, v.focus = max(0, v.browseRow-resultPageRows), 2
-			return true, false
+			if v.browseWrite != nil {
+				return false, false
+			}
+			return v.moveBrowsePage(ctx, false), false
 		case "main.browse.results.nextpage":
-			v.browseRow, v.focus = min(max(0, len(v.browseSnapshot.Rows)-1), v.browseRow+resultPageRows), 2
-			return true, false
+			if v.browseWrite != nil {
+				return false, false
+			}
+			return v.moveBrowsePage(ctx, true), false
 		case "main.browse.write-insert":
 			return v.openBrowseInsert(), false
 		case "main.browse.write-edit":
@@ -3744,7 +4006,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				delta = 1
 			}
 			v.moveLogPage(delta)
-			v.focus, v.results, v.logView = 3, false, true
+			v.focus, v.logView = 3, true
 			return true, false
 		case "dock.actions.undo", "dock.actions.redo":
 			changed := v.undoEdit
