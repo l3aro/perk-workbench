@@ -342,7 +342,7 @@ type viewer struct {
 	logView                  bool
 	logRow                   int
 	logGeneration            uint64
-	notificationView         bool
+	notificationsOpen        bool
 	notificationRow          int
 	notificationGeneration   uint64
 	chatView                 bool
@@ -698,13 +698,8 @@ func (v *viewer) view() tern.View {
 		return v.pluginView()
 	}
 	tabs := v.viewTabs()
-	if v.chatView || v.notificationView {
-		var content tern.Element
-		if v.chatView {
-			content = v.chatContent()
-		} else {
-			content = v.notificationContent()
-		}
+	if v.chatView {
+		var content tern.Element = v.chatContent()
 		return tern.View{Main: tern.Nodes{v.headerRow(), tabs, content}, Dock: v.statusDock(), Layer: v.workspaceLayer()}
 	}
 	right := ui.Split{
@@ -758,10 +753,6 @@ func (v *viewer) viewTabs() ui.Tabs {
 			tabs.Items = append(tabs.Items, ui.Tab{ID: "diagram", Label: ui.T("Diagram")})
 		}
 	}
-	if v.notificationView || len(v.snapshot.Notifications) > 0 {
-		tabs.Items = append(tabs.Items, ui.Tab{ID: "notifications", Label: ui.T("Notifications")})
-	}
-
 	if v.snapshot.Chat.Enabled {
 		tabs.Items = append(tabs.Items, ui.Tab{ID: "chat", Label: ui.T("Assistant")})
 	}
@@ -769,8 +760,6 @@ func (v *viewer) viewTabs() ui.Tabs {
 	switch {
 	case v.chatView:
 		active = "chat"
-	case v.notificationView:
-		active = "notifications"
 	case v.browseView:
 		active = "browse"
 	case v.scopeOpen:
@@ -790,9 +779,6 @@ func (v *viewer) selectWorkspaceTab(ctx context.Context, id string) bool {
 			v.openChat()
 			return true
 		}
-	case "notifications":
-		v.openNotifications(false)
-		return true
 	case "browse":
 		item, open := v.openSchemaItem()
 		if !open {
@@ -805,7 +791,7 @@ func (v *viewer) selectWorkspaceTab(ctx context.Context, id string) bool {
 		if !inspectable(item) {
 			return false
 		}
-		v.chatView, v.notificationView, v.results, v.logView = false, false, false, false
+		v.chatView, v.notificationsOpen, v.results, v.logView = false, false, false, false
 		if v.inspectOpen {
 			v.closeInspect()
 		}
@@ -823,7 +809,7 @@ func (v *viewer) selectWorkspaceTab(ctx context.Context, id string) bool {
 		if !open {
 			return false
 		}
-		v.chatView, v.notificationView, v.browseView, v.results = false, false, false, false
+		v.chatView, v.notificationsOpen, v.browseView, v.results = false, false, false, false
 		if v.scopeOpen {
 			v.closeScopeDiagram()
 		}
@@ -840,7 +826,7 @@ func (v *viewer) selectWorkspaceTab(ctx context.Context, id string) bool {
 		if !open {
 			return false
 		}
-		v.chatView, v.notificationView, v.browseView = false, false, false
+		v.chatView, v.notificationsOpen, v.browseView = false, false, false
 		if v.inspectOpen {
 			v.closeInspect()
 		}
@@ -850,7 +836,7 @@ func (v *viewer) selectWorkspaceTab(ctx context.Context, id string) bool {
 		v.focus = 9
 		return true
 	case "query":
-		v.chatView, v.notificationView, v.browseView, v.results, v.logView = false, false, false, false, false
+		v.chatView, v.notificationsOpen, v.browseView, v.results, v.logView = false, false, false, false, false
 		if v.inspectOpen {
 			v.closeInspect()
 		}
@@ -878,8 +864,6 @@ func (v *viewer) workspaceTabFocused() bool {
 	case v.focus == 1 && v.inspectOpen:
 		return true
 	case v.focus == 9 && v.scopeOpen:
-		return true
-	case v.focus == 7 && v.notificationView:
 		return true
 	}
 	return false
@@ -957,6 +941,10 @@ func (v *viewer) headerRow() ui.Row {
 	if v.snapshot.Plugin != nil && v.snapshot.PluginRequest != nil {
 		end.Children = append(end.Children, compactButton(ui.Button{Common: ui.Common{Key: "plugins"}, Text: "Plugins", Keys: []string{"ctrl", "shift", "p"}}))
 	}
+	if count := len(v.snapshot.Notifications); count > 0 {
+		bell := compactButton(ui.Button{Common: ui.Common{Key: "notifications", Title: "Notifications", Aria: "Notifications"}, Icon: ui.IconBell, Text: strconv.Itoa(count)})
+		end.Children = append(end.Children, bell)
+	}
 	start := ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter, Children: tern.Nodes{
 		ui.Badge{Common: ui.Common{Tone: ui.ToneAccent}, Text: "PERK WORKBENCH"},
 	}}
@@ -1000,7 +988,7 @@ func (v *viewer) sidebarPane() tern.Element {
 
 // schemaActions lists the pointer actions available for the current scope.
 func (v *viewer) schemaActions() []tern.Element {
-	if v.results || v.browseView || v.notificationView || v.chatView {
+	if v.results || v.browseView || v.chatView {
 		return nil
 	}
 	var actions []tern.Element
@@ -1558,6 +1546,8 @@ func (v *viewer) workspaceLayer() tern.Element {
 	switch {
 	case v.quitDialog:
 		overlay = v.quitDialogOverlay()
+	case v.notificationsOpen:
+		overlay = v.notificationsOverlay()
 	case v.settingsOpen:
 		overlay = v.settingsOverlay()
 	case v.helpOpen:
@@ -2662,20 +2652,18 @@ func (v *viewer) statusDock() tern.Nodes {
 		dock = append(dock, ui.Text{Spans: []ui.Span{{T: "↑/↓ choose · Enter explain · Esc cancel", S: "muted"}}})
 	}
 	if popup := v.snapshot.NotificationPopup; popup != nil {
-		tone := ui.ToneSuccess
-		switch strings.ToLower(popup.Level) {
-		case "warning", "warn":
-			tone = ui.ToneWarning
-		case "error":
-			tone = ui.ToneError
-		case "debug", "info":
-			tone = ui.ToneInfo
+		_, tone, _ := notificationLevel(popup.Level)
+		text, sub := popup.Title, popup.Description
+		if text == "" || text == "Notification" {
+			// Status entries carry a fixed generic title; their message is
+			// the whole notification.
+			text, sub = sub, ""
 		}
 		ttl := 5000.0
 		dock = append(dock, ui.Toast{
 			Common: ui.Common{Key: "notification-popup", Tone: tone, Actions: &ui.Actions{Click: "open-notification"}},
-			Text:   popup.Title,
-			Sub:    popup.Description,
+			Text:   text,
+			Sub:    sub,
 			TTL:    &ttl,
 		})
 	}
@@ -4151,7 +4139,7 @@ func (v *viewer) finish(result queryResult) {
 		}
 		v.resultRow = 0
 		v.resultCol = 0
-		if !v.notificationView && !v.chatView {
+		if !v.chatView {
 			v.results, v.logView, v.browseView = true, false, false
 			if v.focus != 0 {
 				v.focus = 2
@@ -4250,7 +4238,7 @@ func (v *viewer) loadLogQuery() bool {
 	if v.logRow < 0 || v.logRow >= len(v.snapshot.QueryLog) || !v.snapshot.QueryLog[v.logRow].Replayable {
 		return false
 	}
-	v.chatView, v.notificationView, v.browseView, v.logView = false, false, false, false
+	v.chatView, v.notificationsOpen, v.browseView, v.logView = false, false, false, false
 	if v.inspectOpen {
 		v.closeInspect()
 	}
@@ -4760,7 +4748,6 @@ func (v *viewer) key(key tern.Key) bool {
 		return true
 	}
 	if key.Is("tab") || key.Is("shift+tab") {
-		v.notificationView = false
 		back := key.Is("shift+tab")
 		switch {
 		case v.scopeOpen && v.focus == 1 && !back:
@@ -5492,6 +5479,10 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 	if v.snapshot.Plugin != nil && v.snapshot.Plugin.Open {
 		return v.pluginInput(ctx, input)
 	}
+	if action, ok := input.(*tern.Action); ok && action.ID == "dock.notifications" {
+		v.openNotifications(false)
+		return true, false
+	}
 	if action, ok := input.(*tern.Action); ok && action.ID == "dock.plugins" && v.snapshot.Plugin != nil {
 		return v.pluginSend(ctx, "open", "", "", false), false
 	}
@@ -5522,7 +5513,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		}
 		// Selecting a table, view or collection opens its structure, as the
 		// TUI does, so Columns is visible without a second step.
-		if v.inspect == nil || v.results || v.logView || v.notificationView || v.chatView {
+		if v.inspect == nil || v.results || v.logView || v.chatView {
 			return
 		}
 		if item := v.selectedSchema(); item >= 0 && inspectable(v.snapshot.Schema[item]) {
@@ -5622,13 +5613,13 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				return false, false
 			}
 		}
-		if v.notificationView && (v.focus == 7 || v.focus == 8) {
+		if v.notificationsOpen {
 			if changed, handled := v.notificationKey(e); handled {
 				return changed, false
 			}
 		}
 		if e.Is("ctrl+b") && v.browseOpen {
-			v.notificationView = false
+			v.notificationsOpen = false
 			v.browseView, v.results, v.logView, v.focus = true, false, false, 2
 			return true, false
 		}
@@ -5650,7 +5641,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				v.vimInsert = false
 				return true, false
 			}
-			if v.scopeOpen && !v.results && !v.logView && !v.browseView && !v.notificationView {
+			if v.scopeOpen && !v.results && !v.logView && !v.browseView {
 				v.closeScopeDiagram()
 				v.focus = 1
 				return true, false
@@ -5715,7 +5706,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			return v.openBrowseEdit(), false
 		case e.Is("d") && v.browseView && v.focus == 2 && v.browseWrite == nil:
 			return v.openBrowseDelete(), false
-		case e.Is("a") && v.focus == 1 && !v.results && !v.logView && !v.browseView && !v.notificationView:
+		case e.Is("a") && v.focus == 1 && !v.results && !v.logView && !v.browseView:
 			if item, ok := v.selectedSchemaItem(); ok {
 				switch kind := strings.ToLower(item.Kind); kind {
 				case "database", "schema":
@@ -5725,12 +5716,12 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				}
 			}
 			return false, false
-		case e.Is("m") || e.Is("r") && v.focus == 1 && !v.results && !v.logView && !v.browseView && !v.notificationView:
+		case e.Is("m") || e.Is("r") && v.focus == 1 && !v.results && !v.logView && !v.browseView:
 			if item, ok := v.selectedSchemaItem(); ok && strings.EqualFold(item.Kind, "table") {
 				return v.openSchemaForm("rename-table"), false
 			}
 			return false, false
-		case e.Is("d") && v.focus == 1 && !v.results && !v.logView && !v.browseView && !v.notificationView:
+		case e.Is("d") && v.focus == 1 && !v.results && !v.logView && !v.browseView:
 			if item, ok := v.selectedSchemaItem(); ok && strings.EqualFold(item.Kind, "table") {
 				return v.openSchemaForm("drop-table"), false
 			}
@@ -5869,10 +5860,6 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			v.focus = 10
 			return true, false
 		}
-		if e.ID == "main.notifications.description" && v.notificationView {
-			v.focus = 8
-			return true, false
-		}
 		if e.ID == "main.results.detail" && v.results ||
 			e.ID == "main.browse.results.detail" && v.browseView {
 			v.focus = 6
@@ -5960,7 +5947,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 
 		case "main.tabs":
 			return v.selectWorkspaceTab(ctx, e.Item), false
-		case "main.notifications.list":
+		case "layer.notifications.list":
 			return v.selectNotification(e.Item), false
 		case "main.query-log.list":
 			prefix := fmt.Sprintf(".item-%d-", v.logGeneration)
@@ -6043,17 +6030,16 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			v.openNotifications(true)
 			return true, false
 		}
-		if v.notificationView && e.ID == "main.notifications.description" && e.Act == "focus-detail" {
-			v.focus = 8
+		if v.notificationsOpen && e.ID == "layer.notifications.foot.close" {
+			v.closeNotifications()
 			return true, false
 		}
-		if v.notificationView && (e.ID == "main.notifications.prevpage" || e.ID == "main.notifications.nextpage") {
+		if v.notificationsOpen && (e.ID == "layer.notifications.foot.prevpage" || e.ID == "layer.notifications.foot.nextpage") {
 			delta := -1
-			if e.ID == "main.notifications.nextpage" {
+			if e.ID == "layer.notifications.foot.nextpage" {
 				delta = 1
 			}
 			v.moveNotificationPage(delta)
-			v.focus = 7
 			return true, false
 		}
 		if v.logRow >= 0 && v.logRow < len(v.snapshot.QueryLog) {

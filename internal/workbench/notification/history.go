@@ -51,7 +51,7 @@ func NewHistory(entries []Entry, selectedID int64, width, height int) *history {
 	h.filter.Placeholder = "filter notifications"
 	h.table = table.New(table.WithStyles(table.Styles{
 		Header:   uikit.HeaderStyle,
-		Cell:     lipgloss.NewStyle().Padding(0, uikit.SpaceCompact),
+		Cell:     lipgloss.NewStyle().Padding(0, uikit.SpaceCompact).Background(lipgloss.Color(uikit.ColorPanel)),
 		Selected: lipgloss.NewStyle().Foreground(lipgloss.Color(uikit.ColorPrimary)).Background(lipgloss.Color(uikit.ColorStripe)),
 	}))
 	h.resize(width, height)
@@ -123,12 +123,22 @@ func (h *history) syncPage() {
 	h.table.SetHeight(h.pageSize)
 }
 
-// entryRow renders one entry as a table row: time, title, description.
-// Copy and view use the raw entry, not these display cells.
+// entryHeading is the Title column's display text. Leveled entries show the
+// level symbol and its plain-language heading (Activity/Notice/Warning/Error)
+// instead of the stored title, which repeats "Notification" for every status
+// transition. Entries without a level keep their stored title.
+func entryHeading(entry Entry) string {
+	if level, ok := logLevelOf(entry.Level); ok {
+		return logLevelIcon(level) + " " + popupHeading(entry.Level)
+	}
+	return entry.Title
+}
+
+// entryRow renders one entry as a table row: time, heading, description.
 func (h *history) entryRow(entry Entry) table.Row {
 	return table.Row{
 		entry.CreatedAt.Format("2006-01-02 15:04:05"),
-		entry.Title,
+		entryHeading(entry),
 		entry.Description,
 	}
 }
@@ -161,7 +171,7 @@ func (h *history) refilter() {
 
 // searchText joins every searchable field of one entry.
 func (h *history) searchText(entry Entry) string {
-	return entry.CreatedAt.Format("2006-01-02 15:04:05") + " " + entry.Title + " " + entry.Description
+	return entry.CreatedAt.Format("2006-01-02 15:04:05") + " " + entryHeading(entry) + " " + entry.Description
 }
 
 // sortFiltered applies the current sort to filtered. The default order
@@ -177,7 +187,7 @@ func (h *history) sortFiltered() {
 		case 0:
 			cmp = a.CreatedAt.Compare(b.CreatedAt)
 		case 1:
-			cmp = strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title))
+			cmp = strings.Compare(strings.ToLower(entryHeading(a)), strings.ToLower(entryHeading(b)))
 		default:
 			cmp = strings.Compare(strings.ToLower(a.Description), strings.ToLower(b.Description))
 		}
@@ -241,7 +251,7 @@ func (h *history) cellValue(row, col int) string {
 	case 0:
 		return entry.CreatedAt.Format("2006-01-02 15:04:05")
 	case 1:
-		return entry.Title
+		return entryHeading(entry)
 	default:
 		return entry.Description
 	}
@@ -268,17 +278,17 @@ func (h *history) openViewer() {
 	h.viewer = uikit.NewCellViewer("Notification", h.entryText(entry), max(h.width-8, 1), max(h.height-10, 1))
 }
 
-// entryText renders one whole entry for the row-level viewer: labeled
-// time, level, and title above the full untruncated description. The
-// layout mirrors the popup-click detail card.
+// entryText renders one whole entry for the row-level viewer: a header line
+// with the time and, when the entry carries one, its level symbol and title,
+// above the full untruncated description. The layout mirrors the popup-click
+// detail card.
 func (h *history) entryText(entry Entry) string {
 	var b strings.Builder
-	b.WriteString("Time:\n  " + entry.CreatedAt.Format("2006-01-02 15:04:05"))
+	b.WriteString(entry.CreatedAt.Format("2006-01-02 15:04:05"))
 	if level, ok := logLevelOf(entry.Level); ok {
-		b.WriteString("\n\nLevel:\n  " + level.Title())
+		b.WriteString("  " + logLevelIcon(level) + " " + level.Title())
 	}
-	b.WriteString("\n\nTitle:\n  " + entry.Title)
-	b.WriteString("\n\nDescription:\n  " + entry.Description)
+	b.WriteString("\n\n" + entry.Description)
 	return b.String()
 }
 

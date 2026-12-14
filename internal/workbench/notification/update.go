@@ -35,6 +35,9 @@ func (m Model) Update(msg tea.Msg, layout uikit.Layout, keys uikit.KeyMatcher) (
 				} else {
 					m.Detail = m.Popup
 				}
+				// The clicked popup hands its entry to the overlay; keeping
+				// it floating would cover the view it just opened.
+				m.Popup = nil
 				return m, nil, nil
 			}
 		}

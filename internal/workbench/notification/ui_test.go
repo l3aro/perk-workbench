@@ -245,11 +245,7 @@ func TestHistory_cellTravelAndViewer(t *testing.T) {
 	selected, _ := h.selected()
 	view := ansi.Strip(render(m))
 	for _, want := range []string{
-		"Time:",
 		selected.CreatedAt.Format("2006-01-02 15:04:05"),
-		"Title:",
-		strings.TrimSpace(selected.Title),
-		"Description:",
 		"short",
 	} {
 		if !strings.Contains(view, want) {
@@ -272,6 +268,31 @@ func TestHistory_cellTravelAndViewer(t *testing.T) {
 	h.handleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if h.viewer != nil {
 		t.Fatal("escape did not close the viewer")
+	}
+}
+
+func TestHistory_friendlyHeadingsAndModalTitle(t *testing.T) {
+	m := New()
+	entry := Entry{CreatedAt: time.Date(2026, 12, 14, 20, 45, 3, 0, time.UTC), Title: title, Description: "running query", Level: StoredLogLevel(log.LevelDebug)}
+	m.SetEntries([]Entry{entry})
+	m.OpenHistory(0, testLayout.Width, testLayout.Height)
+	h := m.History
+
+	// The Title column reports what happened in plain language, never the
+	// developer level word or the repeated stored title.
+	if got := h.entryRow(entry)[1]; !strings.Contains(got, "Activity") || strings.Contains(got, "Debug") || strings.Contains(got, title) {
+		t.Fatalf("heading = %q, want an Activity label", got)
+	}
+	if got := h.cellValue(0, 1); got != h.entryRow(entry)[1] {
+		t.Fatalf("copied heading = %q, want the displayed heading", got)
+	}
+
+	view := ansi.Strip(render(m))
+	if !strings.Contains(view, "Notifications · 1") {
+		t.Fatalf("modal title missing from view: %q", view)
+	}
+	if !strings.Contains(view, "Activity") {
+		t.Fatalf("row heading missing from view: %q", view)
 	}
 }
 
@@ -477,7 +498,7 @@ func TestPopup_logEntryRendersLevelTitleIcon(t *testing.T) {
 		t.Fatalf("popup view = %q, want level title and description", view)
 	}
 
-	// The level symbol shares the title row; title text and description
+	// The level symbol shares the title row; heading text and description
 	// start after it, aligned to the same column.
 	bounds, ok := m.PopupBounds(testLayout)
 	if !ok {
@@ -495,7 +516,7 @@ func TestPopup_logEntryRendersLevelTitleIcon(t *testing.T) {
 	}
 	bodyX := bounds.Min.X + 1 + max(ansi.StringWidth(icon), 1) + 1
 	if got := colOf(titleRow, "Warning"); got != bodyX {
-		t.Fatalf("title text at column %d, want %d (after symbol + gap)", got, bodyX)
+		t.Fatalf("heading text at column %d, want %d (after symbol + gap)", got, bodyX)
 	}
 	found := false
 	for _, line := range lines[bounds.Min.Y+2:] {
@@ -526,6 +547,12 @@ func TestPopup_statusEntriesCarryLevels(t *testing.T) {
 	if got := levelColor(popup.Level); got != uikit.ColorMuted {
 		t.Fatalf("lifecycle status color = %q, want %q", got, uikit.ColorMuted)
 	}
+	// Routine lifecycle transitions read as activity, never as the
+	// developer word "Debug".
+	view := ansi.Strip(render(m))
+	if !strings.Contains(view, "Activity") || strings.Contains(view, "Debug") {
+		t.Fatalf("lifecycle popup = %q, want an Activity heading", view)
+	}
 
 	// Every other status is a user-visible action captured at Info.
 	m, _, _ = New().Show(StatusEntry("row updated"), false, time.Minute)
@@ -538,6 +565,10 @@ func TestPopup_statusEntriesCarryLevels(t *testing.T) {
 	}
 	if got := levelColor(popup.Level); got != uikit.ColorPrimary {
 		t.Fatalf("action status color = %q, want %q", got, uikit.ColorPrimary)
+	}
+	view = ansi.Strip(render(m))
+	if !strings.Contains(view, "Notice") || strings.Contains(view, "Info") {
+		t.Fatalf("action status popup = %q, want a Notice heading", view)
 	}
 }
 

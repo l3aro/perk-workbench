@@ -53,7 +53,7 @@ type ChatRequest struct {
 var chatRequestSequence atomic.Uint64
 
 func (v *viewer) openChat() {
-	v.chatView, v.notificationView, v.browseView, v.results, v.logView = true, false, false, false, false
+	v.chatView, v.notificationsOpen, v.browseView, v.results, v.logView = true, false, false, false, false
 	v.focus = 10
 }
 

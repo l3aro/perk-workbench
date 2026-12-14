@@ -25,7 +25,7 @@ func sameNotification(a, b NotificationEntry) bool {
 func (v *viewer) remapNotificationSelection(entries []NotificationEntry) {
 	v.notificationGeneration++
 	if v.notificationRow < 0 || v.notificationRow >= len(v.snapshot.Notifications) {
-		if len(v.snapshot.Notifications) == 0 && !v.notificationView {
+		if len(v.snapshot.Notifications) == 0 && !v.notificationsOpen {
 			v.notificationRow = 0
 		} else {
 			v.notificationRow = -1
@@ -40,15 +40,12 @@ func (v *viewer) remapNotificationSelection(entries []NotificationEntry) {
 			break
 		}
 	}
-	if v.notificationRow < 0 && v.notificationView && v.focus == 8 {
-		v.focus = 7
-	}
 }
 
+// openNotifications opens the notifications sheet. The sheet is an overlay,
+// never a workspace tab, so the workspace keeps its own tabs and content.
 func (v *viewer) openNotifications(popup bool) {
-	v.chatView = false
-	v.notificationView, v.results, v.logView, v.browseView = true, false, false, false
-	v.focus = 7
+	v.notificationsOpen, v.paletteOpen = true, false
 	if popup && v.snapshot.NotificationPopup != nil {
 		v.notificationRow = -1
 		for i, entry := range v.snapshot.Notifications {
@@ -62,6 +59,10 @@ func (v *viewer) openNotifications(popup bool) {
 	}
 }
 
+func (v *viewer) closeNotifications() {
+	v.notificationsOpen = false
+}
+
 func (v *viewer) moveNotificationPage(delta int) {
 	if count := len(v.snapshot.Notifications); count > 0 {
 		page := min(max(max(v.notificationRow, 0)/notificationPageSize+delta, 0), (count-1)/notificationPageSize)
@@ -70,33 +71,26 @@ func (v *viewer) moveNotificationPage(delta int) {
 }
 
 func (v *viewer) selectNotification(item string) bool {
-	if !v.notificationView {
+	if !v.notificationsOpen {
 		return false
 	}
-	prefix := fmt.Sprintf("main.notifications.list.item-%d-", v.notificationGeneration)
+	prefix := fmt.Sprintf("layer.notifications.list.item-%d-", v.notificationGeneration)
 	n, ok := strings.CutPrefix(item, prefix)
 	i, err := strconv.Atoi(n)
 	if !ok || err != nil || i < 0 || i >= len(v.snapshot.Notifications) {
 		return false
 	}
-	v.notificationRow, v.focus = i, 7
+	v.notificationRow = i
 	return true
 }
 
+// notificationKey drives the notifications sheet while it is open. The sheet
+// is modal, so every other key is swallowed instead of reaching the workspace
+// behind it.
 func (v *viewer) notificationKey(key tern.Key) (bool, bool) {
-	if v.focus == 8 {
-		if key.Is("escape") || key.Is("tab") || key.Is("shift+tab") {
-			v.focus = 7
-			return true, true
-		}
-		return false, true
-	}
 	switch {
-	case key.Is("tab"), key.Is("shift+tab"):
-		v.focus = 0
-		return true, true
-	case key.Is("escape"):
-		v.notificationView, v.focus = false, 1
+	case key.Is("escape"), key.Is("tab"), key.Is("shift+tab"):
+		v.closeNotifications()
 		return true, true
 	case key.Is("up"), key.Is("k"):
 		v.notificationRow = max(0, v.notificationRow-1)
@@ -111,41 +105,116 @@ func (v *viewer) notificationKey(key tern.Key) (bool, bool) {
 	case key.Is("page_down"), key.Is("n"):
 		v.moveNotificationPage(1)
 	default:
-		return false, false
+		return false, true
 	}
 	return true, true
 }
 
-func (v *viewer) notificationContent() el.Div {
-	content := el.Div{Common: ui.Common{Key: "notifications"}}
+// notificationLevel resolves an entry's level to the icon, tone and span
+// style the sheet renders for it.
+func notificationLevel(level string) (ui.IconName, ui.Tone, string) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "error":
+		return ui.IconXCircle, ui.ToneError, "error"
+	case "warning", "warn":
+		return ui.IconWarn, ui.ToneWarning, "warning"
+	case "debug":
+		return ui.IconNote, ui.ToneMuted, "muted"
+	case "info":
+		return ui.IconInfo, ui.ToneInfo, "info"
+	}
+	return "", ui.ToneNeutral, "muted"
+}
+
+// notificationSummary is the entry's useful line. Status entries carry a
+// fixed "Notification" title, and log entries a level title, so the captured
+// message is the headline; the title is only a fallback when it is all there
+// is. Whitespace collapses so multiline messages stay one row.
+func notificationSummary(entry NotificationEntry) string {
+	text := strings.TrimSpace(entry.Description)
+	if text == "" {
+		text = strings.TrimSpace(entry.Title)
+	}
+	return strings.Join(strings.Fields(text), " ")
+}
+
+// notificationsOverlay is the notifications sheet: the retained entries on
+// top and the selected entry's message below, with paging in the foot.
+func (v *viewer) notificationsOverlay() tern.Element {
 	entries, selected := v.snapshot.Notifications, v.notificationRow
-	list := ui.List{CommonWithoutMax: ui.CommonWithoutMax{Key: "list"}, Empty: ui.T("No notifications"), Max: ui.MaxFrac(0.8)}
+	count := len(entries)
+	head := ui.T("Notifications")
+	if count > 0 {
+		head = ui.Spans(ui.Span{T: "Notifications"}, ui.Span{T: fmt.Sprintf(" · %d", count), S: "muted"})
+	}
+
+	list := ui.List{
+		CommonWithoutMax: ui.CommonWithoutMax{Key: "list"},
+		Empty:            ui.T("No notifications"),
+		Max:              ui.MaxFrac(0.5),
+	}
 	start := max(selected, 0) / notificationPageSize * notificationPageSize
-	for i := start; i < min(start+notificationPageSize, len(entries)); i++ {
+	for i := start; i < min(start+notificationPageSize, count); i++ {
 		entry := entries[i]
-		list.Children = append(list.Children, ui.Item{Common: ui.Common{Key: logActionKey("item", v.notificationGeneration, i)}, Label: ui.T(entry.Title), Detail: ui.T(entry.Time + " · " + entry.Level)})
-	}
-	if selected >= 0 && selected < len(entries) {
-		list.Selected = "main.notifications.list." + logActionKey("item", v.notificationGeneration, selected)
-	}
-	content.Children = append(content.Children, list)
-	if selected < 0 || selected >= len(entries) {
-		if len(entries) > 0 {
-			content.Children = append(content.Children, ui.Text{Text: "Select a notification"})
+		icon, tone, _ := notificationLevel(entry.Level)
+		item := ui.Item{
+			Common: ui.Common{Key: logActionKey("item", v.notificationGeneration, i), Tone: tone, Title: notificationSummary(entry)},
+			Label:  ui.T(notificationSummary(entry)),
+			Value:  ui.Spans(ui.Span{T: entry.Time, S: "muted"}),
 		}
-		return content
+		if icon != "" {
+			item.Icon = icon
+		}
+		list.Children = append(list.Children, item)
 	}
-	entry := entries[selected]
-	content.Children = append(content.Children, ui.Text{Text: "Time: " + entry.Time})
-	if entry.Level != "" {
-		content.Children = append(content.Children, ui.Text{Text: "Level: " + entry.Level})
+	if selected >= 0 && selected < count {
+		list.Selected = "layer.notifications.list." + logActionKey("item", v.notificationGeneration, selected)
 	}
-	content.Children = append(content.Children,
-		ui.Text{Text: "Title: " + entry.Title},
-		ui.Text{Text: "Description"},
-		ui.Editor{Common: ui.Common{Key: "description", Aria: "Notification description", Actions: &ui.Actions{Click: "focus-detail"}}, Field: ui.Field{Text: entry.Description, Readonly: true, Buttons: []ui.FieldButton{{Act: "copy", Text: "Copy", Title: "Copy notification description"}}}, MaxLines: 6},
-		ui.Text{Text: fmt.Sprintf("Page %d of %d · PgUp/PgDn: page · Home/End: first/last notification", selected/notificationPageSize+1, (len(entries)-1)/notificationPageSize+1)},
-		ui.Button{Common: ui.Common{Key: "prevpage"}, Text: "Previous notification page"},
-		ui.Button{Common: ui.Common{Key: "nextpage"}, Text: "Next notification page"})
-	return content
+
+	body := tern.Nodes{list}
+	if selected >= 0 && selected < count {
+		body = append(body, v.notificationDetail(entries[selected]))
+	}
+	foot := tern.Nodes{}
+	if count > 0 {
+		foot = append(foot, ui.Text{Spans: []ui.Span{{T: fmt.Sprintf("page %d/%d", selected/notificationPageSize+1, (count-1)/notificationPageSize+1), S: "muted"}}})
+	}
+	foot = append(foot, ui.Row{Gap: ui.GapSM, Children: tern.Nodes{
+		ui.Button{Common: ui.Common{Key: "prevpage"}, Text: "Prev", Icon: ui.IconChevUp, Variant: ui.ButtonQuiet, Size: ui.SizeSM},
+		ui.Button{Common: ui.Common{Key: "nextpage"}, Text: "Next", Icon: ui.IconChev, Variant: ui.ButtonQuiet, Size: ui.SizeSM},
+		ui.Button{Common: ui.Common{Key: "close"}, Text: "Close", Variant: ui.ButtonQuiet, Keys: []string{"escape"}},
+	}})
+	return ui.Overlay{
+		Common:   ui.Common{Key: "notifications"},
+		Modal:    true,
+		Side:     ui.SideRight,
+		Variant:  ui.OverlayInset,
+		SizeFrac: 0.38,
+		Icon:     ui.IconBell,
+		Head:     head,
+		Foot:     ui.Row{Common: ui.Common{Key: "foot"}, Justify: ui.JustifyBetween, Align: ui.AlignCenter, Children: foot},
+		Children: body,
+	}
+}
+
+// notificationDetail renders the selected entry: its severity and time, the
+// title, and the message itself in a read-only well with a copy button.
+func (v *viewer) notificationDetail(entry NotificationEntry) tern.Element {
+	// Routine statuses carry Debug/Info; their badge would only add noise, so
+	// the severity badge appears for warnings and errors alone. The entry's
+	// time is already on its row, so the detail never repeats it.
+	rows := tern.Nodes{}
+	switch strings.ToLower(strings.TrimSpace(entry.Level)) {
+	case "warning", "warn", "error":
+		_, tone, _ := notificationLevel(entry.Level)
+		rows = append(rows, ui.Badge{Common: ui.Common{Key: "level", Tone: tone}, Text: entry.Level})
+	}
+	if entry.Description != "" {
+		rows = append(rows, ui.Editor{
+			Common:   ui.Common{Key: "description", Aria: "Notification description"},
+			Field:    ui.Field{Text: entry.Description, Readonly: true, Variant: ui.InputWell, Buttons: []ui.FieldButton{{Act: "copy", Text: "Copy", Icon: ui.IconCopy, Title: "Copy notification description"}}},
+			MaxLines: 8,
+		})
+	}
+	return el.Div{Common: ui.Common{Key: "detail", Grow: 1}, Children: rows}
 }

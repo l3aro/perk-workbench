@@ -1,6 +1,7 @@
 package notification
 
 import (
+	"fmt"
 	"image"
 	"strings"
 
@@ -8,6 +9,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/l3aro/perk-workbench/internal/chrome"
+	"github.com/l3aro/perk-workbench/internal/log"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
 )
 
@@ -31,8 +33,9 @@ func (m Model) Draw(canvas uv.ScreenBuffer, layout uikit.Layout) {
 	}
 }
 
-// drawPopup draws the top-right popup card. It is drawn last so it stays
-// readable above any overlay.
+// drawPopup draws the top-right popup card. The level symbol and its plain
+// heading share the title row; the wrapped message fills the body. It is
+// drawn last so it stays readable above any overlay.
 func drawPopup(canvas uv.ScreenBuffer, popup *Entry, layout uikit.Layout) {
 	bounds, ok := popupBounds(popup, layout)
 	if !ok {
@@ -64,7 +67,7 @@ func drawPopup(canvas uv.ScreenBuffer, popup *Entry, layout uikit.Layout) {
 		canvas.SetCell(bounds.Max.X-1, cy, &uv.Cell{Content: "│", Width: 1, Style: borderStyle})
 	}
 
-	// Title row: level symbol then level title, both in the severity color,
+	// Title row: level symbol then the heading, both in the severity color,
 	// bold. The symbol may be a double-width glyph, so advance by measured
 	// width like drawConfirmationText does.
 	titleStyle := uv.Style{
@@ -78,11 +81,7 @@ func drawPopup(canvas uv.ScreenBuffer, popup *Entry, layout uikit.Layout) {
 		canvas.SetCell(tx, bounds.Min.Y+1, &uv.Cell{Content: icon, Width: max(ansi.StringWidth(icon), 1), Style: titleStyle})
 		tx += max(ansi.StringWidth(icon), 1) + 1 // symbol + gap
 	}
-	titleText := popup.Title
-	if level, ok := logLevelOf(popup.Level); ok {
-		titleText = level.Title()
-	}
-	for _, r := range titleText {
+	for _, r := range popupHeading(popup.Level) {
 		runeWidth := max(ansi.StringWidth(string(r)), 1)
 		if tx+runeWidth > bounds.Max.X-1 {
 			break
@@ -127,17 +126,29 @@ func popupBounds(popup *Entry, layout uikit.Layout) (image.Rectangle, bool) {
 }
 
 // drawDetail draws the single-entry detail card opened from a popup click
-// when no connection scope exists.
+// when no connection scope exists: the same severity label as the popup, the
+// time, and the whole message.
 func drawDetail(canvas uv.ScreenBuffer, entry *Entry, layout uikit.Layout) {
 	if entry == nil {
 		return
 	}
 	innerW := layout.Width - 8
 	description := chrome.DetailValue(entry.Description)
-	body := "Title:\n  " + entry.Title + "\n\nDescription:\n  " +
-		ansi.Wordwrap(uikit.SafeText(description), innerW-2, "\n  ") + "\n\nTime:\n  " +
-		entry.CreatedAt.Format("2006-01-02 15:04:05") + "\n\n  esc close"
-	drawCard(canvas, layout.Width, layout.Height, " Notification ", body, innerW)
+	body := " " + entry.CreatedAt.Format("2006-01-02 15:04:05") + "\n\n" +
+		ansi.Wordwrap(uikit.SafeText(description), max(innerW-2, 1), "\n") + "\n\n  esc close"
+	drawCard(canvas, layout.Width, layout.Height, " "+popupTitle(entry.Level)+" ", body, innerW, cardTitleColor(entry.Level))
+}
+
+// cardTitleColor is a card label's color: the level's severity color for
+// warnings and errors, the secondary ink otherwise.
+func cardTitleColor(level int) string {
+	if l, ok := logLevelOf(level); ok {
+		switch l {
+		case log.LevelWarn, log.LevelError:
+			return levelColor(level)
+		}
+	}
+	return uikit.ColorSecondary
 }
 
 // drawHistory draws the modal: a filter input, a sortable table with cell
@@ -148,7 +159,7 @@ func drawHistory(canvas uv.ScreenBuffer, h *history, layout uikit.Layout) {
 		return
 	}
 	if layout.Width < 40 || layout.Height < 14 {
-		drawCard(canvas, layout.Width, layout.Height, " Notifications ", "terminal too small", layout.Width-8)
+		drawCard(canvas, layout.Width, layout.Height, " Notifications ", "terminal too small", layout.Width-8, uikit.ColorSecondary)
 		return
 	}
 	boxW := layout.Width - 2
@@ -158,20 +169,41 @@ func drawHistory(canvas uv.ScreenBuffer, h *history, layout uikit.Layout) {
 	panelBg := uv.Cell{Content: " ", Width: 1, Style: uv.Style{Bg: chrome.ParseHex(uikit.ColorPanel)}}
 	canvas.FillArea(&panelBg, image.Rect(1, 1, layout.Width-1, layout.Height-1))
 
+	heading := "Notifications"
+	if total := len(h.filtered); total > 0 {
+		heading = fmt.Sprintf("Notifications · %d", total)
+	}
+	if query := strings.TrimSpace(h.filter.Value()); query != "" {
+		heading += fmt.Sprintf("  [%s]", ansi.Truncate(query, 20, "…"))
+	}
+	headingLine := lipgloss.NewStyle().
+		Bold(true).
+		Foreground(lipgloss.Color(uikit.ColorSecondary)).
+		Background(lipgloss.Color(uikit.ColorPanel)).
+		Render(heading)
+
 	filter := h.filter.View()
 	filterBox := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color(uikit.ColorBorder)).
 		Padding(0, 1).
-		Width(innerW)
+		Width(innerW).
+		Background(lipgloss.Color(uikit.ColorPanel))
 	tableLines := strings.Split(uikit.TableViewportViewWithAlignment(h.table, nil, h.offset, innerW, h.selectedCol), "\n")
 	pager := h.pager()
 	var b strings.Builder
+	b.WriteString(headingLine)
+	b.WriteString("\n\n")
 	b.WriteString(filterBox.Render(ansi.Truncate(filter, max(innerW-6, 1), "")))
 	b.WriteString("\n\n")
 	b.WriteString(strings.Join(tableLines, "\n"))
 	b.WriteString("\n\n")
 	b.WriteString(pager.Line)
+	b.WriteString("\n")
+	b.WriteString(lipgloss.NewStyle().
+		Foreground(lipgloss.Color(uikit.ColorMuted)).
+		Background(lipgloss.Color(uikit.ColorPanel)).
+		Render(ansi.Truncate("h/j/k/l move | s sort | / filter | y copy | v view | n/p page | esc close", max(innerW-2, 1), "…")))
 	// Width is the physical box width in lipgloss v2 (content is wrapped
 	// at Width-frame), so Width(boxW) leaves exactly innerW cells for the
 	// content lines.
@@ -180,25 +212,17 @@ func drawHistory(canvas uv.ScreenBuffer, h *history, layout uikit.Layout) {
 		BorderForeground(lipgloss.Color(uikit.ColorPrimary)).
 		Padding(0, 1).
 		Width(boxW).
+		Background(lipgloss.Color(uikit.ColorPanel)).
 		Render(b.String())
 	uv.NewStyledString(box).Draw(canvas, image.Rect(1, 1, layout.Width-1, layout.Height-1))
 
-	drawLabel(canvas, 2, layout.Height-2, "h/j/k/l move | s sort | / filter | y copy | v view | n/p page | esc close", uikit.ColorMuted, uikit.ColorCanvas)
 	if h.viewer != nil {
 		uikit.DrawCellViewerBox(canvas, h.viewer)
 	}
 }
 
-// drawLabel renders one text line onto the canvas at (x, y).
-func drawLabel(canvas uv.ScreenBuffer, x, y int, text string, fg, bg string) {
-	style := uv.Style{Fg: chrome.ParseHex(fg), Bg: chrome.ParseHex(bg)}
-	for col, r := range text {
-		canvas.SetCell(x+col, y, &uv.Cell{Content: string(r), Width: 1, Style: style})
-	}
-}
-
 // drawCard draws a centered bordered card with the given title and body.
-func drawCard(canvas uv.ScreenBuffer, width, height int, title, body string, innerW int) {
+func drawCard(canvas uv.ScreenBuffer, width, height int, title, body string, innerW int, titleColor string) {
 	if innerW < 4 {
 		return
 	}
@@ -227,7 +251,7 @@ func drawCard(canvas uv.ScreenBuffer, width, height int, title, body string, inn
 		canvas.SetCell(x, cy, &uv.Cell{Content: "│", Width: 1, Style: borderStyle})
 		canvas.SetCell(x+borderW-1, cy, &uv.Cell{Content: "│", Width: 1, Style: borderStyle})
 	}
-	titleStyle := uv.Style{Fg: chrome.ParseHex(uikit.ColorSecondary), Bg: chrome.ParseHex(uikit.ColorPanel), Attrs: uv.AttrBold}
+	titleStyle := uv.Style{Fg: chrome.ParseHex(titleColor), Bg: chrome.ParseHex(uikit.ColorPanel), Attrs: uv.AttrBold}
 	for offset, r := range title {
 		if x+1+offset >= x+borderW-1 {
 			break
@@ -244,10 +268,13 @@ func drawCard(canvas uv.ScreenBuffer, width, height int, title, body string, inn
 }
 
 func drawStyledLabel(canvas uv.ScreenBuffer, x, y int, text string, style uv.Style) {
-	for col, r := range text {
-		if x+col >= canvas.Bounds().Max.X {
+	col := 0
+	for _, r := range text {
+		width := max(ansi.StringWidth(string(r)), 1)
+		if x+col+width > canvas.Bounds().Max.X {
 			break
 		}
-		canvas.SetCell(x+col, y, &uv.Cell{Content: string(r), Width: 1, Style: style})
+		canvas.SetCell(x+col, y, &uv.Cell{Content: string(r), Width: width, Style: style})
+		col += width
 	}
 }

@@ -97,14 +97,44 @@ var nerdFont = true
 // SetNerdFont records the resolved nerd-font preference for log icons.
 func SetNerdFont(enabled bool) { nerdFont = enabled }
 
-// iconIndent returns the horizontal space reserved on the title/body rows
-// for the level symbol plus the gap after it, or 0 for plain status
-// notifications (no symbol).
+// iconIndent returns the horizontal space reserved on the popup's title and
+// body rows for the level symbol plus the gap after it, or 0 when the entry
+// carries no level.
 func iconIndent(level int) int {
 	if l, ok := logLevelOf(level); ok {
 		return max(ansi.StringWidth(logLevelIcon(l)), 1) + 1
 	}
 	return 0
+}
+
+// popupHeading is the plain-language heading beside the level symbol in a
+// notification card: routine activity and ordinary notices never show the
+// developer words "Debug" or "Info".
+func popupHeading(level int) string {
+	if l, ok := logLevelOf(level); ok {
+		switch l {
+		case log.LevelDebug:
+			return "Activity"
+		case log.LevelInfo:
+			return "Notice"
+		default:
+			return l.Title()
+		}
+	}
+	return title
+}
+
+// popupTitle is the label a notification card carries in its border:
+// warnings and errors announce their severity with the level symbol, and
+// routine entries stay a neutral label.
+func popupTitle(level int) string {
+	if l, ok := logLevelOf(level); ok {
+		switch l {
+		case log.LevelWarn, log.LevelError:
+			return logLevelIcon(l) + " " + popupHeading(level)
+		}
+	}
+	return popupHeading(level)
 }
 
 // StatusEntry builds the captured-status entry for one status transition.
