@@ -436,6 +436,7 @@ type viewer struct {
 	vimMode              bool
 	vimInsert            bool
 	writeFocused         bool
+	cellEditSaveFocus    bool
 	browseWriteDone      chan browseWriteResult
 	browseWriteCancel    context.CancelFunc
 	browseWriteWorkers   sync.WaitGroup
@@ -1570,6 +1571,8 @@ func (v *viewer) workspaceLayer() tern.Element {
 		overlay = v.queryConfirmOverlay()
 	case v.browseWrite != nil && v.browseWrite.Confirming:
 		overlay = v.browseConfirmOverlay()
+	case v.cellEditOpen():
+		overlay = v.browseCellEditOverlay()
 	case v.snapshot.Chat.Approval != nil && !v.chatApprovalHandled:
 		overlay = v.chatConfirmOverlay()
 	case len(v.explainChoices) > 0:
@@ -3146,6 +3149,7 @@ func (v *viewer) openBrowseEdit() bool {
 		value = *raw[col]
 	}
 	v.writeFocused = true
+	v.cellEditSaveFocus = false
 	v.browseWrite = &browseWriteState{
 		Mode:    "edit",
 		Row:     row,
@@ -3157,6 +3161,177 @@ func (v *viewer) openBrowseEdit() bool {
 		Nulls:   []bool{null},
 	}
 	v.focus = 2
+	if v.vimMode {
+		v.vimInsert = true
+	}
+	id := "layer.cell-edit.value"
+	v.focusRequest = &id
+	return true
+}
+
+// cellEditOpen reports whether the single-cell editor modal is open.
+func (v *viewer) cellEditOpen() bool {
+	return v.browseWrite != nil && v.browseWrite.Mode == "edit" && !v.browseWrite.Saving && !v.browseWrite.Confirming
+}
+
+// browseCellEditOverlay edits one browse cell as a modal: the value field
+// with its Copy control, a Value/Null strip for nullable columns, and
+// Save/Cancel. The i key and a grid double-click both open it.
+func (v *viewer) browseCellEditOverlay() tern.Element {
+	state := v.browseWrite
+	if state == nil || len(state.Columns) == 0 || len(state.Values) == 0 {
+		return nil
+	}
+	column := state.Columns[0]
+	body := tern.Nodes{}
+	if column.Nullable {
+		mode := "value"
+		if state.Nulls[0] {
+			mode = "null"
+		}
+		body = append(body, ui.Tabs{
+			Common:  ui.Common{Key: "mode", Aria: column.Name + " value mode"},
+			Variant: ui.TabsSegmented,
+			Active:  mode,
+			Items:   []ui.Tab{{ID: "value", Label: ui.T("Value")}, {ID: "null", Label: ui.T("Null")}},
+		})
+	}
+	text := state.Values[0]
+	cursor := min(max(state.Cursors[0], 0), len([]rune(text)))
+	offset := len(utf16.Encode([]rune(text)[:cursor]))
+	body = append(body, ui.Editor{
+		Common:   ui.Common{Key: "value", Aria: column.Name},
+		Field:    ui.Field{Text: text, Cursor: &offset, Variant: ui.InputWell, Mode: v.cellEditFieldMode(), Buttons: []ui.FieldButton{{Act: "copy", Text: "Copy", Icon: ui.IconCopy, Title: "Copy cell value"}}},
+		MaxLines: 12,
+	})
+	if state.Err != "" {
+		body = append(body, ui.Text{Spans: []ui.Span{{T: state.Err, S: "error"}}})
+	}
+	foot := ui.Row{Common: ui.Common{Key: "foot"}, Gap: ui.GapSM, Justify: ui.JustifyEnd, Children: tern.Nodes{
+		ui.Button{Common: ui.Common{Key: "cancel"}, Text: "Cancel", Variant: ui.ButtonQuiet, Keys: []string{"escape"}},
+		ui.Button{Common: ui.Common{Key: "save"}, Text: "Save", Variant: ui.ButtonPrimary, Keys: []string{"ctrl+enter"}},
+	}}
+	return ui.Overlay{
+		Common:   ui.Common{Key: "cell-edit"},
+		Modal:    true,
+		Size:     ui.SizeMD,
+		Icon:     ui.IconPen,
+		Head:     ui.T("Edit " + column.Name),
+		Meta:     ui.T(fmt.Sprintf("%s · row %d", v.browseItem.Name, v.browseOffset+state.Row+1)),
+		Foot:     foot,
+		Children: body,
+	}
+}
+
+// cellEditInput owns every event while the single-cell editor modal is
+// open. Tern's native editing is off for its field, so typing, Tab and the
+// Save chord all arrive here; Tab moves between the value and Save.
+func (v *viewer) cellEditInput(input tern.Input) bool {
+	switch e := input.(type) {
+	case tern.Key:
+		switch {
+		case e.Is("escape"):
+			if v.vimMode && v.writeFocused && v.vimInsert {
+				v.vimInsert = false
+				return true
+			}
+			return v.cancelBrowseWrite()
+		case e.Is("ctrl+enter"), e.Is("ctrl+s"):
+			return v.reviewBrowseWrite()
+		case e.Is("tab"):
+			id := "layer.cell-edit.foot.save"
+			v.focusRequest = &id
+			v.writeFocused, v.cellEditSaveFocus = false, true
+			return true
+		case e.Is("shift+tab"):
+			id := "layer.cell-edit.value"
+			v.focusRequest = &id
+			v.writeFocused, v.cellEditSaveFocus = true, false
+			if v.vimMode {
+				v.vimInsert = true
+			}
+			return true
+		}
+		if v.cellEditSaveFocus && (e.Is("enter") || e.Is("space")) {
+			return v.reviewBrowseWrite()
+		}
+		if e.Is("enter") && (!v.vimMode || v.vimInsert) {
+			v.insertCellText("\n")
+			return true
+		}
+		if v.vimMode {
+			v.vimFieldKey(e)
+			return true
+		}
+		return v.writeFieldKey(e)
+	case *tern.Edit:
+		return v.editCellValue(e)
+	case *tern.Focus:
+		v.writeFocused = e.ID == "layer.cell-edit.value"
+		v.cellEditSaveFocus = e.ID == "layer.cell-edit.foot.save"
+		if v.writeFocused {
+			v.browseWrite.Focus = 0
+			if v.vimMode {
+				v.vimInsert = true
+			}
+		}
+		return true
+	case *tern.Select:
+		if e.ID != "layer.cell-edit.mode" {
+			return true
+		}
+		switch e.Item {
+		case "null":
+			v.browseWrite.Nulls[0] = true
+		case "value":
+			v.browseWrite.Nulls[0] = false
+		}
+		return true
+	case *tern.Action:
+		switch e.ID {
+		case "layer.cell-edit.foot.save":
+			return v.reviewBrowseWrite()
+		case "layer.cell-edit.foot.cancel":
+			return v.cancelBrowseWrite()
+		}
+		return true
+	}
+	return false
+}
+
+// insertCellText splices typed text at the cell modal's caret.
+func (v *viewer) insertCellText(text string) {
+	state := v.browseWrite
+	if state == nil || len(state.Values) == 0 {
+		return
+	}
+	runes := []rune(state.Values[0])
+	cursor := min(max(state.Cursors[0], 0), len(runes))
+	inserted := []rune(text)
+	next := append(append(append([]rune(nil), runes[:cursor]...), inserted...), runes[cursor:]...)
+	state.Values[0], state.Cursors[0] = string(next), cursor+len(inserted)
+	state.Nulls[0] = false
+}
+
+// cellEditFieldMode keeps the modal's field program-owned in both modes so
+// its keys (including Tab and the Save chord) never reach Tern's editor.
+func (v *viewer) cellEditFieldMode() string {
+	if v.vimMode {
+		return v.vimLabel()
+	}
+	return "insert"
+}
+
+// reviewBrowseWrite validates the open write and opens its confirmation.
+func (v *viewer) reviewBrowseWrite() bool {
+	if v.browseWrite == nil || v.browseWrite.Saving || v.browseWrite.Confirming || v.browseWriteDone != nil {
+		return false
+	}
+	if _, err := v.browseWriteRequest(); err != nil {
+		v.browseWrite.Err = err.Error()
+		return true
+	}
+	v.browseWrite.Confirming = true
 	return true
 }
 
@@ -3175,7 +3350,7 @@ func (v *viewer) closeBrowseWrite() {
 		v.browseWriteCancel()
 	}
 	v.browseWriteCancel, v.browseWriteDone, v.browseWrite = nil, nil, nil
-	v.writeFocused, v.vimInsert = false, false
+	v.writeFocused, v.vimInsert, v.cellEditSaveFocus = false, false, false
 }
 
 // cancelBrowseWrite leaves the confirmation for edit/insert (back to the
@@ -3187,6 +3362,9 @@ func (v *viewer) cancelBrowseWrite() bool {
 	if v.browseWrite.Confirming && v.browseWrite.Mode != "delete" {
 		v.browseWrite.Confirming = false
 		v.browseWrite.Err = ""
+		v.cellEditSaveFocus = false
+		id := "layer.cell-edit.value"
+		v.focusRequest = &id
 		return true
 	}
 	v.closeBrowseWrite()
@@ -3420,7 +3598,7 @@ func (v *viewer) browseContent() el.Div {
 	if info := v.browseSnapshot.BrowseWriteInfo; info != nil && !info.Enabled && !info.ReadOnly {
 		content.Children = append(content.Children, ui.Text{Spans: []ui.Span{{T: "Writes unavailable: " + info.Reason, S: "muted"}}})
 	}
-	if v.browseWrite != nil && !v.browseWrite.Confirming {
+	if v.browseWrite != nil && !v.browseWrite.Confirming && v.browseWrite.Mode != "edit" {
 		content.Children = append(content.Children, v.browseWritePanel()...)
 		return content
 	}
@@ -3505,9 +3683,6 @@ func (v *viewer) browseWritePanel() tern.Nodes {
 		meta = fmt.Sprintf("%s · %d columns", v.browseItem.Name, len(state.Columns))
 	case "row":
 		title = "Edit row"
-		meta = fmt.Sprintf("%s · row %d", v.browseItem.Name, v.browseOffset+state.Row+1)
-	case "edit":
-		title = "Edit " + state.Columns[0].Name
 		meta = fmt.Sprintf("%s · row %d", v.browseItem.Name, v.browseOffset+state.Row+1)
 	case "delete":
 		title = fmt.Sprintf("Delete row %d?", v.browseOffset+state.Row+1)
@@ -4024,6 +4199,30 @@ func disabledUnless(enabled bool) ui.Disabled {
 		return ui.Disabled{}
 	}
 	return ui.Off
+}
+
+// selectGridCell moves the browse or result cursor onto one visible grid
+// cell, the way the cell's click action does, so a double-click acts on
+// the cell it hit.
+func (v *viewer) selectGridCell(row, col int) bool {
+	if v.browseView {
+		start := v.browseRow / resultPageRows * resultPageRows
+		colStart := v.browseCol / resultPageCols * resultPageCols
+		if row >= start && row < min(start+resultPageRows, len(v.browseSnapshot.Rows)) && col >= colStart && col < min(colStart+resultPageCols, len(v.browseColumns)) {
+			v.browseRow, v.browseCol, v.focus = row, col, 2
+			return true
+		}
+		return false
+	}
+	if v.results {
+		start := v.resultRow / resultPageRows * resultPageRows
+		colStart := v.resultCol / resultPageCols * resultPageCols
+		if row >= start && row < min(start+resultPageRows, len(v.snapshot.Rows)) && col >= colStart && col < min(colStart+resultPageCols, len(v.snapshot.Columns)) {
+			v.resultRow, v.resultCol, v.focus, v.results, v.logView = row, col, 2, true, false
+			return true
+		}
+	}
+	return false
 }
 
 // gridCellFromID reads the row and column a cell action targets from its
@@ -5094,6 +5293,34 @@ func (v *viewer) writeFieldKey(e tern.Key) bool {
 	return true
 }
 
+// editCellValue applies Tern's editor edit to the cell modal's value.
+func (v *viewer) editCellValue(e *tern.Edit) bool {
+	state := v.browseWrite
+	if state == nil || !v.cellEditOpen() || len(state.Values) == 0 {
+		return false
+	}
+	text := []rune(state.Values[0])
+	if e.Len != len(utf16.Encode(text)) {
+		return false
+	}
+	from, ok := runeOffset(text, e.From)
+	if !ok {
+		return false
+	}
+	to, ok := runeOffset(text, e.To)
+	if !ok || to < from {
+		return false
+	}
+	next := append(append(append([]rune(nil), text[:from]...), []rune(e.Text)...), text[to:]...)
+	cursor, ok := runeOffset(next, e.Cursor)
+	if !ok {
+		return false
+	}
+	state.Values[0], state.Cursors[0] = string(next), cursor
+	state.Nulls[0] = false
+	return true
+}
+
 func (v *viewer) editBrowseWriteField(e *tern.Edit) bool {
 	state := v.browseWrite
 	if state == nil || state.Saving || state.Confirming {
@@ -5457,6 +5684,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			}
 		}
 		return false, false
+	}
+	if v.cellEditOpen() {
+		return v.cellEditInput(input), false
 	}
 	if action, ok := input.(*tern.Action); ok && action.ID == "dock.commands" {
 		return v.openPalette(), false
@@ -6080,10 +6310,17 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			}
 		}
 		if e.Act == "open-detail" {
-			if _, _, ok := gridCellFromID(e.ID); ok {
-				return v.openCellDetail(), false
+			row, col, ok := gridCellFromID(e.ID)
+			if !ok {
+				return false, false
 			}
-			return false, false
+			v.selectGridCell(row, col)
+			// A writable browse cell edits in a modal; results stay
+			// read-only, as does a browse cell without a typed identity.
+			if v.browseView && v.openBrowseEdit() {
+				return true, false
+			}
+			return v.openCellDetail(), false
 		}
 		if e.Act == "sort" && v.browseView && e.ID == "main.browse.results.table" {
 			return v.sortBrowseFromHeader(ctx, e.Value), false
@@ -6093,24 +6330,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			if !ok {
 				return false, false
 			}
-			if v.browseView {
-				start := v.browseRow / resultPageRows * resultPageRows
-				colStart := v.browseCol / resultPageCols * resultPageCols
-				if row >= start && row < min(start+resultPageRows, len(v.browseSnapshot.Rows)) && col >= colStart && col < min(colStart+resultPageCols, len(v.browseColumns)) {
-					v.browseRow, v.browseCol, v.focus = row, col, 2
-					return true, false
-				}
-				return false, false
-			}
-			if v.results {
-				start := v.resultRow / resultPageRows * resultPageRows
-				colStart := v.resultCol / resultPageCols * resultPageCols
-				if row >= start && row < min(start+resultPageRows, len(v.snapshot.Rows)) && col >= colStart && col < min(colStart+resultPageCols, len(v.snapshot.Columns)) {
-					v.resultRow, v.resultCol, v.focus, v.results, v.logView = row, col, 2, true, false
-					return true, false
-				}
-			}
-			return false, false
+			return v.selectGridCell(row, col), false
 		}
 		if e.Act == "sort-column" && v.browseView {
 			if index, ok := gridColumnFromID(e.ID); ok && index >= 0 && index < len(v.browseColumns) {
@@ -6210,15 +6430,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		case "main.browse.write-delete":
 			return v.openBrowseDelete(), false
 		case "main.browse.write-review":
-			if v.browseWrite != nil && v.browseWriteDone == nil {
-				if _, err := v.browseWriteRequest(); err != nil {
-					v.browseWrite.Err = err.Error()
-					return true, false
-				}
-				v.browseWrite.Confirming = true
-				return true, false
-			}
-			return false, false
+			return v.reviewBrowseWrite(), false
 		case "main.browse.write-cancel":
 			return v.cancelBrowseWrite(), false
 		case "main.browse-schema":
@@ -6397,6 +6609,9 @@ func (v *viewer) focusTarget() string {
 		return "main.chat.input"
 	}
 	if v.writeFocused && v.browseWrite != nil && !v.browseWrite.Saving && !v.browseWrite.Confirming {
+		if v.browseWrite.Mode == "edit" {
+			return "layer.cell-edit.value"
+		}
 		index := v.browseWrite.Focus
 		if index >= 0 && index < len(v.browseWrite.Values) {
 			return "main.browse.write-field-" + strconv.Itoa(index)

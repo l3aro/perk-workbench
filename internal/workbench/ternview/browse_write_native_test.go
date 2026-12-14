@@ -93,8 +93,14 @@ func TestBrowseWriteEditCellCarriesTypedKeyAndNull(t *testing.T) {
 	if v.browseWrite.Values[0] != "one" {
 		t.Fatalf("edit value = %q", v.browseWrite.Values[0])
 	}
-	v.input(ctx, nil, &tern.Action{ID: "main.browse.write-null-0"})
-	v.input(ctx, nil, &tern.Action{ID: "main.browse.write-review"})
+	if text := tern.Plain(v.view(), 100); !strings.Contains(text, "Edit name") || !strings.Contains(text, "Save") || !strings.Contains(text, "Cancel") || !strings.Contains(text, "Null") || !strings.Contains(text, "Value") {
+		t.Fatalf("cell editor modal not rendered:\n%s", text)
+	}
+	v.input(ctx, nil, &tern.Select{ID: "layer.cell-edit.mode", Item: "null"})
+	v.input(ctx, nil, &tern.Action{ID: "layer.cell-edit.foot.save"})
+	if !v.browseWrite.Confirming {
+		t.Fatalf("save did not ask for confirmation: %#v", v.browseWrite)
+	}
 	v.input(ctx, nil, &tern.Action{ID: "layer.browse-confirm.foot.accept"})
 	result := <-v.browseWriteDone
 	if result.result.Err != nil {
@@ -107,6 +113,96 @@ func TestBrowseWriteEditCellCarriesTypedKeyAndNull(t *testing.T) {
 	}
 	if len(got.Values) != 1 || got.Values[0].Name != "name" || got.Values[0].Value.Kind != sharedsql.ValueNull {
 		t.Fatalf("values = %#v", got.Values)
+	}
+}
+
+func TestBrowseGridDoubleClickOpensCellEditorModal(t *testing.T) {
+	v := newWriteViewer(t, writePage(), func(context.Context, BrowseWriteRequest) BrowseWriteResult {
+		return BrowseWriteResult{}
+	})
+	ctx := context.Background()
+	v.browseRow, v.browseCol = 0, 0
+	if changed, _ := v.input(ctx, nil, &tern.Action{ID: "main.browse.results.cell-0-1", Act: "open-detail"}); !changed {
+		t.Fatal("double-click was not handled")
+	}
+	if v.browseWrite == nil || v.browseWrite.Mode != "edit" || v.browseWrite.Column != 1 {
+		t.Fatalf("double-click did not open the cell editor: %#v", v.browseWrite)
+	}
+	if v.cellDetail != nil {
+		t.Fatal("double-click fell back to the read-only detail")
+	}
+	if v.browseCol != 1 {
+		t.Fatalf("double-click selected column %d, want 1", v.browseCol)
+	}
+	if got := v.focusTarget(); got != "layer.cell-edit.value" {
+		t.Fatalf("focus target = %q, want the modal field", got)
+	}
+}
+
+func TestBrowseCellEditorModalOwnsKeysAndSave(t *testing.T) {
+	v := newWriteViewer(t, writePage(), func(context.Context, BrowseWriteRequest) BrowseWriteResult {
+		return BrowseWriteResult{}
+	})
+	ctx := context.Background()
+	v.browseRow, v.browseCol = 0, 1
+	if !v.openBrowseEdit() {
+		t.Fatal("edit did not open")
+	}
+	// Typing reaches the modal value, not the grid behind it.
+	v.input(ctx, nil, tern.Key{Name: "x", Text: "x"})
+	if v.browseWrite.Values[0] != "onex" {
+		t.Fatalf("typed value = %q, want onex", v.browseWrite.Values[0])
+	}
+	// Tab stays inside the modal and moves focus to Save.
+	focus := v.focus
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "tab"}); !changed || v.browseWrite == nil || v.focus != focus {
+		t.Fatalf("tab escaped the modal: changed=%v state=%#v focus=%d", changed, v.browseWrite, v.focus)
+	}
+	if v.focusRequest == nil || *v.focusRequest != "layer.cell-edit.foot.save" {
+		t.Fatalf("tab focus request = %v", v.focusRequest)
+	}
+	if !v.cellEditSaveFocus {
+		t.Fatal("tab did not focus Save")
+	}
+	// Enter on Save asks for confirmation, like the button.
+	v.input(ctx, nil, tern.Key{Name: "enter"})
+	if !v.browseWrite.Confirming {
+		t.Fatalf("save Enter did not reach the confirmation: %#v", v.browseWrite)
+	}
+	// Escape from the confirmation returns to the editor, then the Save
+	// chord and the value-focus Escape both work.
+	v.input(ctx, nil, tern.Key{Name: "escape"})
+	if v.browseWrite == nil || v.browseWrite.Confirming || v.cellEditSaveFocus {
+		t.Fatalf("confirmation escape did not return to the editor: %#v", v.browseWrite)
+	}
+	v.input(ctx, nil, tern.Key{Name: "enter", Ctrl: true})
+	if !v.browseWrite.Confirming {
+		t.Fatalf("ctrl+enter did not reach the confirmation: %#v", v.browseWrite)
+	}
+	v.input(ctx, nil, tern.Key{Name: "escape"})
+	v.input(ctx, nil, tern.Key{Name: "escape"})
+	if v.browseWrite != nil {
+		t.Fatalf("escape did not close the editor: %#v", v.browseWrite)
+	}
+}
+
+func TestBrowseGridDoubleClickReadOnlyShowsDetail(t *testing.T) {
+	page := writePage()
+	page.BrowseWriteInfo = &BrowseWriteInfo{ReadOnly: true, Reason: "connection is read-only"}
+	v := newWriteViewer(t, page, func(context.Context, BrowseWriteRequest) BrowseWriteResult {
+		t.Fatal("read-only view executed a write")
+		return BrowseWriteResult{}
+	})
+	ctx := context.Background()
+	v.browseRow, v.browseCol = 0, 0
+	if changed, _ := v.input(ctx, nil, &tern.Action{ID: "main.browse.results.cell-0-1", Act: "open-detail"}); !changed {
+		t.Fatal("double-click was not handled")
+	}
+	if v.browseWrite != nil {
+		t.Fatalf("read-only double-click opened a write: %#v", v.browseWrite)
+	}
+	if v.cellDetail == nil || !strings.Contains(v.cellDetail.value, "one") {
+		t.Fatalf("read-only double-click detail = %#v", v.cellDetail)
 	}
 }
 
