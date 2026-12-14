@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -579,6 +580,156 @@ func ternTestSession(model *Model) {
 	model.ternActive = &ternSessionState{
 		id: model.ternSession, openTag: model.openTag, connectionID: model.connectionID,
 		ctx: context.Background(), cancel: func() {}, updates: make(chan ternview.Snapshot, 1),
+	}
+}
+
+// nativeTestSession stands in for the connected Tern host that renders the
+// native view as the whole app.
+type nativeTestSession struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *nativeTestSession) Run(ctx context.Context, snapshot ternview.Snapshot, _ func(context.Context, string, bool) (ternview.Snapshot, error), _ ternview.SchemaInspectFunc, _ <-chan ternview.Snapshot) (string, error) {
+	s.once.Do(func() { close(s.started) })
+	select {
+	case <-ctx.Done():
+		return snapshot.Statement, ctx.Err()
+	case <-s.release:
+		return snapshot.Statement, nil
+	}
+}
+
+func isQuitMsg(message tea.Msg) bool {
+	_, ok := message.(tea.QuitMsg)
+	return ok
+}
+
+func ternTestAttachNative(model *Model, session NativeSession) *TernRuntime {
+	runtime := NewTernRuntime()
+	runtime.AttachNative(tea.NewProgram(*model), session)
+	model.SetTernRuntime(runtime)
+	return runtime
+}
+
+func TestNativeSessionRunsSurfaceWithoutTerminal(t *testing.T) {
+	model := readyModel(t)
+	native := &nativeTestSession{started: make(chan struct{}), release: make(chan struct{})}
+	ternTestAttachNative(&model, native)
+	model.SetAutoTernViewer(true)
+	cmd := model.autoOpenTernViewer()
+	if cmd == nil {
+		t.Fatal("native viewer was not scheduled")
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- ternTestExecuteQuery(cmd) }()
+	select {
+	case <-native.started:
+	case <-time.After(time.Second):
+		t.Fatal("native session did not receive the surface")
+	}
+	close(native.release)
+	select {
+	case message := <-done:
+		finished, ok := message.(ternSessionFinishedMsg)
+		if !ok || finished.err != nil || finished.session != model.ternSession {
+			t.Fatalf("native surface finished with %#v", message)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("native surface did not finish")
+	}
+}
+
+func TestTernQuitRequestHonorsLockAndSession(t *testing.T) {
+	model := readyModel(t)
+	ternTestSession(&model)
+	if _, cmd := model.Update(ternQuitRequestMsg{session: model.ternSession + 1}); cmd != nil {
+		t.Fatal("stale quit request ran a command")
+	}
+	model.noQuit = true
+	if _, cmd := model.Update(ternQuitRequestMsg{session: model.ternSession}); cmd != nil {
+		t.Fatal("locked session quit")
+	}
+	model.noQuit = false
+	if _, cmd := model.Update(ternQuitRequestMsg{session: model.ternSession}); cmd == nil {
+		t.Fatal("quit request did not quit")
+	}
+}
+
+func TestTernDisconnectRequestDefersDisconnect(t *testing.T) {
+	model := readyModel(t)
+	ternTestSession(&model)
+	canceled := false
+	model.ternActive.cancel = func() { canceled = true }
+	updated, _ := model.Update(ternDisconnectRequestMsg{session: model.ternSession})
+	model = updated.(Model)
+	if !canceled {
+		t.Fatal("disconnect request did not cancel the session")
+	}
+	if len(model.ternActive.deferred) != 1 {
+		t.Fatalf("deferred = %#v", model.ternActive.deferred)
+	}
+	if _, ok := model.ternActive.deferred[0].(ternDisconnectMsg); !ok {
+		t.Fatalf("deferred = %#v, want a disconnect", model.ternActive.deferred)
+	}
+	if _, cmd := model.Update(ternDisconnectRequestMsg{session: model.ternSession + 1}); cmd != nil {
+		t.Fatal("stale disconnect request ran a command")
+	}
+	if len(model.ternActive.deferred) != 1 {
+		t.Fatal("stale disconnect request was deferred")
+	}
+}
+
+func TestTernPublishCarriesSessionCallbacks(t *testing.T) {
+	model := readyModel(t)
+	runtime := ternTestAttachNative(&model, &nativeTestSession{started: make(chan struct{}), release: make(chan struct{})})
+	model.ternSession++
+	model.ternActive = &ternSessionState{
+		id: model.ternSession, ctx: context.Background(), cancel: func() {}, updates: make(chan ternview.Snapshot, 1),
+	}
+	runtime.active = model.ternActive
+	snapshot := model.ternPublish()
+	if snapshot.Quit == nil || snapshot.Disconnect == nil {
+		t.Fatal("published snapshot has no quit or disconnect request")
+	}
+	if !snapshot.Native {
+		t.Fatal("published snapshot does not mark the native host")
+	}
+}
+
+func TestNativeSessionShowsConnectionScreenAfterOpenFailure(t *testing.T) {
+	model := New(t.TempDir()+"/missing.db", context.Background(), testOpen, false)
+	ternTestAttachNative(&model, &nativeTestSession{started: make(chan struct{}), release: make(chan struct{})})
+	updated, cmd := model.Update(model.Init()())
+	model = updated.(Model)
+	if model.State != stateConnection {
+		t.Fatalf("state = %v, want the native connection screen", model.State)
+	}
+	if cmd == nil || model.ternActive == nil {
+		t.Fatal("open failure did not open the native connection screen")
+	}
+	if !strings.Contains(model.Status, "database unavailable") {
+		t.Fatalf("status = %q", model.Status)
+	}
+	model.ternActive.cancel()
+}
+
+func TestNativeSessionQuitsWhenViewerCloses(t *testing.T) {
+	model := readyModel(t)
+	ternTestAttachNative(&model, &nativeTestSession{started: make(chan struct{}), release: make(chan struct{})})
+	model.ternSession++
+	model.ternActive = &ternSessionState{
+		id: model.ternSession, openTag: model.openTag, connectionID: model.connectionID,
+		ctx: context.Background(), cancel: func() {}, updates: make(chan ternview.Snapshot, 1),
+	}
+	model.ternRuntime.active = model.ternActive
+	_, cmd := model.Update(ternSessionFinishedMsg{session: model.ternSession, draft: "SELECT 1", initialDraft: "SELECT 1"})
+	if cmd == nil {
+		t.Fatal("closed native surface did not end the program")
+	}
+	if message := cmd(); !isQuitMsg(message) {
+		t.Fatalf("closed native surface returned %#v", message)
 	}
 }
 

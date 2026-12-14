@@ -126,6 +126,17 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		return m, nil
+	case ternQuitRequestMsg:
+		if s := m.ternActive; s != nil && s.id == historyMessage.session && !m.noQuit {
+			return m, tea.Quit
+		}
+		return m, nil
+	case ternDisconnectRequestMsg:
+		if s := m.ternActive; s != nil && s.id == historyMessage.session {
+			s.deferred = append(s.deferred, ternDisconnectMsg{})
+			s.cancel()
+		}
+		return m, nil
 	case ternPluginRequestMsg:
 		return m.ternPluginRequest(historyMessage)
 	case ternPluginResultMsg:
@@ -265,10 +276,16 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.disconnect()
 			}
 		}
-		if restartNative && (m.State == stateReady || m.State == stateConnection) {
+		restarted := restartNative && (m.State == stateReady || m.State == stateConnection)
+		if restarted {
 			commands = append(commands, m.startTernSession(true))
 		} else if m.State == stateConnection && historyMessage.err != nil {
 			commands = append(commands, m.connection.component.Form.Huh.Init())
+		}
+		// The native view is the whole app: once its last surface closes, the
+		// program ends rather than falling back to a terminal UI.
+		if m.ternRuntime.Native() && !restarted {
+			commands = append(commands, tea.Quit)
 		}
 		return m, tea.Batch(commands...)
 	case queryLogPersistedMsg:

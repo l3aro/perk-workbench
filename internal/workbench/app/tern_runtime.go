@@ -22,11 +22,19 @@ import (
 	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
+// NativeSession is a connected Tern host that presents the native view as the
+// whole app; *ternview.Session implements it.
+type NativeSession interface {
+	Run(context.Context, ternview.Snapshot, func(context.Context, string, bool) (ternview.Snapshot, error), ternview.SchemaInspectFunc, <-chan ternview.Snapshot) (draft string, err error)
+}
+
 // TernRuntime connects the terminal supervisor to the model's event loop.
 // Attach must be called before the program starts.
 type TernRuntime struct {
 	program     *tea.Program
+	native      NativeSession
 	queries     sync.WaitGroup
+	nativeViews sync.WaitGroup
 	chatWorkers *chatDBWorkers
 	active      *ternSessionState
 	openMu      sync.Mutex
@@ -73,6 +81,18 @@ func (r *TernRuntime) claimConnectionOpen(pending *ternPendingOpen) {
 func NewTernRuntime() *TernRuntime                 { return &TernRuntime{} }
 func (r *TernRuntime) Attach(program *tea.Program) { r.program = program }
 
+// AttachNative attaches the program and the connected Tern session. Every
+// native surface then runs on that session without taking over the program's
+// terminal, which the session already owns; the program stays headless.
+func (r *TernRuntime) AttachNative(program *tea.Program, session NativeSession) {
+	r.program = program
+	r.native = session
+}
+
+// Native reports whether the native view is the whole app rather than a
+// temporary handoff from the terminal UI.
+func (r *TernRuntime) Native() bool { return r != nil && r.native != nil }
+
 // deliver posts one message to the program's event loop when the runtime
 // is attached; a detached runtime (tests, failed startup) drops it.
 func (r *TernRuntime) deliver(message tea.Msg) {
@@ -106,6 +126,7 @@ func (r *TernRuntime) Wait() {
 		delete(r.openPending, pending)
 	}
 	r.openMu.Unlock()
+	r.nativeViews.Wait()
 	if r.chatWorkers != nil {
 		r.chatWorkers.stop()
 	}
@@ -220,6 +241,14 @@ type ternChatMessagesMsg struct {
 type ternDisconnectMsg struct{}
 type ternStartConnectionMsg struct{}
 
+// ternQuitRequestMsg asks the model to quit on behalf of a native surface.
+// The model owns the decision so a locked session can refuse.
+type ternQuitRequestMsg struct{ session uint64 }
+
+// ternDisconnectRequestMsg asks the model to disconnect while keeping the
+// app running; the session reopens on its connection screen.
+type ternDisconnectRequestMsg struct{ session uint64 }
+
 type ternSessionFinishedMsg struct {
 	session      uint64
 	draft        string
@@ -240,6 +269,13 @@ func (m *Model) ternPublish() ternview.Snapshot {
 	runtime := m.ternRuntime
 	snapshot.PluginRequest = func(ctx context.Context, request ternview.PluginRequest) {
 		go runtimeSendPlugin(runtime, s, ctx, request)
+	}
+	if runtime != nil {
+		snapshot.Native = runtime.Native()
+		if program := runtime.program; program != nil {
+			snapshot.Quit = func() { program.Send(ternQuitRequestMsg{session: s.id}) }
+			snapshot.Disconnect = func() { program.Send(ternDisconnectRequestMsg{session: s.id}) }
+		}
 	}
 	snapshot.ConnectionRequest = func(ctx context.Context, request ternview.ConnectionRequest) {
 		go runtimeSendConnection(runtime, s, ctx, request)
@@ -284,6 +320,11 @@ func (m *Model) startTernSession(automatic bool) tea.Cmd {
 	m.ternSession++
 	ctx, cancel := context.WithCancel(m.appContext)
 	s := &ternSessionState{id: m.ternSession, openTag: m.openTag, connectionID: m.connectionID, cancel: cancel, ctx: ctx, updates: make(chan ternview.Snapshot, 1), chatRequests: make(chan ternChatDispatch, 64), browse: ternBrowser(m.Database, m.databaseInfo, m.ReadOnly, m.writeCapabilities()), service: m.Database, connectionOpen: m.Database == nil}
+	if s.connectionOpen {
+		// The connection screen explains why it opened, such as a target that
+		// failed to open, instead of only its neutral hint.
+		s.connectionMessage = m.Status
+	}
 	runtime := m.ternRuntime
 	m.ternActive = s
 	m.ternRuntime.active = s
@@ -302,11 +343,11 @@ func (m *Model) startTernSession(automatic bool) tea.Cmd {
 		}
 	}()
 	snapshot := m.ternPublish()
-	snapshot.Quit = func() { runtime.program.Send(tea.QuitMsg{}) }
 	inspect := ternSchemaInspector(m.Database, m.databaseInfo)
 	viewer := func() tea.Msg {
 		draft := snapshot.Statement
-		err := runtime.program.WithTerminal(func(terminalCtx context.Context, in io.Reader, out io.Writer) error {
+		var err error
+		runViewer := func(terminalCtx context.Context, in io.Reader, out io.Writer) error {
 			viewerCtx, stop := context.WithCancel(ctx)
 			defer stop()
 			go func() {
@@ -326,8 +367,12 @@ func (m *Model) startTernSession(automatic bool) tea.Cmd {
 					return ternview.Snapshot{}, terminalCtx.Err()
 				}
 			}
-			var err error
-			draft, err = ternview.RunWithUpdates(viewerCtx, snapshot, query, inspect, s.updates, in, out)
+			var runErr error
+			if runtime.native != nil {
+				draft, runErr = runtime.native.Run(viewerCtx, snapshot, query, inspect, s.updates)
+			} else {
+				draft, runErr = ternview.RunWithUpdates(viewerCtx, snapshot, query, inspect, s.updates, in, out)
+			}
 			barrier := make(chan struct{})
 			select {
 			case s.chatRequests <- ternChatDispatch{barrier: barrier}:
@@ -337,8 +382,17 @@ func (m *Model) startTernSession(automatic bool) tea.Cmd {
 				}
 			case <-ctx.Done():
 			}
-			return err
-		})
+			return runErr
+		}
+		if runtime.native != nil {
+			// The session already owns the terminal; run the surface directly
+			// and keep the program's headless event loop available.
+			runtime.nativeViews.Add(1)
+			defer runtime.nativeViews.Done()
+			err = runViewer(ctx, nil, nil)
+		} else {
+			err = runtime.program.WithTerminal(runViewer)
+		}
 		return ternSessionFinishedMsg{session: s.id, draft: draft, initialDraft: snapshot.Statement, err: err, automatic: automatic}
 	}
 	return tea.Batch(viewer, m.ternLoadChatHistory())

@@ -1332,6 +1332,49 @@ func TestSchemaFilterKeyboardAndSelection(t *testing.T) {
 	}
 }
 
+func TestQuitDialogAnswersAndActions(t *testing.T) {
+	ctx := context.Background()
+	quits, disconnects := 0, 0
+	v := newViewer(Snapshot{Native: true, Quit: func() { quits++ }, Disconnect: func() { disconnects++ }})
+	v.input(ctx, nil, tern.Key{Name: "q", Text: "q"})
+	if v.quitDialog {
+		t.Fatal("a plain q opened the quit dialog")
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "q", Ctrl: true}); !changed || !v.quitDialog {
+		t.Fatal("ctrl+q did not open the quit dialog")
+	}
+	if v.workspaceLayer() == nil {
+		t.Fatal("open quit dialog has no layer")
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "escape"}); !changed || v.quitDialog || quits+disconnects != 0 {
+		t.Fatal("escape did not cancel the quit dialog")
+	}
+	v.input(ctx, nil, tern.Key{Name: "q", Ctrl: true})
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "d", Text: "d"}); !changed || v.quitDialog || disconnects != 1 || quits != 0 {
+		t.Fatalf("d: dialog=%t quits=%d disconnects=%d", v.quitDialog, quits, disconnects)
+	}
+	v.input(ctx, nil, tern.Key{Name: "q", Ctrl: true})
+	if changed, _ := v.input(ctx, nil, &tern.Action{ID: "layer.quit-dialog.foot.quit"}); !changed || v.quitDialog || quits != 1 {
+		t.Fatalf("quit action: dialog=%t quits=%d", v.quitDialog, quits)
+	}
+	v.input(ctx, nil, tern.Key{Name: "q", Ctrl: true})
+	if changed, _ := v.input(ctx, nil, &tern.Action{ID: "layer.quit-dialog.foot.cancel"}); !changed || v.quitDialog || quits != 1 || disconnects != 1 {
+		t.Fatalf("cancel action: dialog=%t quits=%d disconnects=%d", v.quitDialog, quits, disconnects)
+	}
+}
+
+func TestEscapeClosesHandoffSurfaceButNotNative(t *testing.T) {
+	ctx := context.Background()
+	handoff := newViewer(Snapshot{})
+	if _, stop := handoff.input(ctx, nil, tern.Key{Name: "escape"}); !stop {
+		t.Fatal("escape did not close a temporary surface")
+	}
+	native := newViewer(Snapshot{Native: true})
+	if changed, stop := native.input(ctx, nil, tern.Key{Name: "escape"}); changed || stop {
+		t.Fatalf("escape on a native surface: changed=%t stop=%t", changed, stop)
+	}
+}
+
 func TestSchemaInspectFilteredSelectionAndMetadata(t *testing.T) {
 	ctx := context.Background()
 	v := newViewer(Snapshot{Statement: "draft", Columns: []string{"result"}, Rows: [][]string{{"value"}}, Schema: []SchemaItem{

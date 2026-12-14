@@ -843,6 +843,9 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 			if s.Connected {
 				return v.connectionAction(ctx, "close"), false
 			}
+			if v.snapshot.Native {
+				return false, false
+			}
 			return false, !s.Locked
 		case e.Is("enter"):
 			return v.connectionAction(ctx, c.control), false

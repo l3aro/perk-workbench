@@ -136,10 +136,12 @@ transient key problem cannot silently destroy your stored ciphertext.
 | **4 backends** | SQLite, MySQL, PostgreSQL, MongoDB via a shared query interface |
 | **Configurable** | TLS support for MySQL/Postgres, custom keybindings, `config.json` defaults |
 
-On Tern, the native schema and query view opens automatically after connecting.
-Run a query with F5 or Ctrl+Enter, cancel it with Ctrl+C, and press Escape to
-return to the regular workbench. Other terminals use the regular interface.
-Set `TERN_TSP=0` to disable the native view.
+On Tern, the native interface is the whole app: it opens automatically, without
+a terminal UI behind it, and Escape closes its dialogs but never the app.
+Ctrl+Q opens the quit dialog: D disconnects and returns to Connections, Q
+quits, C cancels. Run a query with F5 or Ctrl+Enter and cancel it with Ctrl+C.
+Other terminals use the regular interface. Set `TERN_TSP=0` to disable the
+native view.
 
 ## Architecture
 

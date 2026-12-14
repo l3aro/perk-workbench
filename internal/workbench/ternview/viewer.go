@@ -72,8 +72,15 @@ type Snapshot struct {
 	// QuoteIdentifier and QuoteTable apply the connected product's quoting.
 	QuoteIdentifier func(string) string
 	QuoteTable      func(SchemaItem) string
-	// Quit asks the host to close the workbench.
+	// Quit asks the host to quit the workbench; the host decides whether it
+	// may, so a locked session can refuse.
 	Quit func()
+	// Disconnect asks the host to close the connection and keep the session
+	// open on its connection screen.
+	Disconnect func()
+	// Native marks a surface that is the app's whole interface: Escape then
+	// closes its modals but never the surface itself.
+	Native bool
 	// EditorLabel names the query tab ("SQL", "Command"); empty means SQL.
 	EditorLabel string
 	// CompletionWords are language-specific candidates (commands, builtins)
@@ -371,7 +378,7 @@ type viewer struct {
 	paletteIndex             int
 	helpOpen                 bool
 	settingsOpen             bool
-	quitConfirm              bool
+	quitDialog               bool
 	schemaForm               *schemaForm
 	document                 *documentEditorState
 	documentReadDone         chan documentReadResult
@@ -655,6 +662,13 @@ func canonicalizeInput(input tern.Input) {
 	case *tern.Send:
 		event.ID = canonicalViewID(event.ID)
 	}
+}
+
+// modalScreenOpen reports whether a full-screen native form, whose fields Tern
+// focuses itself, replaces the workspace.
+func (v *viewer) modalScreenOpen() bool {
+	return v.snapshot.Connection != nil && v.snapshot.Connection.Open ||
+		v.snapshot.Plugin != nil && v.snapshot.Plugin.Open
 }
 
 func (v *viewer) view() tern.View {
@@ -1389,8 +1403,8 @@ func queryLogTable(entries []QueryLogEntry, selected, size int, generation uint6
 func (v *viewer) workspaceLayer() tern.Element {
 	var overlay tern.Element
 	switch {
-	case v.quitConfirm:
-		overlay = v.quitConfirmOverlay()
+	case v.quitDialog:
+		overlay = v.quitDialogOverlay()
 	case v.settingsOpen:
 		overlay = v.settingsOverlay()
 	case v.helpOpen:
@@ -2156,17 +2170,29 @@ func (v *viewer) runSchemaStatement(ctx context.Context, query queryFunc) {
 	v.startStatement(ctx, query, statement, true)
 }
 
-// quitConfirmOverlay asks before closing the host workbench.
-func (v *viewer) quitConfirmOverlay() tern.Element {
-	return confirmSpec{
-		Key:         "quit-confirm",
-		Title:       "Quit Perk Workbench?",
-		Icon:        ui.IconWarn,
-		Body:        []tern.Element{ui.Text{Spans: []ui.Span{{T: "Unsaved editor changes stay in this viewer; closing Tern ends the session.", S: "muted"}}}},
-		AcceptLabel: "Quit",
-		Danger:      true,
-		AcceptKey:   "enter",
-	}.overlay()
+// quitDialogOverlay asks whether to disconnect, quit, or stay. The dialog
+// takes focus while it is open, so its single-key answers never reach a text
+// field behind it.
+func (v *viewer) quitDialogOverlay() tern.Element {
+	foot := ui.Row{
+		Common:  ui.Common{Key: "foot"},
+		Gap:     ui.GapSM,
+		Justify: ui.JustifyEnd,
+		Children: tern.Nodes{
+			ui.Button{Common: ui.Common{Key: "disconnect"}, Text: "Disconnect", Variant: ui.ButtonQuiet, Keys: []string{"d"}},
+			ui.Button{Common: ui.Common{Key: "quit"}, Text: "Quit", Variant: ui.ButtonDanger, Keys: []string{"q"}},
+			ui.Button{Common: ui.Common{Key: "cancel"}, Text: "Cancel", Variant: ui.ButtonQuiet, Keys: []string{"c"}},
+		},
+	}
+	return ui.Overlay{
+		Common:   ui.Common{Key: "quit-dialog"},
+		Modal:    true,
+		Size:     ui.SizeSM,
+		Icon:     ui.IconWarn,
+		Head:     ui.T("Quit Perk Workbench?"),
+		Foot:     foot,
+		Children: tern.Nodes{ui.Text{Spans: []ui.Span{{T: "Disconnect closes the connection and keeps the session open; Quit ends the session.", S: "muted"}}}},
+	}
 }
 
 // settingsOverlay shows session facts; native appearance and keybindings
@@ -2217,6 +2243,7 @@ func (v *viewer) helpOverlay() tern.Element {
 		"/                 filter schema",
 		"Enter             inspect object, open cell or log detail",
 		"Ctrl+K            command palette",
+		"Ctrl+Q            quit or disconnect",
 		"F1                this help",
 	}
 	body := tern.Nodes{}
@@ -2294,7 +2321,7 @@ func (v *viewer) runPaletteAction(ctx context.Context, query queryFunc, action s
 		v.openDocumentEdit(ctx)
 	case "quit":
 		if v.snapshot.Quit != nil {
-			v.quitConfirm = true
+			v.quitDialog = true
 		}
 	default:
 		return false, false
@@ -4528,28 +4555,42 @@ func (v *viewer) edit(e *tern.Edit) bool {
 
 func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (changed, stop bool) {
 	canonicalizeInput(input)
-	if v.quitConfirm {
+	if v.quitDialog {
 		switch e := input.(type) {
 		case tern.Key:
 			switch {
-			case e.Is("escape"), e.Is("n"):
-				v.quitConfirm = false
+			case e.Is("escape"), e.Is("c"):
+				v.quitDialog = false
 				return true, false
-			case e.Is("enter"), e.Is("y"):
+			case e.Is("d"):
+				v.quitDialog = false
+				if v.snapshot.Disconnect != nil {
+					v.snapshot.Disconnect()
+				}
+				return true, false
+			case e.Is("q"):
+				v.quitDialog = false
 				if v.snapshot.Quit != nil {
 					v.snapshot.Quit()
 				}
-				return true, true
+				return true, false
 			}
 		case *tern.Action:
 			switch e.ID {
-			case "layer.quit-confirm.foot.accept":
+			case "layer.quit-dialog.foot.disconnect":
+				v.quitDialog = false
+				if v.snapshot.Disconnect != nil {
+					v.snapshot.Disconnect()
+				}
+				return true, false
+			case "layer.quit-dialog.foot.quit":
+				v.quitDialog = false
 				if v.snapshot.Quit != nil {
 					v.snapshot.Quit()
 				}
-				return true, true
-			case "layer.quit-confirm.foot.cancel":
-				v.quitConfirm = false
+				return true, false
+			case "layer.quit-dialog.foot.cancel":
+				v.quitDialog = false
 				return true, false
 			}
 		}
@@ -4798,6 +4839,10 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		}
 		return true, false
 	}
+	if key, ok := input.(tern.Key); ok && key.Is("ctrl+q") && v.snapshot.Quit != nil {
+		v.quitDialog = true
+		return true, false
+	}
 	if v.snapshot.Connection != nil && v.snapshot.Connection.Open {
 		return v.connectionInput(ctx, input)
 	}
@@ -4982,6 +5027,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				v.confirm = ""
 				v.message = "Cancelled"
 				return true, false
+			}
+			if v.snapshot.Native {
+				return false, false
 			}
 			return false, v.snapshot.Connection == nil || !v.snapshot.Connection.Locked
 		case e.Is("s") && v.browseView && v.focus == 2:
@@ -5708,17 +5756,56 @@ func Run(ctx context.Context, snapshot Snapshot, query func(context.Context, str
 	return RunWithUpdates(ctx, snapshot, query, inspect, nil, in, out)
 }
 
+// Session is a connected Tern host. The native view opens and closes surfaces
+// on it; the session itself stays connected until Close. A host that presents
+// the native view as its whole app keeps one session for its lifetime.
+type Session struct{ session *tern.Session }
+
+// Connect attaches to the Tern hosting this process. It returns
+// tern.ErrUnsupported when TSP is not available and leaves the terminal as it
+// was.
+func Connect(ctx context.Context) (*Session, error) {
+	session, err := tern.Connect(ctx, tern.Options{App: "perk-workbench", Features: []string{tern.FeatureEdit}})
+	if err != nil {
+		return nil, err
+	}
+	return &Session{session: session}, nil
+}
+
+// Close ends the session, closing its surfaces and restoring the terminal.
+func (s *Session) Close() error {
+	if s == nil || s.session == nil {
+		return nil
+	}
+	return s.session.Close()
+}
+
+// Run displays the viewer on the connected session until it closes, returning
+// the final editor draft. The surface closes with the run; the session stays
+// connected for the next one.
+func (s *Session) Run(ctx context.Context, snapshot Snapshot, query func(context.Context, string, bool) (Snapshot, error), inspect SchemaInspectFunc, updates <-chan Snapshot) (draft string, err error) {
+	if s == nil || s.session == nil {
+		return snapshot.Statement, errors.New("tern: session is not connected")
+	}
+	return runSurface(ctx, s.session, snapshot, query, inspect, updates)
+}
+
 // RunWithUpdates displays the viewer and applies immutable, authoritative
 // snapshots from updates until it closes. A closed updates channel is ignored.
 func RunWithUpdates(ctx context.Context, snapshot Snapshot, query func(context.Context, string, bool) (Snapshot, error), inspect SchemaInspectFunc, updates <-chan Snapshot, in io.Reader, out io.Writer) (draft string, err error) {
+	session, err := tern.Connect(ctx, tern.Options{App: "perk-workbench", Features: []string{tern.FeatureEdit}, In: in, Out: out})
+	if err != nil {
+		return snapshot.Statement, fmt.Errorf("connect Tern viewer: %w", err)
+	}
+	defer func() { err = errors.Join(err, session.Close()) }()
+	return runSurface(ctx, session, snapshot, query, inspect, updates)
+}
+
+// runSurface presents one screen surface on an open session.
+func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, query func(context.Context, string, bool) (Snapshot, error), inspect SchemaInspectFunc, updates <-chan Snapshot) (draft string, err error) {
 	v := newViewer(snapshot)
 	v.inspect = inspect
 	defer func() { v.stop(); draft = string(v.draft) }()
-	session, err := tern.Connect(ctx, tern.Options{App: "perk-workbench", Features: []string{tern.FeatureEdit}, In: in, Out: out})
-	if err != nil {
-		return draft, fmt.Errorf("connect Tern viewer: %w", err)
-	}
-	defer func() { err = errors.Join(err, session.Close()) }()
 	surface, err := session.Open(tern.SurfaceOptions{Mode: tern.Screen, Title: "Perk Workbench", Font: tern.FontSans, Discard: true})
 	if err != nil {
 		return draft, fmt.Errorf("open Tern viewer: %w", err)
@@ -5841,6 +5928,7 @@ func RunWithUpdates(ctx context.Context, snapshot Snapshot, query func(context.C
 				return draft, next.err
 			}
 			oldFocus := v.focus
+			oldQuitDialog := v.quitDialog
 			var stop bool
 			changed, stop = v.input(ctx, query, next.input)
 			if stop {
@@ -5851,7 +5939,16 @@ func RunWithUpdates(ctx context.Context, snapshot Snapshot, query func(context.C
 			editorAction := isAction && (action.ID == "dock.actions.undo" || action.ID == "dock.actions.redo" || action.ID == "dock.actions.previous-query" || action.ID == "dock.actions.next-query" || strings.HasPrefix(action.ID, "main.query-log.load-") && changed)
 			// Notification detail editors receive focus directly from Tern.
 			// Cell and query-log detail sheets are read-only and take none.
-			if v.focus != 8 && (oldFocus != v.focus || requestedFocus || editorAction) {
+			if oldQuitDialog != v.quitDialog {
+				// The dialog's single-key answers must not type into the
+				// editor behind it, so it blurs the editor while open and
+				// gives focus back to the active screen when it closes.
+				id := ""
+				if !v.quitDialog && !v.modalScreenOpen() {
+					id = v.focusTarget()
+				}
+				focusAfterRender = &id
+			} else if v.focus != 8 && (oldFocus != v.focus || requestedFocus || editorAction) {
 				id := v.focusTarget()
 				focusAfterRender = &id
 			}

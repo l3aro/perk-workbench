@@ -23,6 +23,7 @@ import (
 	"github.com/l3aro/perk-workbench/internal/log"
 	app "github.com/l3aro/perk-workbench/internal/workbench/app"
 	"github.com/l3aro/perk-workbench/internal/workbench/chat"
+	"github.com/l3aro/perk-workbench/internal/workbench/ternview"
 	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
 
@@ -329,8 +330,19 @@ func run(target string, selectFromProfiles bool, selectedPlugin string, readOnly
 	app.SetAppConfig(config)
 
 	loader := loadPlugins(ctx, config, database.RegisterShim)
+	// When the host draws TSP, the native view is the whole app: it owns the
+	// terminal from here on and the program below only runs its state engine.
+	native, err := ternview.Connect(ctx)
+	if err != nil {
+		native = nil
+	}
+	if native != nil {
+		defer func() { _ = native.Close() }()
+	}
 	pluginID := selectedPlugin
 	switch {
+	case selectFromProfiles && native != nil:
+		// The native connection screen offers the same profiles.
 	case selectFromProfiles:
 		selected, err := selectConnection(feedback)
 		if err != nil {
@@ -377,12 +389,21 @@ func run(target string, selectFromProfiles bool, selectedPlugin string, readOnly
 		model.SetAI(client, history)
 	}
 
-	program := tea.NewProgram(
-		model,
+	programOptions := []tea.ProgramOption{
 		tea.WithContext(ctx),
 		tea.WithoutSignalHandler(),
-	)
-	ternRuntime.Attach(program)
+	}
+	if native != nil {
+		// The Tern session owns the terminal; the program never renders or
+		// reads it, so the native view is the only interface.
+		programOptions = append(programOptions, tea.WithoutRenderer(), tea.WithInput(nil))
+	}
+	program := tea.NewProgram(model, programOptions...)
+	if native != nil {
+		ternRuntime.AttachNative(program, native)
+	} else {
+		ternRuntime.Attach(program)
+	}
 	// Logs from async commands must wake the idle loop into a notification.
 	app.AttachLogProgram(program)
 	final, runErr := program.Run()

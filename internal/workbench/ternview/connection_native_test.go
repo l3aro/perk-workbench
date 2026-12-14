@@ -112,6 +112,19 @@ func TestConnectionBusyCancellationAndPin(t *testing.T) {
 	}
 }
 
+func TestNativeConnectionEscapeKeepsAppOpen(t *testing.T) {
+	ctx := context.Background()
+	state := &ConnectionSnapshot{Open: true, Fields: []ConnectionField{{Key: "name", Label: "Name", Value: "x"}}}
+	native := newViewer(Snapshot{Native: true, Connection: state})
+	if changed, stop := native.input(ctx, nil, tern.Key{Name: "escape"}); changed || stop {
+		t.Fatalf("native connection escape: changed=%t stop=%t", changed, stop)
+	}
+	handoff := newViewer(Snapshot{Connection: state})
+	if _, stop := handoff.input(ctx, nil, tern.Key{Name: "escape"}); !stop {
+		t.Fatal("handoff connection escape did not close the surface")
+	}
+}
+
 func TestConnectionSQLitePicker(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "database.db"), nil, 0600); err != nil {

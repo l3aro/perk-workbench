@@ -63,9 +63,20 @@ func (m Model) updateOpen(message databaseOpenedMsg) (tea.Model, tea.Cmd) {
 			m.State = stateConnection
 			m.setStatus(safeText(fmt.Sprintf("database unavailable: %v", redacted)))
 			m.overlay.formMode.Mode = formModeNormal
+			if m.ternRuntime.Native() {
+				cmd := m.startTernSession(true)
+				return m, cmd
+			}
 			return m, nil
 		}
 		m.Fail(safeText(fmt.Sprintf("database unavailable: %v", redacted)))
+		if m.ternRuntime.Native() {
+			// The native view is the whole app: its connection screen shows the
+			// failure in the dock instead of a terminal-only failure screen.
+			m.State = stateConnection
+			cmd := m.startTernSession(true)
+			return m, cmd
+		}
 		return m, nil
 	}
 	m.reconnectPending = false

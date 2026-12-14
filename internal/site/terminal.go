@@ -163,6 +163,9 @@ func (s *terminalServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"HOME="+home,
 		"XDG_CONFIG_HOME="+home,
 		"TERM=xterm-256color",
+		// The bridge renders the TUI into a browser terminal, so there is no
+		// Tern surface to host; skip the TSP handshake at startup.
+		"TERN_TSP=0",
 	)
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: terminalDefaultCols, Rows: terminalDefaultRows})
 	if err != nil {
