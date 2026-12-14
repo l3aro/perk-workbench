@@ -613,6 +613,18 @@ func ternTestAttachNative(model *Model, session NativeSession) *TernRuntime {
 	return runtime
 }
 
+func TestTernViewerSnapshotCarriesVimMode(t *testing.T) {
+	model := readyModel(t)
+	model.vimMode = true
+	if !model.ternViewerSnapshot().VimMode {
+		t.Fatal("snapshot lost the vim mode setting")
+	}
+	model.vimMode = false
+	if model.ternViewerSnapshot().VimMode {
+		t.Fatal("snapshot kept vim mode after it was disabled")
+	}
+}
+
 func TestNativeSessionRunsSurfaceWithoutTerminal(t *testing.T) {
 	model := readyModel(t)
 	native := &nativeTestSession{started: make(chan struct{}), release: make(chan struct{})}

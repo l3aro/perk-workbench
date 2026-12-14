@@ -140,8 +140,11 @@ On Tern, the native interface is the whole app: it opens automatically, without
 a terminal UI behind it, and Escape closes its dialogs but never the app.
 Ctrl+Q opens the quit dialog: D disconnects and returns to Connections, Q
 quits, C cancels. Run a query with F5 or Ctrl+Enter and cancel it with Ctrl+C.
-Other terminals use the regular interface. Set `TERN_TSP=0` to disable the
-native view.
+Vim mode (`vim_mode`, on by default) makes the text fields modal — the query
+editor, both filters and the row form: the NORMAL/INSERT badge at the dock's
+left switches modes by click, `i`/`a`/`o` start insert, and Escape returns to
+normal. Other terminals use the regular interface. Set `TERN_TSP=0` to disable
+the native view.
 
 ## Architecture
 

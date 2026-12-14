@@ -87,6 +87,19 @@ func TestWorkspaceTabShortcutsCycle(t *testing.T) {
 	if changed, _ := v.input(ctx, nil, tern.Key{Name: "l", Shift: true}); changed || v.viewTabs().Active != "browse" {
 		t.Fatal("L fired in the editor")
 	}
+	// Normal mode never types, so H and L still switch tabs there.
+	v.vimMode = true
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "l", Shift: true}); !changed || v.viewTabs().Active != string(SchemaColumns) {
+		t.Fatalf("L in normal mode ended on %q", v.viewTabs().Active)
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "h", Shift: true}); !changed || v.viewTabs().Active != "browse" || v.focus != 2 {
+		t.Fatalf("H in normal mode ended on %q focus=%d", v.viewTabs().Active, v.focus)
+	}
+	v.focus, v.vimInsert = 0, true
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "l", Shift: true}); changed {
+		t.Fatal("L switched tabs while typing")
+	}
+	v.vimInsert = false
 	v.focus = 2
 	v.browseWrite = &browseWriteState{Mode: "insert"}
 	if changed, _ := v.input(ctx, nil, tern.Key{Name: "l", Shift: true}); changed {

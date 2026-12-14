@@ -226,6 +226,7 @@ func (m Model) ternViewerSnapshot() ternview.Snapshot {
 	snapshot := ternview.Snapshot{
 		ResultsStatus:               m.queryLog.resultsStatus,
 		ReadOnly:                    m.ReadOnly,
+		VimMode:                     m.vimMode,
 		Product:                     product,
 		Version:                     version,
 		EditorLabel:                 m.editorLanguage().EditorLabel,

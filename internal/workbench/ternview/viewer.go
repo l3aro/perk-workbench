@@ -56,6 +56,9 @@ type Snapshot struct {
 	ResultsStatus string
 	// ReadOnly marks a locked connection in the footer.
 	ReadOnly bool
+	// VimMode makes the query editor modal, with the program owning every
+	// key (config.json's vim_mode).
+	VimMode bool
 	// Product and Version name the connected database in the footer.
 	Product, Version string
 	Statement        string
@@ -430,6 +433,9 @@ type viewer struct {
 	browseWriteFn        BrowseWriteFunc
 	browseWrite          *browseWriteState
 	focusRequest         *string
+	vimMode              bool
+	vimInsert            bool
+	writeFocused         bool
 	browseWriteDone      chan browseWriteResult
 	browseWriteCancel    context.CancelFunc
 	browseWriteWorkers   sync.WaitGroup
@@ -439,7 +445,7 @@ type viewer struct {
 
 func newViewer(s Snapshot) *viewer {
 	draft := []rune(s.Statement)
-	v := &viewer{snapshot: s, browse: s.Browse, browseWriteFn: s.BrowseWrite, draft: draft, cursor: len(draft), chatDrafts: make(map[string]string), chatHistoryIndex: -1}
+	v := &viewer{snapshot: s, browse: s.Browse, browseWriteFn: s.BrowseWrite, draft: draft, cursor: len(draft), chatDrafts: make(map[string]string), chatHistoryIndex: -1, vimMode: s.VimMode}
 	v.initConnection(s.Connection)
 	for id, text := range s.Chat.Drafts {
 		v.chatDrafts[id] = text
@@ -475,6 +481,9 @@ func (v *viewer) updateSnapshot(snapshot Snapshot) {
 	v.remapConnection(snapshot.Connection)
 	v.remapPlugin(snapshot.Plugin)
 	v.snapshot = snapshot
+	if v.vimMode != snapshot.VimMode {
+		v.vimMode, v.vimInsert = snapshot.VimMode, false
+	}
 	if !snapshot.Chat.Enabled && v.chatView {
 		v.chatView, v.focus = false, 0
 	}
@@ -594,6 +603,10 @@ const nativeGridCSS = `
 /* Reserve the value field's height so revealing it never shifts the form. */
 [data-role="write-form"] .sf-field { min-height: 30px; }
 [data-role="write-actions"] { margin-top: 12px; }
+/* The dock badge reports the mode; hide Tern's per-input chip. */
+.sf-ed-mode { display: none !important; }
+/* The query editor fills the pane in every mode. */
+[data-role="perk-editor"] { width: 100%; }
 `
 
 const (
@@ -857,6 +870,9 @@ func (v *viewer) workspaceTabFocused() bool {
 		return false
 	}
 	switch {
+	case v.focus == 0 && v.vimMode && !v.vimInsert:
+		// Normal mode never types, so H and L keep their tab meaning.
+		return true
 	case v.focus == 2:
 		return true
 	case v.focus == 1 && v.inspectOpen:
@@ -968,7 +984,7 @@ func (v *viewer) sidebarPane() tern.Element {
 	cursor := len(utf16.Encode(v.filter[:v.filterCursor]))
 	pane.Children = append(pane.Children, ui.Input{
 		Common: ui.Common{Key: "schema-filter"},
-		Field:  ui.Field{Text: string(v.filter), Cursor: &cursor, Placeholder: ui.T("filter")},
+		Field:  ui.Field{Text: string(v.filter), Cursor: &cursor, Placeholder: ui.T("filter"), Mode: v.vimLabel()},
 		Icon:   "search",
 		Keys:   []string{"/"},
 		Clear:  true,
@@ -1060,7 +1076,7 @@ func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 	}
 	cursor := len(utf16.Encode(v.draft[:v.cursor]))
 	editor := ui.Editor{
-		Common: ui.Common{Key: "editor", Tone: v.editorTone(), Min: &ui.Bounds{H: ui.Lines(4)}},
+		Common: ui.Common{Key: "editor", Role: "perk-editor", Tone: v.editorTone(), Min: &ui.Bounds{H: ui.Lines(4)}},
 		Field: ui.Field{
 			Text:        string(v.draft),
 			Cursor:      &cursor,
@@ -1069,6 +1085,16 @@ func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 			Variant:     ui.InputField,
 		},
 		MaxLines: 4,
+	}
+	if v.vimMode {
+		// A mode label turns native editing off: every key reaches the
+		// program and the caret stays Tern's, so normal mode never types.
+		editor.Mode = "normal"
+		if v.vimInsert {
+			editor.Mode = "insert"
+		}
+		// A click is how a pointer user starts typing.
+		editor.Actions = &ui.Actions{Click: "vim-insert"}
 	}
 	if v.selecting && v.anchor != v.cursor {
 		anchor := len(utf16.Encode(v.draft[:v.anchor]))
@@ -1145,7 +1171,7 @@ func (v *viewer) resultWindow() (int, int) {
 // completionSpan returns the word before the caret that an inline completion
 // may replace. An empty or non-word prefix yields no span.
 func (v *viewer) completionSpan() (int, string) {
-	if v.focus != 0 || v.selecting || v.cursor <= 0 || v.cursor > len(v.draft) {
+	if v.focus != 0 || v.selecting || v.cursor <= 0 || v.cursor > len(v.draft) || v.vimMode && !v.vimInsert {
 		return v.cursor, ""
 	}
 	start := v.cursor
@@ -2374,6 +2400,13 @@ func (v *viewer) helpOverlay() tern.Element {
 		"Ctrl+Q            quit or disconnect",
 		"F1                this help",
 	}
+	if v.vimMode {
+		lines = append(lines,
+			"i / Esc           insert / normal mode",
+			"h j k l 0 $ w b   move the caret",
+			"x                 delete the character at the caret",
+		)
+	}
 	body := tern.Nodes{}
 	for _, line := range lines {
 		body = append(body, ui.Text{Text: line})
@@ -2405,6 +2438,9 @@ func (v *viewer) runPaletteAction(ctx context.Context, query queryFunc, action s
 		v.startExternalEditor()
 	case "schema-filter":
 		v.focus, v.results, v.logView = 4, false, false
+		if v.vimMode {
+			v.vimInsert = true
+		}
 	case "query-log":
 		v.focus, v.logView = 3, true
 	case "notifications":
@@ -2664,12 +2700,29 @@ func (v *viewer) statusDock() tern.Nodes {
 	if v.snapshot.Chat.Enabled {
 		right = append(right, ui.Span{T: "  " + "Ctrl+G", S: "key"}, ui.Span{T: " assistant", S: "muted"})
 	}
+	leftNodes := tern.Nodes{}
+	if v.vimMode {
+		label, tone := "NORMAL", ui.ToneNeutral
+		if v.vimInsert {
+			label, tone = "INSERT", ui.ToneAccent
+		}
+		leftNodes = append(leftNodes, ui.Badge{
+			Common: ui.Common{
+				Key:     "vim-mode",
+				Tone:    tone,
+				Title:   "Vim mode: " + label + " (click to switch)",
+				Actions: &ui.Actions{Click: "toggle-vim"},
+			},
+			Text: label,
+		})
+	}
+	leftNodes = append(leftNodes, ui.Text{Spans: left})
 	dock = append(dock, ui.Row{
 		Common:   ui.Common{Key: "status"},
 		Justify:  ui.JustifyBetween,
 		Align:    ui.AlignCenter,
 		Wrap:     true,
-		Children: tern.Nodes{ui.Text{Spans: left}, ui.Text{Spans: right}},
+		Children: tern.Nodes{ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter, Children: leftNodes}, ui.Text{Spans: right}},
 	})
 	return dock
 }
@@ -3027,7 +3080,7 @@ func (v *viewer) openBrowseInsert() bool {
 	}
 	state := &browseWriteState{
 		Mode:     "insert",
-		Focus:    -1,
+		Focus:    0,
 		Columns:  slices.Clone(info.Columns),
 		Values:   make([]string, len(info.Columns)),
 		Cursors:  make([]int, len(info.Columns)),
@@ -3037,7 +3090,7 @@ func (v *viewer) openBrowseInsert() bool {
 	for i := range state.Defaults {
 		state.Defaults[i] = true
 	}
-	v.browseWrite = state
+	v.browseWrite, v.writeFocused = state, true
 	v.focus = 2
 	return true
 }
@@ -3075,7 +3128,7 @@ func (v *viewer) openBrowseRowEdit() bool {
 		state.Values[i], state.Original[i] = *value, *value
 		state.Cursors[i] = len([]rune(*value))
 	}
-	v.browseWrite = state
+	v.browseWrite, v.writeFocused = state, true
 	v.focus = 2
 	if i := slices.Index(state.Nulls, false); i >= 0 {
 		state.Focus = i
@@ -3104,6 +3157,7 @@ func (v *viewer) openBrowseEdit() bool {
 	if !null {
 		value = *raw[col]
 	}
+	v.writeFocused = true
 	v.browseWrite = &browseWriteState{
 		Mode:    "edit",
 		Row:     row,
@@ -3133,6 +3187,7 @@ func (v *viewer) closeBrowseWrite() {
 		v.browseWriteCancel()
 	}
 	v.browseWriteCancel, v.browseWriteDone, v.browseWrite = nil, nil, nil
+	v.writeFocused, v.vimInsert = false, false
 }
 
 // cancelBrowseWrite leaves the confirmation for edit/insert (back to the
@@ -3260,7 +3315,7 @@ func (v *viewer) finishBrowseWrite(ctx context.Context, result browseWriteResult
 		v.browseWrite.Err = result.result.Err.Error()
 		return
 	}
-	v.browseWrite = nil
+	v.browseWrite, v.writeFocused, v.vimInsert = nil, false, false
 	v.loadBrowse(ctx, v.browseOffset)
 }
 
@@ -3441,7 +3496,7 @@ func (v *viewer) browseFilterPanel() tern.Nodes {
 	if v.browseFilterOperator != sharedsql.BrowseFilterIsNull && v.browseFilterOperator != sharedsql.BrowseFilterIsNotNull {
 		cursor := len(utf16.Encode(v.browseFilterValue[:v.browseFilterCursor]))
 		nodes = append(nodes, ui.Row{Gap: ui.GapSM, Children: tern.Nodes{
-			ui.Input{Common: ui.Common{Key: "filter-value", Grow: 1}, Field: ui.Field{Text: string(v.browseFilterValue), Cursor: &cursor, Placeholder: ui.T("Filter value (empty is valid)")}},
+			ui.Input{Common: ui.Common{Key: "filter-value", Grow: 1}, Field: ui.Field{Text: string(v.browseFilterValue), Cursor: &cursor, Placeholder: ui.T("Filter value (empty is valid)"), Mode: v.vimLabel()}},
 			compactButton(ui.Button{Common: ui.Common{Key: "filter-apply"}, Text: "Apply filter"}),
 		}})
 	} else {
@@ -3546,7 +3601,7 @@ func (v *viewer) browseWriteField(i int, column BrowseColumn, state *browseWrite
 		offset := len(utf16.Encode([]rune(text)[:cursor]))
 		controls = append(controls, ui.Input{
 			Common: ui.Common{Key: "write-field-" + strconv.Itoa(i), Grow: 1, Aria: column.Name},
-			Field:  ui.Field{Text: text, Cursor: &offset, Placeholder: ui.T("Empty string"), Variant: ui.InputField},
+			Field:  ui.Field{Text: text, Cursor: &offset, Placeholder: ui.T("Empty string"), Variant: ui.InputField, Mode: v.vimLabel()},
 		})
 	}
 	row := ui.Row{Common: ui.Common{Grow: 1}, Gap: ui.GapSM, Align: ui.AlignCenter, Children: controls}
@@ -4320,6 +4375,11 @@ func (v *viewer) lineBoundary(end bool) int {
 // wordBoundary skips whitespace and then one word or punctuation run. Unicode
 // marks belong to words so a decomposed identifier is not split by navigation.
 func (v *viewer) wordBoundary(right bool) int {
+	return wordBoundaryIn(v.draft, v.cursor, right)
+}
+
+// wordBoundaryIn moves the caret by one word inside text.
+func wordBoundaryIn(text []rune, cursor int, right bool) int {
 	class := func(r rune) int {
 		switch {
 		case unicode.IsSpace(r):
@@ -4330,24 +4390,24 @@ func (v *viewer) wordBoundary(right bool) int {
 			return 2
 		}
 	}
-	pos := v.cursor
+	pos := cursor
 	if right {
-		for pos < len(v.draft) && class(v.draft[pos]) == 0 {
+		for pos < len(text) && class(text[pos]) == 0 {
 			pos++
 		}
-		if pos < len(v.draft) {
-			kind := class(v.draft[pos])
-			for pos < len(v.draft) && class(v.draft[pos]) == kind {
+		if pos < len(text) {
+			kind := class(text[pos])
+			for pos < len(text) && class(text[pos]) == kind {
 				pos++
 			}
 		}
 	} else {
-		for pos > 0 && class(v.draft[pos-1]) == 0 {
+		for pos > 0 && class(text[pos-1]) == 0 {
 			pos--
 		}
 		if pos > 0 {
-			kind := class(v.draft[pos-1])
-			for pos > 0 && class(v.draft[pos-1]) == kind {
+			kind := class(text[pos-1])
+			for pos > 0 && class(text[pos-1]) == kind {
 				pos--
 			}
 		}
@@ -4390,9 +4450,267 @@ func (v *viewer) moveLine(down bool) {
 	v.cursor = min(start+v.verticalColumn, end)
 }
 
+// vimEditing reports whether the focused control is a text field vim mode
+// owns, so insert mode belongs there.
+func (v *viewer) vimEditing() bool {
+	if v.writeFocused && v.browseWrite != nil && !v.browseWrite.Saving && !v.browseWrite.Confirming {
+		return true
+	}
+	return v.focus == 0 || v.focus == 4 || v.focus == 5
+}
+
+// vimLabel is the mode label a vim-owned input carries; Tern then leaves
+// every key to the program. Empty turns native editing back on.
+func (v *viewer) vimLabel() string {
+	if !v.vimMode {
+		return ""
+	}
+	if v.vimInsert {
+		return "insert"
+	}
+	return "normal"
+}
+
+// toggleVimMode switches the focused text field between normal and insert.
+// It keeps Tern's caret in both modes.
+func (v *viewer) toggleVimMode() {
+	if !v.vimMode {
+		return
+	}
+	editing := v.vimEditing()
+	v.vimInsert = !v.vimInsert
+	if v.vimInsert {
+		if !editing {
+			v.chatView, v.focus = false, 0
+		}
+		// The badge is a button; put the caret back in the field it switched.
+		if id := v.focusTarget(); id != "" {
+			v.focusRequest = &id
+		}
+	}
+}
+
+// vimField is a single-line value vim mode edits itself. commit stores the
+// text and caret; value selects a write column's VALUE mode, so moving the
+// caret in normal mode never turns a DEFAULT or NULL column into a value.
+type vimField struct {
+	text   []rune
+	cursor int
+	commit func([]rune, int)
+	value  func()
+}
+
+// vimFieldTarget reports the single-line field vim mode may edit right now.
+func (v *viewer) vimFieldTarget() (vimField, bool) {
+	switch v.focus {
+	case 4:
+		return vimField{text: v.filter, cursor: v.filterCursor, commit: func(text []rune, cursor int) {
+			v.filter, v.filterCursor = text, cursor
+		}}, true
+	case 5:
+		return vimField{text: v.browseFilterValue, cursor: v.browseFilterCursor, commit: func(text []rune, cursor int) {
+			v.browseFilterValue, v.browseFilterCursor = text, cursor
+		}}, true
+	}
+	state := v.browseWrite
+	if !v.writeFocused || state == nil || state.Saving || state.Confirming {
+		return vimField{}, false
+	}
+	index := state.Focus
+	if index < 0 || index >= len(state.Values) {
+		return vimField{}, false
+	}
+	return vimField{
+		text:   []rune(state.Values[index]),
+		cursor: state.Cursors[index],
+		commit: func(text []rune, cursor int) {
+			state.Values[index], state.Cursors[index] = string(text), cursor
+		},
+		value: func() {
+			state.Nulls[index] = false
+			if state.Defaults != nil {
+				state.Defaults[index] = false
+			}
+		},
+	}, true
+}
+
+// vimFieldKey applies one key to the focused single-line field. Tab and Enter
+// keep their focus meaning, so they are left to the caller.
+var emptyFocus = ""
+
+func (v *viewer) vimFieldKey(key tern.Key) bool {
+	field, ok := v.vimFieldTarget()
+	if !ok {
+		return false
+	}
+	if key.Is("tab") || key.Is("shift+tab") || key.Is("enter") {
+		v.vimInsert = false
+		return false
+	}
+	if v.vimInsert {
+		if key.Is("escape") {
+			v.vimInsert = false
+			return true
+		}
+		switch {
+		case key.Is("left"):
+			field.cursor = max(0, field.cursor-1)
+		case key.Is("right"):
+			field.cursor = min(len(field.text), field.cursor+1)
+		case key.Is("home"), key.Is("ctrl+a"):
+			field.cursor = 0
+		case key.Is("end"), key.Is("ctrl+e"):
+			field.cursor = len(field.text)
+		case key.Is("backspace"):
+			if field.cursor > 0 {
+				field.text = append(field.text[:field.cursor-1], field.text[field.cursor:]...)
+				field.cursor--
+			}
+		case key.Is("delete"):
+			if field.cursor < len(field.text) {
+				field.text = append(field.text[:field.cursor], field.text[field.cursor+1:]...)
+			}
+		case key.Name == "paste" || key.Text != "" && !key.Ctrl && !key.Alt && !key.Meta:
+			inserted := []rune(key.Text)
+			rest := append([]rune(nil), field.text[field.cursor:]...)
+			field.text = append(field.text[:field.cursor], inserted...)
+			field.text = append(field.text, rest...)
+			field.cursor += len(inserted)
+			if field.value != nil {
+				field.value()
+			}
+		default:
+			return false
+		}
+		field.commit(field.text, field.cursor)
+		return true
+	}
+	if key.Ctrl || key.Alt || key.Meta {
+		return false
+	}
+	if key.Is("escape") {
+		// Normal-mode Escape leaves a filter the way the CLI does: the filter
+		// stays applied but stops owning the keyboard. A write-form field keeps
+		// the app's Escape meaning, which cancels the form.
+		switch v.focus {
+		case 4:
+			v.focus = 1
+			v.focusRequest = &emptyFocus
+			return true
+		case 5:
+			v.focus = 2
+			v.focusRequest = &emptyFocus
+			return true
+		}
+		return false
+	}
+	switch {
+	case key.Is("i"):
+		v.vimInsert = true
+	case key.Is("a"):
+		field.cursor = min(len(field.text), field.cursor+1)
+		v.vimInsert = true
+	case key.Is("I"), key.Is("0"), key.Is("home"):
+		field.cursor = 0
+		if key.Is("I") {
+			v.vimInsert = true
+		}
+	case key.Is("A"), key.Is("$"), key.Is("end"):
+		field.cursor = len(field.text)
+		if key.Is("A") {
+			v.vimInsert = true
+		}
+	case key.Is("h"), key.Is("left"):
+		field.cursor = max(0, field.cursor-1)
+	case key.Is("l"), key.Is("right"):
+		field.cursor = min(len(field.text), field.cursor+1)
+	case key.Is("w"):
+		field.cursor = wordBoundaryIn(field.text, field.cursor, true)
+	case key.Is("b"):
+		field.cursor = wordBoundaryIn(field.text, field.cursor, false)
+	case key.Is("x"):
+		if field.cursor < len(field.text) {
+			field.text = append(field.text[:field.cursor], field.text[field.cursor+1:]...)
+			if field.value != nil {
+				field.value()
+			}
+		}
+	}
+	if v.vimInsert && field.value != nil {
+		// i, a, I and A type into the column from now on.
+		field.value()
+	}
+	// Normal mode never types: every remaining plain key stops here.
+	field.commit(field.text, field.cursor)
+	return true
+}
+
+// vimNormalKey applies one normal-mode command to the query draft. It reports
+// whether the key was a command; plain keys it does not know are consumed by
+// the caller so normal mode never types.
+func (v *viewer) vimNormalKey(key tern.Key) bool {
+	if key.Ctrl || key.Alt || key.Meta {
+		return false
+	}
+	switch {
+	case key.Is("i"):
+		v.vimInsert = true
+	case key.Is("a"):
+		if v.cursor < len(v.draft) {
+			v.cursor++
+		}
+		v.vimInsert = true
+	case key.Is("I"):
+		v.cursor = v.lineBoundary(false)
+		v.vimInsert = true
+	case key.Is("A"):
+		v.cursor = v.lineBoundary(true)
+		v.vimInsert = true
+	case key.Is("o"):
+		v.cursor = v.lineBoundary(true)
+		v.insert("\n")
+		v.vimInsert = true
+	case key.Is("O"):
+		start := v.lineBoundary(false)
+		v.insert("\n")
+		v.cursor = start
+		v.vimInsert = true
+	case key.Is("h"), key.Is("left"):
+		v.cursor = max(0, v.cursor-1)
+	case key.Is("l"), key.Is("right"):
+		v.cursor = min(len(v.draft), v.cursor+1)
+	case key.Is("k"), key.Is("up"):
+		v.moveLine(false)
+	case key.Is("j"), key.Is("down"):
+		v.moveLine(true)
+	case key.Is("0"), key.Is("home"):
+		v.cursor = v.lineBoundary(false)
+	case key.Is("$"), key.Is("end"):
+		v.cursor = v.lineBoundary(true)
+	case key.Is("w"):
+		v.cursor = v.wordBoundary(true)
+	case key.Is("b"):
+		v.cursor = v.wordBoundary(false)
+	case key.Is("x"):
+		if v.cursor < len(v.draft) {
+			v.anchor, v.selecting = v.cursor, true
+			v.cursor++
+			v.replaceSelection(nil)
+		}
+	default:
+		return false
+	}
+	v.selecting = false
+	return true
+}
+
 func (v *viewer) key(key tern.Key) bool {
 	if v.focus != 0 || key.Ctrl || key.Alt || key.Meta || key.Name != "up" && key.Name != "down" {
 		v.verticalColumnSet = false
+	}
+	if v.vimMode && v.vimFieldKey(key) {
+		return true
 	}
 	if v.focus == 4 || v.focus == 5 {
 		text, cursor := &v.filter, &v.filterCursor
@@ -4436,6 +4754,9 @@ func (v *viewer) key(key tern.Key) bool {
 	}
 	if v.focus == 1 && key.Is("/") {
 		v.focus = 4
+		if v.vimMode {
+			v.vimInsert = true
+		}
 		return true
 	}
 	if key.Is("tab") || key.Is("shift+tab") {
@@ -4475,8 +4796,23 @@ func (v *viewer) key(key tern.Key) bool {
 			v.browseView = false
 			v.results = v.focus == 2
 			v.logView = v.focus == 3
+			v.vimInsert = false
 		}
 		return true
+	}
+	if v.focus == 0 && v.vimMode {
+		if v.vimInsert {
+			if key.Is("escape") {
+				v.vimInsert = false
+				return true
+			}
+		} else {
+			if v.vimNormalKey(key) {
+				return true
+			}
+			// Normal mode never types: plain keys stop here.
+			return !(key.Ctrl || key.Alt || key.Meta)
+		}
 	}
 	if v.focus != 0 {
 		if v.focus == 1 && (key.Is("up") || key.Is("k") || key.Is("down") || key.Is("j")) {
@@ -5215,6 +5551,10 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			return true, false
 		}
 		if v.browseWrite != nil && !v.browseWrite.Saving && e.Is("escape") {
+			if v.vimMode && v.writeFocused && v.vimInsert {
+				v.vimInsert = false
+				return true, false
+			}
 			return v.cancelBrowseWrite(), false
 		}
 		if len(v.explainChoices) > 0 {
@@ -5232,13 +5572,17 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			}
 			return true, false
 		}
-		if e.Is("tab") && v.focus == 0 && v.acceptCompletion() {
+		if e.Is("tab") && v.focus == 0 && (!v.vimMode || v.vimInsert) && v.acceptCompletion() {
 			return true, false
 		}
 		if e.Is("ctrl+e") && v.focus == 0 && v.cancel == nil {
 			return v.startExternalEditor(), false
 		}
-		if v.writeFieldKey(e) {
+		if v.vimMode {
+			if v.vimFieldKey(e) {
+				return true, false
+			}
+		} else if v.writeFieldKey(e) {
 			return true, false
 		}
 		if v.snapshot.Chat.Enabled && e.Is("ctrl+g") {
@@ -5302,6 +5646,10 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		}
 		switch {
 		case e.Is("escape"):
+			if v.focus == 0 && v.vimMode && v.vimInsert {
+				v.vimInsert = false
+				return true, false
+			}
 			if v.scopeOpen && !v.results && !v.logView && !v.browseView && !v.notificationView {
 				v.closeScopeDiagram()
 				v.focus = 1
@@ -5503,10 +5851,17 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		}
 	case *tern.Focus:
 		v.verticalColumnSet = false
+		if v.browseWrite == nil || !strings.HasPrefix(e.ID, "main.browse.write-") {
+			v.writeFocused = false
+		}
 		if index, ok := strings.CutPrefix(e.ID, "main.browse.write-field-"); ok && v.browseWrite != nil && !v.browseWrite.Saving {
 			i, err := strconv.Atoi(index)
 			if err == nil && i >= 0 && i < len(v.browseWrite.Values) {
 				v.browseWrite.Focus = i
+				v.writeFocused = true
+				if v.vimMode {
+					v.vimInsert = true
+				}
 				return true, false
 			}
 		}
@@ -5525,15 +5880,23 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		}
 		if e.ID == "main.browse.filter-value" && v.browseView {
 			v.focus = 5
+			if v.vimMode {
+				v.vimInsert = true
+			}
 			return true, false
 		}
 		if e.ID == "main.schema-filter" {
 			v.focus, v.results, v.logView = 4, false, false
+			if v.vimMode {
+				v.vimInsert = true
+			}
 			return true, false
 		}
 		if e.ID == "dock.editor" {
 			v.chatView = false
 			v.focus = 0
+			// Clicking the editor is how a pointer user starts typing.
+			v.vimInsert = v.vimMode
 			return true, false
 		}
 	case *tern.Select:
@@ -5568,6 +5931,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			if e.Item == "value" {
 				// Reveal the field and put the caret in it, ready to type.
 				id = "main.browse.write-field-" + strconv.Itoa(i)
+			}
+			if v.vimMode {
+				v.vimInsert = e.Item == "value"
 			}
 			v.focusRequest = &id
 			return true, false
@@ -5630,6 +5996,14 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			}
 		}
 	case *tern.Action:
+		if e.Act == "toggle-vim" {
+			v.toggleVimMode()
+			return true, false
+		}
+		if e.Act == "vim-insert" {
+			v.chatView, v.focus, v.vimInsert = false, 0, true
+			return true, false
+		}
 		if strings.HasPrefix(e.ID, "layer.chat-confirm-") {
 			return v.chatAction(ctx, e.ID), false
 		}
@@ -5888,6 +6262,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			v.browseFilterOpen = !v.browseFilterOpen
 			if v.browseFilterOpen {
 				v.focus = 5
+				if v.vimMode {
+					v.vimInsert = true
+				}
 			} else if v.focus == 5 {
 				v.focus = 2
 			}
@@ -6028,8 +6405,16 @@ func (v *viewer) focusTarget() string {
 		return nativeEditorID
 	case 4:
 		return nativeSchemaFilterID
+	case 5:
+		return "main.browse.filter-value"
 	case 10:
 		return "main.chat.input"
+	}
+	if v.writeFocused && v.browseWrite != nil && !v.browseWrite.Saving && !v.browseWrite.Confirming {
+		index := v.browseWrite.Focus
+		if index >= 0 && index < len(v.browseWrite.Values) {
+			return "main.browse.write-field-" + strconv.Itoa(index)
+		}
 	}
 	return ""
 }
@@ -6217,6 +6602,10 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 			changed, stop = v.input(ctx, query, next.input)
 			if stop {
 				return draft, nil
+			}
+			if v.vimMode && v.vimInsert && !v.vimEditing() {
+				// Insert mode belongs to the focused field; leaving it is normal.
+				v.vimInsert = false
 			}
 			_, requestedFocus := next.input.(*tern.Focus)
 			action, isAction := next.input.(*tern.Action)
