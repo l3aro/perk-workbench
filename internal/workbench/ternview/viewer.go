@@ -3,9 +3,12 @@ package ternview
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,12 +69,25 @@ type Snapshot struct {
 	NotificationPopupGeneration uint64
 	// ExplainOptions returns the commands supported for a valid statement.
 	ExplainOptions func(string) []string
+	// QuoteIdentifier and QuoteTable apply the connected product's quoting.
+	QuoteIdentifier func(string) string
+	QuoteTable      func(SchemaItem) string
+	// Quit asks the host to close the workbench.
+	Quit func()
 	// EditorLabel names the query tab ("SQL", "Command"); empty means SQL.
 	EditorLabel string
+	// CompletionWords are language-specific candidates (commands, builtins)
+	// in addition to schema objects and result columns.
+	CompletionWords []string
 	// Browse loads a bounded, read-only page for a schema object.
 	Browse BrowseFunc
 	// BrowseWrite executes a confirmed row write; nil leaves browse read-only.
 	BrowseWrite BrowseWriteFunc
+	// Document describes the browse object's whole-document write surface.
+	Document      *sharedsql.DocumentWriteCapability
+	DocumentIDs   []sharedsql.DocumentPayload
+	DocumentRead  func(context.Context, SchemaItem, sharedsql.DocumentPayload) (sharedsql.DocumentPayload, error)
+	DocumentWrite func(context.Context, sharedsql.DocumentWriteRequest) (sharedsql.WriteResult, error)
 	// ScopeDiagram loads the objects and foreign keys in a database or schema.
 	ScopeDiagram      func(context.Context, SchemaItem) (ScopeDiagramData, error)
 	Chat              ChatSnapshot
@@ -225,6 +241,56 @@ type queryResult struct {
 }
 type queryFunc func(context.Context, string, bool) (Snapshot, error)
 
+// cellDetail is the full, untruncated value of one selected result cell.
+type cellDetail struct {
+	title string
+	value string
+}
+
+type externalEditResult struct {
+	value string
+	err   error
+}
+
+type schemaField struct {
+	key, label, placeholder string
+}
+
+type schemaForm struct {
+	kind       string
+	table      SchemaItem
+	title      string
+	fields     []schemaField
+	values     []string
+	focus      int
+	cursor     int
+	confirming bool
+	err        string
+	unique     bool
+}
+
+type documentEditorState struct {
+	mode       string // insert or edit
+	item       SchemaItem
+	identity   sharedsql.DocumentPayload
+	text       []rune
+	cursor     int
+	loading    bool
+	saving     bool
+	confirming bool
+	err        string
+}
+
+type documentReadResult struct {
+	payload sharedsql.DocumentPayload
+	err     error
+}
+
+type documentWriteResult struct {
+	result sharedsql.WriteResult
+	err    error
+}
+
 type editorUndo struct {
 	from, inserted int
 	deleted        []rune
@@ -296,6 +362,20 @@ type viewer struct {
 	explainChoice            int
 	message                  string
 	cancel                   context.CancelFunc
+	cellDetail               *cellDetail
+	logDetail                *QueryLogEntry
+	externalEditor           chan externalEditResult
+	paletteOpen              bool
+	paletteQuery             []rune
+	paletteCursor            int
+	paletteIndex             int
+	helpOpen                 bool
+	settingsOpen             bool
+	quitConfirm              bool
+	schemaForm               *schemaForm
+	document                 *documentEditorState
+	documentReadDone         chan documentReadResult
+	documentWriteDone        chan documentWriteResult
 	cancelling               bool
 	done                     chan queryResult
 	inspect                  SchemaInspectFunc
@@ -713,6 +793,7 @@ func (v *viewer) inQueryLog() bool { return v.focus == 3 }
 // not the header.
 func (v *viewer) headerRow() ui.Row {
 	end := ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter}
+	end.Children = append(end.Children, compactButton(ui.Button{Common: ui.Common{Key: "commands"}, Text: "Commands", Keys: []string{"ctrl", "k"}}))
 	if v.snapshot.Connection != nil && v.snapshot.ConnectionRequest != nil {
 		end.Children = append(end.Children, compactButton(ui.Button{Common: ui.Common{Key: "connections"}, Text: "Connections"}))
 	}
@@ -775,6 +856,9 @@ func (v *viewer) schemaActions() []tern.Element {
 		if v.snapshot.ScopeDiagram != nil {
 			actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "open-scope-diagram"}, Text: "Diagram", Keys: []string{"D"}}))
 		}
+		if v.snapshot.QuoteIdentifier != nil {
+			actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "new-table"}, Text: "New table", Keys: []string{"a"}}))
+		}
 		if len(v.filter) > 0 {
 			actions = append(actions, ui.Text{Spans: []ui.Span{{T: "Clear the filter to expand or collapse groups", S: "muted"}}})
 		} else {
@@ -790,6 +874,12 @@ func (v *viewer) schemaActions() []tern.Element {
 		}
 		if v.browse != nil {
 			actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "browse-schema"}, Text: "Browse", Keys: []string{"B"}}))
+		}
+		if v.snapshot.QuoteIdentifier != nil {
+			actions = append(actions,
+				compactButton(ui.Button{Common: ui.Common{Key: "add-column"}, Text: "Add column", Keys: []string{"a"}}),
+				compactButton(ui.Button{Common: ui.Common{Key: "rename-table"}, Text: "Rename", Keys: []string{"m"}}),
+				compactButton(ui.Button{Common: ui.Common{Key: "drop-table"}, Text: "Drop", Keys: []string{"d"}}))
 		}
 	}
 	return actions
@@ -843,22 +933,31 @@ func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 		anchor := len(utf16.Encode(v.draft[:v.anchor]))
 		editor.Anchor = &anchor
 	}
+	if _, suffix := v.completion(); suffix != "" {
+		editor.Ghost = suffix
+	}
 	button := compactButton(ui.Button{Common: ui.Common{Key: "run"}, Text: "Run", Variant: ui.ButtonPrimary, Keys: []string{"ctrl", "enter"}})
 	if v.cancel != nil {
 		button.Text = "Cancel"
 		button.Variant = ui.ButtonDanger
 		button.Keys = []string{"ctrl", "c"}
 	}
-	pane.Children = append(pane.Children, editor, ui.Row{
-		Common: ui.Common{Key: "actions"},
-		Gap:    ui.GapSM,
-		Wrap:   true,
-		Children: ui.Nodes(button,
-			compactButton(ui.Button{Common: ui.Common{Key: "explain"}, Text: "Explain draft"}),
-			compactButton(ui.Button{Common: ui.Common{Key: "undo"}, Text: "Undo", Keys: []string{"ctrl", "z"}}),
-			compactButton(ui.Button{Common: ui.Common{Key: "redo"}, Text: "Redo", Keys: []string{"ctrl", "y"}}),
-			compactButton(ui.Button{Common: ui.Common{Key: "previous-query"}, Text: "Previous query", Keys: []string{"ctrl", "p"}}),
-			compactButton(ui.Button{Common: ui.Common{Key: "next-query"}, Text: "Next query", Keys: []string{"ctrl", "n"}})),
+	actions := ui.Nodes(button,
+		compactButton(ui.Button{Common: ui.Common{Key: "explain"}, Text: "Explain draft"}),
+		compactButton(ui.Button{Common: ui.Common{Key: "edit"}, Text: "Edit", Keys: []string{"ctrl", "e"}}),
+		compactButton(ui.Button{Common: ui.Common{Key: "undo"}, Text: "Undo", Keys: []string{"ctrl", "z"}}),
+		compactButton(ui.Button{Common: ui.Common{Key: "redo"}, Text: "Redo", Keys: []string{"ctrl", "y"}}),
+		compactButton(ui.Button{Common: ui.Common{Key: "previous-query"}, Text: "Previous query", Keys: []string{"ctrl", "p"}}),
+		compactButton(ui.Button{Common: ui.Common{Key: "next-query"}, Text: "Next query", Keys: []string{"ctrl", "n"}}))
+	if v.results && !v.logView || v.browseView {
+		actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "view-cell"}, Text: "View cell"}))
+	}
+	pane.Children = append(pane.Children, editor)
+	pane.Children = append(pane.Children, ui.Row{
+		Common:   ui.Common{Key: "actions"},
+		Gap:      ui.GapSM,
+		Wrap:     true,
+		Children: actions,
 	})
 	if len(v.snapshot.Columns) > 0 || v.results {
 		first, last := v.resultWindow()
@@ -900,6 +999,222 @@ func (v *viewer) resultWindow() (int, int) {
 	first := v.resultRow / resultPageRows * resultPageRows
 	last := min(first+resultPageRows, len(v.snapshot.Rows))
 	return first + 1, last
+}
+
+// completionSpan returns the word before the caret that an inline completion
+// may replace. An empty or non-word prefix yields no span.
+func (v *viewer) completionSpan() (int, string) {
+	if v.focus != 0 || v.selecting || v.cursor <= 0 || v.cursor > len(v.draft) {
+		return v.cursor, ""
+	}
+	start := v.cursor
+	for start > 0 && completionRune(v.draft[start-1]) {
+		start--
+	}
+	return start, string(v.draft[start:v.cursor])
+}
+
+func completionRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+var completionKeywords = []string{
+	"SELECT", "FROM", "WHERE", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "OFFSET",
+	"JOIN", "LEFT JOIN", "RIGHT JOIN", "INNER JOIN", "OUTER JOIN", "ON", "AS",
+	"INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "CREATE", "ALTER",
+	"DROP", "TABLE", "VIEW", "INDEX", "PRIMARY KEY", "FOREIGN KEY", "REFERENCES",
+	"DISTINCT", "COUNT", "SUM", "AVG", "MIN", "MAX", "CASE", "WHEN", "THEN",
+	"ELSE", "END", "AND", "OR", "NOT", "NULL", "IS NULL", "LIKE", "IN", "EXISTS",
+	"UNION", "UNION ALL", "WITH", "EXPLAIN", "PRAGMA", "BEGIN", "COMMIT", "ROLLBACK",
+}
+
+// completionCandidates lists inline completion candidates, strongest first:
+// inspected columns, schema objects, result columns, language words, history
+// words, then SQL keywords.
+func (v *viewer) completionCandidates() []string {
+	var candidates []string
+	seen := make(map[string]struct{})
+	add := func(word string) {
+		word = strings.TrimSpace(word)
+		if word == "" {
+			return
+		}
+		key := strings.ToLower(word)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		candidates = append(candidates, word)
+	}
+	for _, column := range v.inspection.Columns {
+		add(column.Name)
+	}
+	for _, item := range v.snapshot.Schema {
+		add(item.Name)
+	}
+	for _, column := range v.snapshot.Columns {
+		add(column)
+	}
+	for _, word := range v.snapshot.CompletionWords {
+		add(word)
+	}
+	for _, statement := range v.snapshot.History {
+		for _, word := range strings.FieldsFunc(statement, func(r rune) bool { return !completionRune(r) }) {
+			add(word)
+		}
+	}
+	for _, keyword := range completionKeywords {
+		add(keyword)
+	}
+	return candidates
+}
+
+// completion returns the full candidate the inline ghost offers and the text
+// appended by accepting it.
+func (v *viewer) completion() (candidate, suffix string) {
+	_, prefix := v.completionSpan()
+	if prefix == "" {
+		return "", ""
+	}
+	lower := strings.ToLower(prefix)
+	typed := len([]rune(prefix))
+	for _, candidate := range v.completionCandidates() {
+		runes := []rune(candidate)
+		if len(runes) > typed && strings.HasPrefix(strings.ToLower(candidate), lower) {
+			return candidate, string(runes[typed:])
+		}
+	}
+	return "", ""
+}
+
+// acceptCompletion replaces the typed prefix with the candidate.
+func (v *viewer) acceptCompletion() bool {
+	candidate, _ := v.completion()
+	if candidate == "" {
+		return false
+	}
+	start, prefix := v.completionSpan()
+	typed := len([]rune(prefix))
+	candidateRunes := []rune(candidate)
+	if typed > len(candidateRunes) || !strings.EqualFold(string(candidateRunes[:typed]), prefix) {
+		return false
+	}
+	inserted := []rune(candidate)
+	next := append(append(append([]rune(nil), v.draft[:start]...), inserted...), v.draft[v.cursor:]...)
+	v.recordUndo(start, v.cursor, len(inserted))
+	v.draft, v.cursor = next, start+len(inserted)
+	v.selecting = false
+	return true
+}
+
+// detailCellValue resolves the untruncated value behind a grid cell, the
+// way the TUI cell viewer does: a known NULL keeps the word NULL.
+func detailCellValue(snapshot Snapshot, row, col int) string {
+	if row >= 0 && row < len(snapshot.RawRows) && col >= 0 && col < len(snapshot.RawRows[row]) {
+		if cell := snapshot.RawRows[row][col]; cell != nil {
+			return *cell
+		}
+		return "NULL"
+	}
+	return resultCell(snapshot, row, col)
+}
+
+// openCellDetail opens the full-value overlay for the selected grid cell.
+func (v *viewer) openCellDetail() bool {
+	if v.browseView {
+		if v.browseRow < 0 || v.browseRow >= len(v.browseSnapshot.Rows) || v.browseCol < 0 || v.browseCol >= len(v.browseColumns) {
+			return false
+		}
+		v.cellDetail = &cellDetail{
+			title: fmt.Sprintf("%s · row %d · %s", v.browseItem.Name, v.browseOffset+v.browseRow+1, v.browseColumns[v.browseCol]),
+			value: detailCellValue(v.browseSnapshot, v.browseRow, v.browseCol),
+		}
+		v.focus = 6
+		return true
+	}
+	if v.results && !v.logView {
+		if v.resultRow < 0 || v.resultRow >= len(v.snapshot.Rows) || v.resultCol < 0 || v.resultCol >= len(v.snapshot.Columns) {
+			return false
+		}
+		v.cellDetail = &cellDetail{
+			title: fmt.Sprintf("row %d · %s", v.resultRow+1, v.snapshot.Columns[v.resultCol]),
+			value: detailCellValue(v.snapshot, v.resultRow, v.resultCol),
+		}
+		v.focus = 6
+		return true
+	}
+	return false
+}
+
+// openLogDetail opens the query-log detail sheet for the selected entry.
+func (v *viewer) openLogDetail() bool {
+	if v.logRow >= 0 && v.logRow < len(v.snapshot.QueryLog) {
+		entry := v.snapshot.QueryLog[v.logRow]
+		v.logDetail = &entry
+		v.focus = 12
+		return true
+	}
+	return false
+}
+
+func (v *viewer) closeDetails() bool {
+	if v.cellDetail == nil && v.logDetail == nil {
+		return false
+	}
+	v.cellDetail, v.logDetail = nil, nil
+	v.focus = 2
+	return true
+}
+
+// startExternalEditor hands the draft to $EDITOR through Tern's own external
+// command block. Tern waits for the block to close, then the event loop reads
+// the file back. The app stays live while the editor is open.
+func (v *viewer) startExternalEditor() bool {
+	if v.externalEditor != nil {
+		v.message = "External editor is already open"
+		return true
+	}
+	file, err := os.CreateTemp("", "perk-workbench-tern-*.sql")
+	if err != nil {
+		v.message = "Opening editor: " + err.Error()
+		return true
+	}
+	path := file.Name()
+	if _, err := file.WriteString(string(v.draft)); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		v.message = "Opening editor: " + err.Error()
+		return true
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		v.message = "Opening editor: " + err.Error()
+		return true
+	}
+	name, args := "tern", []string{"open", "--wait", path}
+	if _, lookErr := exec.LookPath(name); lookErr != nil {
+		editor := strings.Fields(strings.TrimSpace(os.Getenv("EDITOR")))
+		if len(editor) == 0 {
+			_ = os.Remove(path)
+			v.message = "External editor unavailable: tern is not on PATH"
+			return true
+		}
+		name, args = editor[0], append(editor[1:], path)
+	}
+	done := make(chan externalEditResult, 1)
+	v.externalEditor = done
+	v.message = "Editing in external editor…"
+	go func() {
+		defer os.Remove(path)
+		command := exec.Command(name, args...)
+		if runErr := command.Run(); runErr != nil {
+			done <- externalEditResult{err: runErr}
+			return
+		}
+		data, readErr := os.ReadFile(path)
+		done <- externalEditResult{value: string(data), err: readErr}
+	}()
+	return true
 }
 
 // workspaceStatus is the query pane's status line: the completion hint on
@@ -947,10 +1262,12 @@ func (v *viewer) queryLogPane() tern.Element {
 	actions := ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter, Wrap: true}
 	if v.logRow >= 0 && v.logRow < len(entries) {
 		entry := entries[v.logRow]
+		actions.Children = append(actions.Children,
+			compactButton(ui.Button{Common: ui.Common{Key: logActionKey("detail", v.logGeneration, v.logRow)}, Text: "Detail", Keys: []string{"enter"}}))
 		if entry.Replayable {
 			actions.Children = append(actions.Children,
-				compactButton(ui.Button{Common: ui.Common{Key: logActionKey("load", v.logGeneration, v.logRow)}, Text: "Load", Keys: []string{"enter"}}),
-				compactButton(ui.Button{Common: ui.Common{Key: logActionKey("explain", v.logGeneration, v.logRow)}, Text: "Explain"}))
+				compactButton(ui.Button{Common: ui.Common{Key: logActionKey("load", v.logGeneration, v.logRow)}, Text: "Load", Keys: []string{"l"}}),
+				compactButton(ui.Button{Common: ui.Common{Key: logActionKey("explain", v.logGeneration, v.logRow)}, Text: "Explain", Keys: []string{"e"}}))
 			if entry.DirectReplay {
 				actions.Children = append(actions.Children, compactButton(ui.Button{Common: ui.Common{Key: logActionKey("replay", v.logGeneration, v.logRow)}, Text: "Run"}))
 			}
@@ -1072,6 +1389,26 @@ func queryLogTable(entries []QueryLogEntry, selected, size int, generation uint6
 func (v *viewer) workspaceLayer() tern.Element {
 	var overlay tern.Element
 	switch {
+	case v.quitConfirm:
+		overlay = v.quitConfirmOverlay()
+	case v.settingsOpen:
+		overlay = v.settingsOverlay()
+	case v.helpOpen:
+		overlay = v.helpOverlay()
+	case v.paletteOpen:
+		overlay = v.paletteOverlay()
+	case v.document != nil && v.document.confirming:
+		overlay = v.documentConfirmOverlay()
+	case v.document != nil:
+		overlay = v.documentOverlay()
+	case v.schemaForm != nil && v.schemaForm.confirming:
+		overlay = v.schemaConfirmOverlay()
+	case v.schemaForm != nil:
+		overlay = v.schemaFormOverlay()
+	case v.cellDetail != nil:
+		overlay = v.cellDetailOverlay()
+	case v.logDetail != nil:
+		overlay = v.logDetailOverlay()
 	case v.confirm != "":
 		overlay = v.queryConfirmOverlay()
 	case v.browseWrite != nil && v.browseWrite.Confirming:
@@ -1087,7 +1424,959 @@ func (v *viewer) workspaceLayer() tern.Element {
 	return ui.Col{Children: tern.Nodes{overlay}}
 }
 
-// queryConfirmOverlay asks before running a statement that may modify data.
+// paletteCommand is one native command palette entry.
+type paletteCommand struct {
+	label, detail, action string
+}
+
+// paletteCommands lists the actions the native shell can run without the
+// TUI's command registry. Unsupported settings are not advertised.
+func (v *viewer) paletteCommands() []paletteCommand {
+	commands := []paletteCommand{
+		{"Run query", "Ctrl+Enter", "run"},
+		{"Explain query", "pick a flavor", "explain"},
+		{"Edit in external editor", "Ctrl+E", "edit"},
+		{"Schema filter", "/", "schema-filter"},
+		{"Query log", "3", "query-log"},
+		{"Notifications", "", "notifications"},
+		{"Session & settings", "", "settings"},
+		{"Commands & help", "F1", "help"},
+	}
+	if v.inspect != nil {
+		commands = append(commands, paletteCommand{"Inspect structure", "selected object", "inspect"})
+	}
+	if item, ok := v.selectedSchemaItem(); ok && v.snapshot.QuoteIdentifier != nil && v.snapshot.QuoteTable != nil {
+		kind := strings.ToLower(item.Kind)
+		if kind == "database" || kind == "schema" {
+			commands = append(commands, paletteCommand{"New table", "CREATE TABLE", "new-table"})
+		}
+		if kind == "table" {
+			commands = append(commands,
+				paletteCommand{"Add column", "ALTER TABLE", "add-column"},
+				paletteCommand{"Drop column", "selected table", "drop-column"},
+				paletteCommand{"Create index", "selected table", "create-index"},
+				paletteCommand{"Drop index", "selected table", "drop-index"},
+				paletteCommand{"Rename table", "selected table", "rename-table"},
+				paletteCommand{"Drop table", "selected table", "drop-table"})
+		}
+	}
+	if v.browse != nil {
+		commands = append(commands, paletteCommand{"Browse table", "selected object", "browse"})
+	}
+	if v.snapshot.ScopeDiagram != nil {
+		commands = append(commands, paletteCommand{"Open diagram", "selected scope", "diagram"})
+	}
+	if v.snapshot.Connection != nil && v.snapshot.ConnectionRequest != nil {
+		commands = append(commands, paletteCommand{"Connections", "", "connections"})
+	}
+	if v.snapshot.Plugin != nil && v.snapshot.PluginRequest != nil {
+		commands = append(commands, paletteCommand{"Plugins", "Ctrl+Shift+P", "plugins"})
+	}
+	if v.browseView && v.documentCapability() != nil && v.documentCapability().Text && !v.snapshot.ReadOnly {
+		commands = append(commands, paletteCommand{"New document", "whole document", "document-insert"})
+		if v.browseRow >= 0 && v.browseRow < len(v.browseSnapshot.DocumentIDs) && len(v.browseSnapshot.DocumentIDs[v.browseRow].Data) > 0 {
+			commands = append(commands, paletteCommand{"Edit document", "whole document", "document-edit"})
+		}
+	}
+	if v.snapshot.Chat.Enabled {
+		commands = append(commands, paletteCommand{"Assistant", "Ctrl+G", "assistant"})
+	}
+	if v.snapshot.Quit != nil {
+		commands = append(commands, paletteCommand{"Quit Perk Workbench", "app.quit", "quit"})
+	}
+	return commands
+}
+
+func (v *viewer) filteredPaletteCommands() []paletteCommand {
+	query := strings.ToLower(strings.TrimSpace(string(v.paletteQuery)))
+	all := v.paletteCommands()
+	if query == "" {
+		return all
+	}
+	matches := make([]paletteCommand, 0, len(all))
+	for _, command := range all {
+		if strings.Contains(strings.ToLower(command.label), query) {
+			matches = append(matches, command)
+		}
+	}
+	return matches
+}
+
+func (v *viewer) openPalette() bool {
+	v.paletteOpen, v.paletteQuery, v.paletteCursor, v.paletteIndex = true, nil, 0, 0
+	v.helpOpen, v.cellDetail, v.logDetail = false, nil, nil
+	return true
+}
+
+// paletteOverlay renders the native command palette: a filter field and the
+// matching commands, with Enter running the selected one.
+func (v *viewer) paletteOverlay() tern.Element {
+	commands := v.filteredPaletteCommands()
+	v.paletteIndex = min(max(v.paletteIndex, 0), max(0, len(commands)-1))
+	cursor := len(utf16.Encode(v.paletteQuery))
+	body := tern.Nodes{ui.Input{
+		Common: ui.Common{Key: "query", Aria: "Command palette filter"},
+		Field:  ui.Field{Text: string(v.paletteQuery), Cursor: &cursor, Placeholder: ui.T("Type a command…"), Variant: ui.InputWell},
+		Icon:   ui.IconSearch,
+		Clear:  true,
+	}}
+	if len(commands) == 0 {
+		body = append(body, ui.Text{Spans: []ui.Span{{T: "No matching commands", S: "muted"}}})
+	}
+	for i, command := range commands {
+		variant := ui.ButtonQuiet
+		if i == v.paletteIndex {
+			variant = ui.ButtonPrimary
+		}
+		body = append(body, ui.Button{
+			Common:  ui.Common{Key: "item-" + strconv.Itoa(i), Grow: 1},
+			Text:    command.label,
+			Variant: variant,
+			Keys:    []string{command.detail},
+		})
+	}
+	return ui.Overlay{
+		Common:   ui.Common{Key: "command-palette"},
+		Modal:    true,
+		Size:     ui.SizeSM,
+		Icon:     ui.IconKeyboard,
+		Head:     ui.T("Commands"),
+		Foot:     ui.Row{Common: ui.Common{Key: "foot"}, Justify: ui.JustifyEnd, Children: tern.Nodes{ui.Button{Common: ui.Common{Key: "close"}, Text: "Close", Variant: ui.ButtonQuiet, Keys: []string{"escape"}}}},
+		Children: body,
+	}
+}
+
+// selectedSchemaItem returns the sidebar's effective selection.
+func (v *viewer) selectedSchemaItem() (SchemaItem, bool) {
+	i := v.selectedSchema()
+	if i < 0 || i >= len(v.snapshot.Schema) {
+		return SchemaItem{}, false
+	}
+	return v.snapshot.Schema[i], true
+}
+
+// openSchemaForm starts one native schema mutation form for the selected
+// object.
+func (v *viewer) openSchemaForm(kind string) bool {
+	item, ok := v.selectedSchemaItem()
+	if !ok {
+		v.message = "Select a schema object first"
+		return false
+	}
+	form := &schemaForm{kind: kind, table: item}
+	switch kind {
+	case "create-table":
+		form.title, form.fields = "New table", []schemaField{{"name", "Table name", "name"}}
+	case "rename-table":
+		form.title, form.fields = "Rename table", []schemaField{{"name", "New name", "new_name"}}
+	case "drop-table":
+		form.title = "Drop table"
+	case "add-column":
+		form.title, form.fields = "Add column", []schemaField{{"name", "Column", "name"}, {"type", "Type", "TEXT"}, {"default", "Default", "NULL"}}
+	case "drop-column":
+		form.title, form.fields = "Drop column", []schemaField{{"name", "Column", "name"}}
+	case "create-index":
+		form.title, form.fields = "Create index", []schemaField{{"name", "Index name", "idx_name"}, {"columns", "Columns (comma separated)", "column"}}
+	case "drop-index":
+		form.title, form.fields = "Drop index", []schemaField{{"name", "Index name", "idx_name"}}
+	default:
+		return false
+	}
+	form.values = make([]string, len(form.fields))
+	v.schemaForm, v.paletteOpen = form, false
+	return true
+}
+
+// quoteQualified quotes each dotted part of name with the product's quote.
+func quoteQualified(quote func(string) string, name string) string {
+	parts := strings.Split(name, ".")
+	for i, part := range parts {
+		parts[i] = quote(strings.TrimSpace(part))
+	}
+	return strings.Join(parts, ".")
+}
+
+// schemaStatement builds the DDL for the open form and reports whether the
+// action destroys data.
+func (v *viewer) schemaStatement() (string, bool, error) {
+	form := v.schemaForm
+	if form == nil || v.snapshot.QuoteIdentifier == nil || v.snapshot.QuoteTable == nil {
+		return "", false, errors.New("schema editing is unavailable")
+	}
+	quote := v.snapshot.QuoteIdentifier
+	table := v.snapshot.QuoteTable(form.table)
+	value := func(index int) string {
+		if index < 0 || index >= len(form.values) {
+			return ""
+		}
+		return strings.TrimSpace(form.values[index])
+	}
+	switch form.kind {
+	case "create-table":
+		name := value(0)
+		if name == "" {
+			return "", false, errors.New("table name is required")
+		}
+		target := name
+		if kind := strings.ToLower(form.table.Kind); (kind == "database" || kind == "schema") && form.table.Name != "" {
+			target = form.table.Name + "." + name
+		}
+		return "CREATE TABLE " + quoteQualified(quote, target) + " (id INTEGER PRIMARY KEY)", false, nil
+	case "rename-table":
+		name := value(0)
+		if name == "" {
+			return "", false, errors.New("new table name is required")
+		}
+		return "ALTER TABLE " + table + " RENAME TO " + quote(name), false, nil
+	case "drop-table":
+		return "DROP TABLE " + table, true, nil
+	case "add-column":
+		name, columnType := value(0), value(1)
+		if name == "" || columnType == "" {
+			return "", false, errors.New("column name and type are required")
+		}
+		statement := "ALTER TABLE " + table + " ADD COLUMN " + quote(name) + " " + columnType
+		if def := value(2); def != "" {
+			statement += " DEFAULT " + def
+		}
+		return statement, false, nil
+	case "drop-column":
+		name := value(0)
+		if name == "" {
+			return "", false, errors.New("column name is required")
+		}
+		return "ALTER TABLE " + table + " DROP COLUMN " + quote(name), true, nil
+	case "create-index":
+		name, columns := value(0), value(1)
+		if name == "" || columns == "" {
+			return "", false, errors.New("index name and columns are required")
+		}
+		parts := strings.Split(columns, ",")
+		for i, part := range parts {
+			parts[i] = quote(strings.TrimSpace(part))
+		}
+		unique := ""
+		if form.unique {
+			unique = "UNIQUE "
+		}
+		return "CREATE " + unique + "INDEX " + quote(name) + " ON " + table + " (" + strings.Join(parts, ", ") + ")", false, nil
+	case "drop-index":
+		name := value(0)
+		if name == "" {
+			return "", false, errors.New("index name is required")
+		}
+		if v.snapshot.Product == "MySQL" {
+			return "DROP INDEX " + quote(name) + " ON " + table, true, nil
+		}
+		return "DROP INDEX " + quote(name), true, nil
+	}
+	return "", false, errors.New("unsupported schema action")
+}
+
+// documentCapability returns the browse object's whole-document surface.
+func (v *viewer) documentCapability() *sharedsql.DocumentWriteCapability {
+	return v.browseSnapshot.Document
+}
+
+// openDocumentInsert starts a new document editor.
+func (v *viewer) openDocumentInsert() bool {
+	capability := v.documentCapability()
+	if capability == nil || !capability.Text || v.snapshot.ReadOnly {
+		return false
+	}
+	initial := ""
+	if capability.Format == sharedsql.DocumentFormatMongoExtendedJSON {
+		initial = "{}"
+	}
+	v.document = &documentEditorState{mode: "insert", item: v.browseItem, text: []rune(initial), cursor: len([]rune(initial))}
+	v.focus = 14
+	return true
+}
+
+// openDocumentEdit loads the selected row's complete document asynchronously.
+func (v *viewer) openDocumentEdit(ctx context.Context) bool {
+	capability := v.documentCapability()
+	if capability == nil || !capability.Text || v.snapshot.ReadOnly || v.browseSnapshot.DocumentRead == nil {
+		return false
+	}
+	row := v.browseRow
+	if row < 0 || row >= len(v.browseSnapshot.DocumentIDs) {
+		v.message = "Document identity unavailable"
+		return false
+	}
+	identity := v.browseSnapshot.DocumentIDs[row]
+	if identity.Format == "" || len(identity.Data) == 0 {
+		v.message = "Document identity unavailable"
+		return false
+	}
+	v.document = &documentEditorState{mode: "edit", item: v.browseItem, identity: identity, loading: true}
+	v.focus = 14
+	done := make(chan documentReadResult, 1)
+	v.documentReadDone = done
+	read := v.browseSnapshot.DocumentRead
+	item := v.browseItem
+	go func() {
+		payload, err := read(ctx, item, identity)
+		done <- documentReadResult{payload: payload, err: err}
+	}()
+	return true
+}
+
+// documentWriteRequest builds the insert or replace request for the open
+// editor.
+func (v *viewer) documentWriteRequest() (sharedsql.DocumentWriteRequest, error) {
+	state := v.document
+	capability := v.documentCapability()
+	if state == nil || capability == nil || !capability.Text {
+		return sharedsql.DocumentWriteRequest{}, errors.New("document editing is unavailable")
+	}
+	if v.browseSnapshot.DocumentWrite == nil {
+		return sharedsql.DocumentWriteRequest{}, errors.New("document writing is unavailable")
+	}
+	payload := sharedsql.DocumentPayload{Format: capability.Format, Data: []byte(string(state.text))}
+	if capability.Format == sharedsql.DocumentFormatMongoExtendedJSON {
+		if !json.Valid(payload.Data) {
+			return sharedsql.DocumentWriteRequest{}, errors.New("document is not valid JSON")
+		}
+	}
+	operation := sharedsql.DocumentWriteInsert
+	if state.mode == "edit" {
+		operation = sharedsql.DocumentWriteReplace
+	}
+	return sharedsql.DocumentWriteRequest{Operation: operation, Collection: state.item.Name, ID: &state.identity, Document: &payload}, nil
+}
+
+func (v *viewer) requestDocumentSave() {
+	state := v.document
+	if state == nil || state.loading || state.saving {
+		return
+	}
+	if _, err := v.documentWriteRequest(); err != nil {
+		state.err = err.Error()
+		return
+	}
+	state.confirming = true
+}
+
+func (v *viewer) runDocumentSave(ctx context.Context) {
+	state := v.document
+	if state == nil || state.saving {
+		return
+	}
+	request, err := v.documentWriteRequest()
+	if err != nil {
+		state.err, state.confirming = err.Error(), false
+		return
+	}
+	write := v.browseSnapshot.DocumentWrite
+	done := make(chan documentWriteResult, 1)
+	v.documentWriteDone = done
+	state.confirming, state.saving, state.err = false, true, ""
+	go func() {
+		result, writeErr := write(ctx, request)
+		done <- documentWriteResult{result: result, err: writeErr}
+	}()
+}
+
+func (v *viewer) finishDocumentRead(result documentReadResult) {
+	state := v.document
+	if state == nil {
+		return
+	}
+	v.documentReadDone = nil
+	state.loading = false
+	if result.err != nil {
+		state.err = result.err.Error()
+		return
+	}
+	state.text, state.cursor = []rune(string(result.payload.Data)), len([]rune(string(result.payload.Data)))
+}
+
+func (v *viewer) finishDocumentWrite(ctx context.Context, result documentWriteResult) {
+	state := v.document
+	if state == nil {
+		return
+	}
+	v.documentWriteDone = nil
+	state.saving = false
+	if result.err != nil {
+		state.err = result.err.Error()
+		return
+	}
+	v.document = nil
+	v.focus = 2
+	v.message = "Document saved"
+	if v.browseView && v.browse != nil {
+		v.loadBrowse(ctx, v.browseOffset)
+	}
+}
+
+// documentOverlay renders the whole-document editor.
+func (v *viewer) documentOverlay() tern.Element {
+	state := v.document
+	body := tern.Nodes{}
+	if state.loading {
+		body = append(body, ui.Text{Text: "Loading document…"})
+	} else {
+		cursor := len(utf16.Encode(state.text[:min(state.cursor, len(state.text))]))
+		body = append(body, ui.Editor{
+			Common:   ui.Common{Key: "text", Tone: boolTone(state.err != "", ui.ToneError), Min: &ui.Bounds{H: ui.Lines(12)}},
+			Field:    ui.Field{Text: string(state.text), Cursor: &cursor, Lang: "json", Variant: ui.InputWell},
+			MaxLines: 18,
+		})
+	}
+	if state.err != "" {
+		body = append(body, ui.Text{Spans: []ui.Span{{T: state.err, S: "error"}}})
+	}
+	save := ui.Button{Common: ui.Common{Key: "save"}, Text: "Save document", Variant: ui.ButtonPrimary, Keys: []string{"ctrl", "enter"}, Disabled: disabledUnless(!state.loading && !state.saving)}
+	cancel := ui.Button{Common: ui.Common{Key: "cancel"}, Text: "Cancel", Variant: ui.ButtonQuiet, Keys: []string{"escape"}}
+	return ui.Overlay{
+		Common:   ui.Common{Key: "document-editor"},
+		Modal:    true,
+		Size:     ui.SizeLG,
+		Icon:     ui.IconFile,
+		Head:     ui.T("Document"),
+		Meta:     ui.T(state.item.Name + " · " + state.mode),
+		Foot:     ui.Row{Common: ui.Common{Key: "foot"}, Gap: ui.GapSM, Justify: ui.JustifyEnd, Children: tern.Nodes{cancel, save}},
+		Children: body,
+	}
+}
+
+func (v *viewer) documentConfirmOverlay() tern.Element {
+	request, err := v.documentWriteRequest()
+	if err != nil {
+		return nil
+	}
+	preview := string(request.Document.Data)
+	if len([]rune(preview)) > 2000 {
+		preview = string([]rune(preview)[:2000]) + "…"
+	}
+	return confirmSpec{
+		Key:         "document-confirm",
+		Title:       "Save document?",
+		Meta:        v.document.item.Name,
+		Icon:        ui.IconPen,
+		Body:        []tern.Element{confirmCode(preview)},
+		AcceptLabel: "Save",
+		AcceptKey:   "ctrl+enter",
+	}.overlay()
+}
+
+// documentKey applies caret and text input to the open document editor.
+func (v *viewer) documentKey(ctx context.Context, e tern.Key) bool {
+	state := v.document
+	if state == nil {
+		return false
+	}
+	if state.confirming {
+		switch {
+		case e.Is("escape"), e.Is("n"):
+			state.confirming = false
+		case e.Is("enter"), e.Is("ctrl+enter"), e.Is("y"):
+			v.runDocumentSave(ctx)
+		}
+		return true
+	}
+	if state.loading || state.saving {
+		if e.Is("escape") && !state.saving {
+			v.document, v.documentReadDone = nil, nil
+			v.focus = 2
+		}
+		return true
+	}
+	if e.Is("escape") {
+		v.document = nil
+		v.focus = 2
+		return true
+	}
+	if e.Is("ctrl+enter") {
+		v.requestDocumentSave()
+		return true
+	}
+	text := state.text
+	cursor := min(max(state.cursor, 0), len(text))
+	switch {
+	case e.Text != "" && !e.Ctrl && !e.Alt && !e.Meta:
+		insert := []rune(e.Text)
+		text = append(append(append([]rune(nil), text[:cursor]...), insert...), text[cursor:]...)
+		cursor += len(insert)
+	case e.Is("enter"):
+		text = append(append(append([]rune(nil), text[:cursor]...), '\n'), text[cursor:]...)
+		cursor++
+	case e.Is("backspace") && cursor > 0:
+		text = append(text[:cursor-1], text[cursor:]...)
+		cursor--
+	case e.Is("delete") && cursor < len(text):
+		text = append(text[:cursor], text[cursor+1:]...)
+	case e.Is("left"):
+		cursor--
+	case e.Is("right"):
+		cursor++
+	case e.Is("up"), e.Is("down"):
+		return false
+	case e.Is("home"):
+		cursor = 0
+	case e.Is("end"):
+		cursor = len(text)
+	default:
+		return false
+	}
+	state.text, state.cursor, state.err = text, max(0, min(len(text), cursor)), ""
+	return true
+}
+
+func (v *viewer) documentEdit(e *tern.Edit) bool {
+	state := v.document
+	if state == nil || state.loading || state.saving || state.confirming || e.ID != "layer.document-editor.text" {
+		return false
+	}
+	text := state.text
+	if e.Len != len(utf16.Encode(text)) {
+		return false
+	}
+	from, ok := runeOffset(text, e.From)
+	if !ok {
+		return false
+	}
+	to, ok := runeOffset(text, e.To)
+	if !ok || to < from {
+		return false
+	}
+	next := append(append(append([]rune(nil), text[:from]...), []rune(e.Text)...), text[to:]...)
+	cursor, ok := runeOffset(next, e.Cursor)
+	if !ok {
+		return false
+	}
+	state.text, state.cursor, state.err = next, cursor, ""
+	return true
+}
+
+// boolTone returns tone when on, else the neutral tone.
+func boolTone(on bool, tone ui.Tone) ui.Tone {
+	if on {
+		return tone
+	}
+	return ""
+}
+
+// schemaFormOverlay renders the schema mutation form.
+func (v *viewer) schemaFormOverlay() tern.Element {
+	form := v.schemaForm
+	body := tern.Nodes{}
+	if kind := strings.ToLower(form.table.Kind); form.kind != "create-table" {
+		body = append(body, ui.Text{Spans: []ui.Span{{T: kind + " ", S: "muted"}, {T: form.table.Name, S: "strong"}}})
+	}
+	if form.kind == "drop-table" || form.kind == "drop-column" || form.kind == "drop-index" {
+		body = append(body, ui.Text{Spans: []ui.Span{{T: "This action cannot be undone.", S: "warning"}}})
+	}
+	for i, field := range form.fields {
+		cursor := len([]rune(form.values[i]))
+		body = append(body, ui.Text{Spans: []ui.Span{{T: field.label, S: "muted"}}}, ui.Input{
+			Common: ui.Common{Key: "field-" + strconv.Itoa(i), Aria: field.label},
+			Field:  ui.Field{Text: form.values[i], Cursor: &cursor, Placeholder: ui.T(field.placeholder), Variant: ui.InputField},
+		})
+	}
+	if form.kind == "create-index" {
+		body = append(body, ui.Switch{Common: ui.Common{Key: "unique"}, On: form.unique, Label: "Unique index", Variant: ui.SwitchCompact})
+	}
+	if form.err != "" {
+		body = append(body, ui.Text{Spans: []ui.Span{{T: form.err, S: "error"}}})
+	}
+	label, variant := "Run", ui.ButtonPrimary
+	if form.kind == "drop-table" || form.kind == "drop-column" || form.kind == "drop-index" {
+		label, variant = "Drop…", ui.ButtonDanger
+	}
+	foot := ui.Row{Common: ui.Common{Key: "foot"}, Gap: ui.GapSM, Justify: ui.JustifyEnd, Children: tern.Nodes{
+		ui.Button{Common: ui.Common{Key: "cancel"}, Text: "Cancel", Variant: ui.ButtonQuiet, Keys: []string{"escape"}},
+		ui.Button{Common: ui.Common{Key: "run"}, Text: label, Variant: variant, Keys: []string{"enter"}},
+	}}
+	return ui.Overlay{
+		Common:   ui.Common{Key: "schema-form"},
+		Modal:    true,
+		Size:     ui.SizeSM,
+		Icon:     ui.IconPen,
+		Head:     ui.T(form.title),
+		Meta:     ui.T(form.table.Name),
+		Foot:     foot,
+		Children: body,
+	}
+}
+
+// schemaConfirmOverlay asks before a destructive schema statement.
+func (v *viewer) schemaConfirmOverlay() tern.Element {
+	statement, _, err := v.schemaStatement()
+	if err != nil {
+		return nil
+	}
+	return confirmSpec{
+		Key:         "schema-confirm",
+		Title:       "Run destructive schema change?",
+		Meta:        v.schemaForm.table.Name,
+		Icon:        ui.IconWarn,
+		Body:        []tern.Element{confirmCode(statement)},
+		AcceptLabel: "Run",
+		Danger:      true,
+		AcceptKey:   "enter",
+	}.overlay()
+}
+
+// schemaFormKey applies one key to the open schema form.
+func (v *viewer) schemaFormKey(ctx context.Context, query queryFunc, e tern.Key) bool {
+	form := v.schemaForm
+	if form == nil {
+		return false
+	}
+	if form.confirming {
+		switch {
+		case e.Is("escape"), e.Is("n"):
+			form.confirming = false
+		case e.Is("enter"), e.Is("y"):
+			v.runSchemaStatement(ctx, query)
+		}
+		return true
+	}
+	controls := len(form.fields) + 2
+	if e.Is("tab") || e.Is("shift+tab") {
+		if e.Is("shift+tab") {
+			form.focus = (form.focus + controls - 1) % controls
+		} else {
+			form.focus = (form.focus + 1) % controls
+		}
+		if form.focus < len(form.fields) {
+			form.cursor = len([]rune(form.values[form.focus]))
+		}
+		return true
+	}
+	if e.Is("escape") {
+		v.schemaForm = nil
+		v.focus, v.results = 1, false
+		return true
+	}
+	if e.Is("enter") {
+		v.requestSchemaRun(ctx, query)
+		return true
+	}
+	if form.focus >= len(form.fields) {
+		return false
+	}
+	value := []rune(form.values[form.focus])
+	cursor := min(max(form.cursor, 0), len(value))
+	switch {
+	case e.Text != "" && !e.Ctrl && !e.Alt && !e.Meta:
+		insert := []rune(e.Text)
+		value = append(append(append([]rune(nil), value[:cursor]...), insert...), value[cursor:]...)
+		cursor += len(insert)
+	case e.Is("backspace") && cursor > 0:
+		value = append(value[:cursor-1], value[cursor:]...)
+		cursor--
+	case e.Is("delete") && cursor < len(value):
+		value = append(value[:cursor], value[cursor+1:]...)
+	case e.Is("left"):
+		cursor--
+	case e.Is("right"):
+		cursor++
+	case e.Is("home"):
+		cursor = 0
+	case e.Is("end"):
+		cursor = len(value)
+	default:
+		return false
+	}
+	form.values[form.focus], form.cursor = string(value), max(0, min(len(value), cursor))
+	form.err = ""
+	return true
+}
+
+// schemaFormEdit applies one native edit to a form field.
+func (v *viewer) schemaFormEdit(e *tern.Edit) bool {
+	form := v.schemaForm
+	if form == nil || form.confirming {
+		return false
+	}
+	index, ok := strings.CutPrefix(e.ID, "layer.schema-form.field-")
+	if !ok {
+		return false
+	}
+	i, err := strconv.Atoi(index)
+	if err != nil || i < 0 || i >= len(form.fields) {
+		return false
+	}
+	text := []rune(form.values[i])
+	if e.Len != len(utf16.Encode(text)) {
+		return false
+	}
+	from, ok := runeOffset(text, e.From)
+	if !ok {
+		return false
+	}
+	to, ok := runeOffset(text, e.To)
+	if !ok || to < from {
+		return false
+	}
+	next := append(append(append([]rune(nil), text[:from]...), []rune(e.Text)...), text[to:]...)
+	cursor, ok := runeOffset(next, e.Cursor)
+	if !ok {
+		return false
+	}
+	form.values[i], form.focus, form.cursor, form.err = string(next), i, cursor, ""
+	return true
+}
+
+// requestSchemaRun validates the form and routes destructive changes through
+// the confirmation sheet.
+func (v *viewer) requestSchemaRun(ctx context.Context, query queryFunc) {
+	if v.schemaForm == nil {
+		return
+	}
+	_, destructive, err := v.schemaStatement()
+	if err != nil {
+		v.schemaForm.err = err.Error()
+		return
+	}
+	if destructive {
+		v.schemaForm.confirming = true
+		return
+	}
+	v.runSchemaStatement(ctx, query)
+}
+
+// runSchemaStatement closes the form and executes the generated DDL.
+func (v *viewer) runSchemaStatement(ctx context.Context, query queryFunc) {
+	statement, _, err := v.schemaStatement()
+	if err != nil {
+		if v.schemaForm != nil {
+			v.schemaForm.err = err.Error()
+			v.schemaForm.confirming = false
+		}
+		return
+	}
+	v.schemaForm = nil
+	v.focus = 0
+	v.draft, v.cursor = []rune(statement), len([]rune(statement))
+	v.startStatement(ctx, query, statement, true)
+}
+
+// quitConfirmOverlay asks before closing the host workbench.
+func (v *viewer) quitConfirmOverlay() tern.Element {
+	return confirmSpec{
+		Key:         "quit-confirm",
+		Title:       "Quit Perk Workbench?",
+		Icon:        ui.IconWarn,
+		Body:        []tern.Element{ui.Text{Spans: []ui.Span{{T: "Unsaved editor changes stay in this viewer; closing Tern ends the session.", S: "muted"}}}},
+		AcceptLabel: "Quit",
+		Danger:      true,
+		AcceptKey:   "enter",
+	}.overlay()
+}
+
+// settingsOverlay shows session facts; native appearance and keybindings
+// belong to Tern, not the workbench config.
+func (v *viewer) settingsOverlay() tern.Element {
+	rows := tern.Nodes{}
+	add := func(label, value string) {
+		rows = append(rows, ui.Row{Common: ui.Common{Grow: 1}, Justify: ui.JustifyBetween, Align: ui.AlignCenter, Children: tern.Nodes{
+			ui.Text{Spans: []ui.Span{{T: label, S: "muted"}}},
+			ui.Text{Spans: []ui.Span{{T: value, S: "strong"}}},
+		}})
+	}
+	product := strings.TrimSpace(v.snapshot.Product + " " + v.snapshot.Version)
+	if product == "" {
+		product = "not connected"
+	}
+	add("Database", product)
+	if v.snapshot.ReadOnly {
+		add("Session", "read-only")
+	} else {
+		add("Session", "read-write")
+	}
+	add("Editor", v.snapshot.EditorLabel)
+	add("Schema objects", strconv.Itoa(len(v.snapshot.Schema)))
+	add("Query log", strconv.Itoa(len(v.snapshot.QueryLog)))
+	add("Notifications", strconv.Itoa(len(v.snapshot.Notifications)))
+	add("Appearance", "Tern native theme")
+	add("Keybindings", "Tern native + workbench keys")
+	return ui.Overlay{
+		Common:   ui.Common{Key: "settings"},
+		Modal:    true,
+		Size:     ui.SizeMD,
+		Icon:     ui.IconGear,
+		Head:     ui.T("Session & settings"),
+		Foot:     ui.Row{Common: ui.Common{Key: "foot"}, Justify: ui.JustifyEnd, Children: tern.Nodes{ui.Button{Common: ui.Common{Key: "close"}, Text: "Close", Variant: ui.ButtonQuiet, Keys: []string{"escape"}}}},
+		Children: rows,
+	}
+}
+
+// helpOverlay is the native keyboard reference and session facts.
+func (v *viewer) helpOverlay() tern.Element {
+	lines := []string{
+		"Tab / Shift+Tab   move focus",
+		"Ctrl+Enter / F5   run query",
+		"Ctrl+C            cancel query",
+		"Ctrl+E            external editor",
+		"Ctrl+P / Ctrl+N   previous / next query",
+		"/                 filter schema",
+		"Enter             inspect object, open cell or log detail",
+		"Ctrl+K            command palette",
+		"F1                this help",
+	}
+	body := tern.Nodes{}
+	for _, line := range lines {
+		body = append(body, ui.Text{Text: line})
+	}
+	if v.snapshot.Product != "" {
+		version := strings.TrimSpace(v.snapshot.Product + " " + v.snapshot.Version)
+		body = append(body, ui.Text{Spans: []ui.Span{{T: version, S: "muted"}}})
+	}
+	return ui.Overlay{
+		Common:   ui.Common{Key: "help"},
+		Modal:    true,
+		Size:     ui.SizeMD,
+		Icon:     ui.IconInfo,
+		Head:     ui.T("Keyboard & help"),
+		Foot:     ui.Row{Common: ui.Common{Key: "foot"}, Justify: ui.JustifyEnd, Children: tern.Nodes{ui.Button{Common: ui.Common{Key: "close"}, Text: "Close", Variant: ui.ButtonQuiet, Keys: []string{"escape"}}}},
+		Children: body,
+	}
+}
+
+// runPaletteAction executes one native palette command.
+func (v *viewer) runPaletteAction(ctx context.Context, query queryFunc, action string) (bool, bool) {
+	before := v.selectedSchema()
+	switch action {
+	case "run":
+		v.start(ctx, query, false)
+	case "explain":
+		v.openExplain(string(v.draft))
+	case "edit":
+		v.startExternalEditor()
+	case "schema-filter":
+		v.focus, v.results, v.logView = 4, false, false
+	case "query-log":
+		v.focus, v.logView = 3, true
+	case "notifications":
+		v.openNotifications(false)
+	case "assistant":
+		v.openChat()
+	case "help":
+		v.helpOpen = true
+	case "settings":
+		v.settingsOpen = true
+	case "inspect":
+		if before >= 0 {
+			v.startInspect(ctx)
+		}
+	case "browse":
+		if before >= 0 {
+			v.startBrowse(ctx)
+		}
+	case "diagram":
+		v.startScopeDiagram(ctx)
+	case "connections":
+		v.connectionSend(ctx, "open", "", false)
+	case "plugins":
+		v.pluginSend(ctx, "open", "", "", false)
+	case "new-table":
+		v.openSchemaForm("create-table")
+	case "rename-table":
+		v.openSchemaForm("rename-table")
+	case "drop-table":
+		v.openSchemaForm("drop-table")
+	case "add-column":
+		v.openSchemaForm("add-column")
+	case "drop-column":
+		v.openSchemaForm("drop-column")
+	case "create-index":
+		v.openSchemaForm("create-index")
+	case "drop-index":
+		v.openSchemaForm("drop-index")
+	case "document-insert":
+		v.openDocumentInsert()
+	case "document-edit":
+		v.openDocumentEdit(ctx)
+	case "quit":
+		if v.snapshot.Quit != nil {
+			v.quitConfirm = true
+		}
+	default:
+		return false, false
+	}
+	v.paletteOpen = false
+	return true, false
+}
+
+// cellDetailOverlay shows a result cell's full value with a copy control.
+func (v *viewer) cellDetailOverlay() tern.Element {
+	d := v.cellDetail
+	value := ui.Editor{
+		Common:   ui.Common{Key: "value"},
+		Field:    ui.Field{Text: d.value, Readonly: true, Variant: ui.InputWell, Buttons: []ui.FieldButton{{Act: "copy", Text: "Copy", Icon: ui.IconCopy, Title: "Copy cell value"}}},
+		MaxLines: 12,
+	}
+	foot := ui.Row{
+		Common:  ui.Common{Key: "foot"},
+		Justify: ui.JustifyEnd,
+		Children: tern.Nodes{
+			ui.Button{Common: ui.Common{Key: "close"}, Text: "Close", Variant: ui.ButtonQuiet, Keys: []string{"escape"}},
+		},
+	}
+	return ui.Overlay{
+		Common:   ui.Common{Key: "cell-detail"},
+		Modal:    true,
+		Size:     ui.SizeMD,
+		Icon:     ui.IconFile,
+		Head:     ui.T("Cell value"),
+		Meta:     ui.T(d.title),
+		Foot:     foot,
+		Children: tern.Nodes{value},
+	}
+}
+
+// logDetailOverlay renders the query-log detail sheet the TUI's Enter opens.
+func (v *viewer) logDetailOverlay() tern.Element {
+	entry := *v.logDetail
+	status := entry.Status
+	if status == "" {
+		status = "success"
+	}
+	statement := ui.Editor{
+		Common:   ui.Common{Key: "statement"},
+		Field:    ui.Field{Text: entry.Statement, Readonly: true, Variant: ui.InputWell, Buttons: []ui.FieldButton{{Act: "copy", Text: "Copy", Icon: ui.IconCopy, Title: "Copy statement"}}},
+		MaxLines: 8,
+	}
+	body := tern.Nodes{
+		ui.Row{Justify: ui.JustifyBetween, Children: tern.Nodes{
+			ui.Text{Spans: []ui.Span{{T: entry.DateTime, S: "muted"}}},
+			ui.Text{Spans: []ui.Span{{T: status + " · " + entry.Duration, S: "muted"}}},
+		}},
+		statement,
+	}
+	if entry.Message != "" {
+		body = append(body, ui.Text{Spans: []ui.Span{{T: entry.Message, S: "muted"}}})
+	}
+	if entry.Hint != "" {
+		body = append(body, ui.Text{Spans: []ui.Span{{T: "Hint: ", S: "strong"}, {T: entry.Hint, S: "muted"}}})
+	}
+	if entry.SuggestedStatement != "" {
+		body = append(body, ui.Text{Spans: []ui.Span{{T: "Try: ", S: "strong"}, {T: entry.SuggestedStatement, S: "code"}}})
+	}
+	actions := tern.Nodes{}
+	if entry.Replayable {
+		actions = append(actions, ui.Button{Common: ui.Common{Key: "load"}, Text: "Load"})
+		actions = append(actions, ui.Button{Common: ui.Common{Key: "explain"}, Text: "Explain"})
+	}
+	if entry.DirectReplay {
+		actions = append(actions, ui.Button{Common: ui.Common{Key: "run"}, Text: "Run", Variant: ui.ButtonPrimary})
+	}
+	actions = append(actions, ui.Button{Common: ui.Common{Key: "close"}, Text: "Close", Variant: ui.ButtonQuiet, Keys: []string{"escape"}})
+	return ui.Overlay{
+		Common:   ui.Common{Key: "log-detail"},
+		Modal:    true,
+		Size:     ui.SizeLG,
+		Icon:     ui.IconList,
+		Head:     ui.T("Query Log Detail"),
+		Foot:     ui.Row{Common: ui.Common{Key: "foot"}, Gap: ui.GapSM, Justify: ui.JustifyEnd, Children: actions},
+		Children: body,
+	}
+}
 func (v *viewer) queryConfirmOverlay() tern.Element {
 	return confirmSpec{
 		Key:         "query-confirm",
@@ -1182,14 +2471,21 @@ func (v *viewer) statusDock() tern.Nodes {
 		dock = append(dock, ui.Text{Spans: []ui.Span{{T: "↑/↓ choose · Enter explain · Esc cancel", S: "muted"}}})
 	}
 	if popup := v.snapshot.NotificationPopup; popup != nil {
-		dock = append(dock, ui.Row{
-			Common:  ui.Common{Key: "notification-popup"},
-			Justify: ui.JustifyBetween,
-			Align:   ui.AlignCenter,
-			Children: tern.Nodes{
-				ui.Text{Spans: []ui.Span{{T: "● ", S: "warning"}, {T: popup.Title, S: "strong"}, {T: " — " + popup.Description, S: "muted"}}},
-				ui.Button{Common: ui.Common{Key: fmt.Sprintf("notification-%d", v.snapshot.NotificationPopupGeneration)}, Text: "View notifications", Variant: ui.ButtonQuiet, Size: ui.SizeSM},
-			},
+		tone := ui.ToneSuccess
+		switch strings.ToLower(popup.Level) {
+		case "warning", "warn":
+			tone = ui.ToneWarning
+		case "error":
+			tone = ui.ToneError
+		case "debug", "info":
+			tone = ui.ToneInfo
+		}
+		ttl := 5000.0
+		dock = append(dock, ui.Toast{
+			Common: ui.Common{Key: "notification-popup", Tone: tone, Actions: &ui.Actions{Click: "open-notification"}},
+			Text:   popup.Title,
+			Sub:    popup.Description,
+			TTL:    &ttl,
 		})
 	}
 	left := []ui.Span{}
@@ -1843,6 +3139,11 @@ func (v *viewer) browseContent() el.Div {
 			compactButton(ui.Button{Common: ui.Common{Key: "write-edit"}, Text: "Edit cell"}),
 			compactButton(ui.Button{Common: ui.Common{Key: "write-delete"}, Text: "Delete row"}))
 	}
+	if capability := v.documentCapability(); capability != nil && capability.Text && !v.snapshot.ReadOnly {
+		actions = append(actions,
+			compactButton(ui.Button{Common: ui.Common{Key: "document-insert"}, Text: "New document"}),
+			compactButton(ui.Button{Common: ui.Common{Key: "document-edit"}, Text: "Edit document"}))
+	}
 	content.Children = append(content.Children, ui.Row{Gap: ui.GapSM, Wrap: true, Children: actions})
 	if info := v.browseSnapshot.BrowseWriteInfo; info != nil && !info.Enabled && !info.ReadOnly {
 		content.Children = append(content.Children, ui.Text{Spans: []ui.Span{{T: "Writes unavailable: " + info.Reason, S: "muted"}}})
@@ -2314,7 +3615,7 @@ func resultGrid(snapshot Snapshot, row, col, rowOffset int, options ...gridOptio
 				selected := i == row && j == col
 				label := fmt.Sprintf("Row %d, column %d (%s): %s", rowOffset+i+1, j+1, snapshot.Columns[j], value)
 				line.Children = append(line.Children, el.Td{
-					Common: ui.Common{Key: "cell-" + strconv.Itoa(i) + "-" + strconv.Itoa(j), Aria: label, Actions: &ui.Actions{Click: "select-cell"}},
+					Common: ui.Common{Key: "cell-" + strconv.Itoa(i) + "-" + strconv.Itoa(j), Aria: label, Actions: &ui.Actions{Click: "select-cell", DblClick: "open-detail"}},
 					Class:  "perk-cell",
 					Attrs:  map[string]any{"role": "gridcell", "aria-selected": selected, "data-row": i, "data-col": j},
 					Text:   value,
@@ -2872,7 +4173,17 @@ func (v *viewer) key(key tern.Key) bool {
 		}
 		switch {
 		case v.logView && key.Is("enter"):
+			return v.openLogDetail()
+		case v.logView && key.Is("l"):
 			return v.loadLogQuery()
+		case v.logView && key.Is("e"):
+			if v.logRow >= 0 && v.logRow < len(v.snapshot.QueryLog) && v.snapshot.QueryLog[v.logRow].Replayable {
+				v.openExplain(v.snapshot.QueryLog[v.logRow].Statement)
+				return true
+			}
+			return false
+		case v.results && !v.logView && key.Is("enter"):
+			return v.openCellDetail()
 		case v.logView && (key.Is("p") || key.Is("page_up")):
 			v.moveLogPage(-1)
 			return true
@@ -3217,6 +4528,276 @@ func (v *viewer) edit(e *tern.Edit) bool {
 
 func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (changed, stop bool) {
 	canonicalizeInput(input)
+	if v.quitConfirm {
+		switch e := input.(type) {
+		case tern.Key:
+			switch {
+			case e.Is("escape"), e.Is("n"):
+				v.quitConfirm = false
+				return true, false
+			case e.Is("enter"), e.Is("y"):
+				if v.snapshot.Quit != nil {
+					v.snapshot.Quit()
+				}
+				return true, true
+			}
+		case *tern.Action:
+			switch e.ID {
+			case "layer.quit-confirm.foot.accept":
+				if v.snapshot.Quit != nil {
+					v.snapshot.Quit()
+				}
+				return true, true
+			case "layer.quit-confirm.foot.cancel":
+				v.quitConfirm = false
+				return true, false
+			}
+		}
+		return false, false
+	}
+	if v.settingsOpen {
+		switch e := input.(type) {
+		case tern.Key:
+			if e.Is("escape") || e.Is("enter") {
+				v.settingsOpen = false
+				return true, false
+			}
+		case *tern.Action:
+			if e.ID == "layer.settings.foot.close" {
+				v.settingsOpen = false
+				return true, false
+			}
+		}
+		return false, false
+	}
+	if v.helpOpen {
+		switch e := input.(type) {
+		case tern.Key:
+			if e.Is("escape") || e.Is("enter") || e.Is("f1") {
+				v.helpOpen = false
+				return true, false
+			}
+		case *tern.Action:
+			if e.ID == "layer.help.foot.close" {
+				v.helpOpen = false
+				return true, false
+			}
+		}
+		return false, false
+	}
+	if v.paletteOpen {
+		commands := v.filteredPaletteCommands()
+		v.paletteIndex = min(max(v.paletteIndex, 0), max(0, len(commands)-1))
+		switch e := input.(type) {
+		case tern.Key:
+			switch {
+			case e.Is("escape"):
+				v.paletteOpen = false
+				return true, false
+			case e.Is("up"), e.Is("k"):
+				v.paletteIndex = max(0, v.paletteIndex-1)
+				return true, false
+			case e.Is("down"), e.Is("j"):
+				v.paletteIndex = min(max(0, len(commands)-1), v.paletteIndex+1)
+				return true, false
+			case e.Is("enter"):
+				if len(commands) > 0 {
+					return v.runPaletteAction(ctx, query, commands[v.paletteIndex].action)
+				}
+				return true, false
+			case e.Is("backspace") && v.paletteCursor > 0:
+				v.paletteQuery = append(v.paletteQuery[:v.paletteCursor-1], v.paletteQuery[v.paletteCursor:]...)
+				v.paletteCursor--
+				v.paletteIndex = 0
+				return true, false
+			case e.Is("delete") && v.paletteCursor < len(v.paletteQuery):
+				v.paletteQuery = append(v.paletteQuery[:v.paletteCursor], v.paletteQuery[v.paletteCursor+1:]...)
+				v.paletteIndex = 0
+				return true, false
+			case e.Is("left"):
+				v.paletteCursor = max(0, v.paletteCursor-1)
+				return true, false
+			case e.Is("right"):
+				v.paletteCursor = min(len(v.paletteQuery), v.paletteCursor+1)
+				return true, false
+			case e.Is("home"):
+				v.paletteCursor = 0
+				return true, false
+			case e.Is("end"):
+				v.paletteCursor = len(v.paletteQuery)
+				return true, false
+			case e.Name == "paste" || e.Text != "" && !e.Ctrl && !e.Alt && !e.Meta:
+				insert := []rune(strings.ReplaceAll(strings.ReplaceAll(e.Text, "\n", ""), "\r", ""))
+				v.paletteQuery = append(append(append([]rune(nil), v.paletteQuery[:v.paletteCursor]...), insert...), v.paletteQuery[v.paletteCursor:]...)
+				v.paletteCursor += len(insert)
+				v.paletteIndex = 0
+				return true, false
+			}
+		case *tern.Action:
+			switch {
+			case e.ID == "layer.command-palette.foot.close":
+				v.paletteOpen = false
+				return true, false
+			case strings.HasPrefix(e.ID, "layer.command-palette.item-"):
+				index, err := strconv.Atoi(strings.TrimPrefix(e.ID, "layer.command-palette.item-"))
+				if err == nil && index >= 0 && index < len(commands) {
+					return v.runPaletteAction(ctx, query, commands[index].action)
+				}
+			}
+		}
+		return false, false
+	}
+	if v.document != nil {
+		switch e := input.(type) {
+		case tern.Key:
+			return v.documentKey(ctx, e), false
+		case *tern.Edit:
+			return v.documentEdit(e), false
+		case *tern.Action:
+			switch e.ID {
+			case "layer.document-editor.foot.save":
+				v.requestDocumentSave()
+				return true, false
+			case "layer.document-editor.foot.cancel":
+				if v.document.confirming {
+					v.document.confirming = false
+				} else if !v.document.saving {
+					v.document, v.documentReadDone = nil, nil
+					v.focus = 2
+				}
+				return true, false
+			case "layer.document-confirm.foot.accept":
+				v.runDocumentSave(ctx)
+				return true, false
+			case "layer.document-confirm.foot.cancel":
+				v.document.confirming = false
+				return true, false
+			}
+		}
+		return false, false
+	}
+	if v.schemaForm != nil {
+		switch e := input.(type) {
+		case tern.Key:
+			return v.schemaFormKey(ctx, query, e), false
+		case *tern.Edit:
+			return v.schemaFormEdit(e), false
+		case *tern.Focus:
+			if index, ok := strings.CutPrefix(e.ID, "layer.schema-form.field-"); ok {
+				if i, err := strconv.Atoi(index); err == nil && i >= 0 && i < len(v.schemaForm.fields) {
+					v.schemaForm.focus = i
+					v.schemaForm.cursor = len([]rune(v.schemaForm.values[i]))
+					return true, false
+				}
+			}
+		case *tern.Change:
+			if e.ID == "layer.schema-form.unique" {
+				if on, ok := e.Value.(bool); ok {
+					v.schemaForm.unique = on
+					return true, false
+				}
+			}
+		case *tern.Action:
+			switch e.ID {
+			case "layer.schema-form.foot.cancel":
+				if v.schemaForm.confirming {
+					v.schemaForm.confirming = false
+				} else {
+					v.schemaForm = nil
+					v.focus, v.results = 1, false
+				}
+				return true, false
+			case "layer.schema-form.foot.run":
+				if v.schemaForm.confirming {
+					v.runSchemaStatement(ctx, query)
+				} else {
+					v.requestSchemaRun(ctx, query)
+				}
+				return true, false
+			case "layer.schema-confirm.foot.accept":
+				v.runSchemaStatement(ctx, query)
+				return true, false
+			case "layer.schema-confirm.foot.cancel":
+				v.schemaForm.confirming = false
+				return true, false
+			}
+		}
+		return false, false
+	}
+	if v.cellDetail != nil {
+		switch e := input.(type) {
+		case tern.Key:
+			if e.Is("escape") || e.Is("enter") {
+				v.cellDetail = nil
+				v.focus = 2
+				return true, false
+			}
+		case *tern.Action:
+			if e.ID == "layer.cell-detail.foot.close" {
+				v.cellDetail = nil
+				v.focus = 2
+				return true, false
+			}
+		}
+		return false, false
+	}
+	if v.logDetail != nil {
+		entry := *v.logDetail
+		switch e := input.(type) {
+		case tern.Key:
+			switch {
+			case e.Is("escape"), e.Is("enter"):
+				v.logDetail = nil
+				v.focus = 3
+				return true, false
+			case e.Is("e") && entry.Replayable:
+				v.logDetail = nil
+				v.focus = 3
+				v.openExplain(entry.Statement)
+				return true, false
+			}
+		case *tern.Action:
+			switch e.ID {
+			case "layer.log-detail.foot.close":
+				v.logDetail = nil
+				v.focus = 3
+				return true, false
+			case "layer.log-detail.foot.load":
+				v.logDetail = nil
+				v.focus = 3
+				if v.logRow >= 0 && v.logRow < len(v.snapshot.QueryLog) {
+					v.loadStatement(v.snapshot.QueryLog[v.logRow].Statement)
+					v.message = "Query loaded; Next query restores the previous draft"
+				}
+				return true, false
+			case "layer.log-detail.foot.explain":
+				v.logDetail = nil
+				v.focus = 3
+				v.openExplain(entry.Statement)
+				return true, false
+			case "layer.log-detail.foot.run":
+				v.logDetail = nil
+				v.focus = 3
+				if v.logRow >= 0 && v.logRow < len(v.snapshot.QueryLog) {
+					v.loadStatement(v.snapshot.QueryLog[v.logRow].Statement)
+					v.start(ctx, query, false)
+				}
+				return true, false
+			}
+		}
+		return false, false
+	}
+	if action, ok := input.(*tern.Action); ok && action.ID == "dock.commands" {
+		return v.openPalette(), false
+	}
+	if key, ok := input.(tern.Key); ok && (key.Is("ctrl+k") || key.Is("f1")) {
+		if key.Is("f1") {
+			v.helpOpen = true
+		} else {
+			v.openPalette()
+		}
+		return true, false
+	}
 	if v.snapshot.Connection != nil && v.snapshot.Connection.Open {
 		return v.connectionInput(ctx, input)
 	}
@@ -3295,6 +4876,12 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				v.chooseExplain(int(e.Text[0] - '1'))
 			}
 			return true, false
+		}
+		if e.Is("tab") && v.focus == 0 && v.acceptCompletion() {
+			return true, false
+		}
+		if e.Is("ctrl+e") && v.focus == 0 && v.cancel == nil {
+			return v.startExternalEditor(), false
 		}
 		if v.writeFieldKey(e) {
 			return true, false
@@ -3410,7 +4997,25 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			}
 			v.browseFilterOpen, v.focus = true, 5
 			return true, false
+		case e.Is("a") && v.focus == 1 && !v.results && !v.logView && !v.browseView && !v.notificationView:
+			if item, ok := v.selectedSchemaItem(); ok {
+				switch kind := strings.ToLower(item.Kind); kind {
+				case "database", "schema":
+					return v.openSchemaForm("create-table"), false
+				case "table":
+					return v.openSchemaForm("add-column"), false
+				}
+			}
+			return false, false
+		case e.Is("m") || e.Is("r") && v.focus == 1 && !v.results && !v.logView && !v.browseView && !v.notificationView:
+			if item, ok := v.selectedSchemaItem(); ok && strings.EqualFold(item.Kind, "table") {
+				return v.openSchemaForm("rename-table"), false
+			}
+			return false, false
 		case e.Is("d") && v.focus == 1 && !v.results && !v.logView && !v.browseView && !v.notificationView:
+			if item, ok := v.selectedSchemaItem(); ok && strings.EqualFold(item.Kind, "table") {
+				return v.openSchemaForm("drop-table"), false
+			}
 			return v.startScopeDiagram(ctx), false
 		case e.Is("b") && v.focus == 1 && !v.results && !v.logView && !v.browseView:
 			if v.browseOpen {
@@ -3462,6 +5067,8 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		}
 		if v.browseView && v.focus == 2 && !e.Is("tab") && !e.Is("shift+tab") {
 			switch {
+			case e.Is("enter"):
+				return v.openCellDetail(), false
 			case e.Is("ctrl+page_up"):
 				return v.moveBrowsePage(ctx, false), false
 			case e.Is("ctrl+page_down"):
@@ -3747,6 +5354,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		}
 		if v.logRow >= 0 && v.logRow < len(v.snapshot.QueryLog) {
 			switch e.ID {
+			case "main.query-log." + logActionKey("detail", v.logGeneration, v.logRow):
+				v.logView, v.focus = true, 3
+				return v.openLogDetail(), false
 			case "main.query-log." + logActionKey("load", v.logGeneration, v.logRow):
 				return v.loadLogQuery(), false
 			case "main.query-log." + logActionKey("replay", v.logGeneration, v.logRow):
@@ -3778,6 +5388,12 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				}
 				return false, false
 			}
+		}
+		if e.Act == "open-detail" {
+			if _, _, ok := gridCellFromID(e.ID); ok {
+				return v.openCellDetail(), false
+			}
+			return false, false
 		}
 		if e.Act == "sort" && v.browseView && e.ID == "main.browse.results.table" {
 			return v.sortBrowseFromHeader(ctx, e.Value), false
@@ -3849,6 +5465,14 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			return true, false
 		}
 		switch e.ID {
+		case "main.new-table":
+			return v.openSchemaForm("create-table"), false
+		case "main.add-column":
+			return v.openSchemaForm("add-column"), false
+		case "main.rename-table":
+			return v.openSchemaForm("rename-table"), false
+		case "main.drop-table":
+			return v.openSchemaForm("drop-table"), false
 		case "main.open-scope-diagram":
 			return v.startScopeDiagram(ctx), false
 		case "main.scope-diagram.close":
@@ -3883,6 +5507,10 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				return false, false
 			}
 			return v.moveBrowsePage(ctx, true), false
+		case "main.browse.document-insert":
+			return v.openDocumentInsert(), false
+		case "main.browse.document-edit":
+			return v.openDocumentEdit(ctx), false
 		case "main.browse.write-insert":
 			return v.openBrowseInsert(), false
 		case "main.browse.write-edit":
@@ -4000,6 +5628,13 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		case "dock.actions.explain":
 			v.openExplain(string(v.draft))
 			return true, false
+		case "dock.actions.edit":
+			return v.startExternalEditor(), false
+		case "dock.actions.view-cell":
+			if !v.openCellDetail() {
+				v.message = "Select a result cell first"
+			}
+			return true, false
 		case "main.query-log.prevpage", "main.query-log.nextpage":
 			delta := -1
 			if e.ID == "main.query-log.nextpage" {
@@ -4051,6 +5686,20 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		}
 	}
 	return false, false
+}
+
+// focusTarget is the native control that owns the caret for a viewer focus
+// slot; "" means the surface takes no text focus.
+func (v *viewer) focusTarget() string {
+	switch v.focus {
+	case 0:
+		return nativeEditorID
+	case 4:
+		return nativeSchemaFilterID
+	case 10:
+		return "main.chat.input"
+	}
+	return ""
 }
 
 // Run displays the viewer until closed, returning the final editor draft.
@@ -4127,6 +5776,9 @@ func RunWithUpdates(ctx context.Context, snapshot Snapshot, query func(context.C
 			} else if chatFocusReturned(oldFocus, v.focus) {
 				id := nativeEditorID
 				focusAfterRender = &id
+			} else if oldFocus != v.focus {
+				id := v.focusTarget()
+				focusAfterRender = &id
 			}
 			changed = true
 		case result := <-v.done:
@@ -4144,6 +5796,9 @@ func RunWithUpdates(ctx context.Context, snapshot Snapshot, query func(context.C
 			} else if chatFocusReturned(oldFocus, v.focus) {
 				id := nativeEditorID
 				focusAfterRender = &id
+			} else if oldFocus != v.focus {
+				id := v.focusTarget()
+				focusAfterRender = &id
 			}
 			changed = true
 		case result := <-v.inspectDone:
@@ -4158,6 +5813,29 @@ func RunWithUpdates(ctx context.Context, snapshot Snapshot, query func(context.C
 		case result := <-v.browseWriteDone:
 			v.finishBrowseWrite(ctx, result)
 			changed = true
+		case result := <-v.documentReadDone:
+			v.finishDocumentRead(result)
+			changed = true
+		case result := <-v.documentWriteDone:
+			v.finishDocumentWrite(ctx, result)
+			changed = true
+		case result := <-v.externalEditor:
+			v.externalEditor = nil
+			if result.err != nil {
+				v.message = "External editor failed: " + result.err.Error()
+			} else {
+				next := []rune(result.value)
+				if !slices.Equal(next, v.draft) {
+					v.recordUndo(0, len(v.draft), len(next))
+					v.draft, v.cursor = next, len(next)
+				}
+				v.focus = 0
+				v.message = "Query updated from external editor"
+			}
+			if err := surface.Focus(nativeEditorID); err != nil {
+				return draft, fmt.Errorf("focus Tern editor: %w", err)
+			}
+			changed = true
 		case next := <-inputs:
 			if next.err != nil {
 				return draft, next.err
@@ -4171,17 +5849,10 @@ func RunWithUpdates(ctx context.Context, snapshot Snapshot, query func(context.C
 			_, requestedFocus := next.input.(*tern.Focus)
 			action, isAction := next.input.(*tern.Action)
 			editorAction := isAction && (action.ID == "dock.actions.undo" || action.ID == "dock.actions.redo" || action.ID == "dock.actions.previous-query" || action.ID == "dock.actions.next-query" || strings.HasPrefix(action.ID, "main.query-log.load-") && changed)
-			// Detail editors receive focus directly from Tern. Clearing focus here
-			// would immediately remove their caret and prevent text selection.
-			if v.focus != 6 && v.focus != 8 && (oldFocus != v.focus || requestedFocus || editorAction) {
-				id := ""
-				if v.focus == 0 {
-					id = nativeEditorID
-				} else if v.focus == 4 {
-					id = nativeSchemaFilterID
-				} else if v.focus == 10 {
-					id = "main.chat.input"
-				}
+			// Notification detail editors receive focus directly from Tern.
+			// Cell and query-log detail sheets are read-only and take none.
+			if v.focus != 8 && (oldFocus != v.focus || requestedFocus || editorAction) {
+				id := v.focusTarget()
 				focusAfterRender = &id
 			}
 		}

@@ -302,6 +302,7 @@ func (m *Model) startTernSession(automatic bool) tea.Cmd {
 		}
 	}()
 	snapshot := m.ternPublish()
+	snapshot.Quit = func() { runtime.program.Send(tea.QuitMsg{}) }
 	inspect := ternSchemaInspector(m.Database, m.databaseInfo)
 	viewer := func() tea.Msg {
 		draft := snapshot.Statement
@@ -686,7 +687,14 @@ func (m Model) ternRequest(request ternQueryRequestMsg) (tea.Model, tea.Cmd) {
 		request.reply <- ternQueryReply{snapshot: m.ternPublish(), err: err}
 		return m, nil
 	}
-	updated, cmd := m.startQueryStatementContext(request.ctx, request.statement, false)
+	reloadSchema := false
+	if fields := strings.Fields(request.statement); len(fields) > 0 {
+		switch strings.ToUpper(fields[0]) {
+		case "ALTER", "CREATE", "DROP", "RENAME":
+			reloadSchema = true
+		}
+	}
+	updated, cmd := m.startQueryStatementContext(request.ctx, request.statement, reloadSchema)
 	m = updated.(Model)
 	if cmd == nil {
 		request.reply <- ternQueryReply{snapshot: m.ternPublish(), err: errors.New("query could not be started")}

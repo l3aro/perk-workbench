@@ -10,7 +10,6 @@ import (
 	"unicode/utf16"
 
 	"github.com/stencil-hq/tern-sdk/go/tern"
-	"github.com/stencil-hq/tern-sdk/go/tern/el"
 	"github.com/stencil-hq/tern-sdk/go/tern/ui"
 )
 
@@ -144,61 +143,157 @@ func (v *viewer) pluginConfirmText() string {
 
 func (v *viewer) pluginView() tern.View {
 	s, p := v.snapshot.Plugin, &v.plugin
-	box := el.Div{Common: ui.Common{Key: fmt.Sprintf("plugins-%d", p.generation)}}
-	button := func(id, label string) {
-		if p.control == id {
-			label = "▶ " + label
+	left := ui.Col{Common: ui.Common{Key: "plugin-list", Grow: 1}, Gap: ui.GapSM}
+	left.Children = append(left.Children, ui.Row{
+		Common:   ui.Common{Key: "head"},
+		Justify:  ui.JustifyBetween,
+		Align:    ui.AlignCenter,
+		Children: tern.Nodes{paneTitle("Plugins", 1, false), paneCount(len(s.Entries), "plugin", "plugins")},
+	})
+	for i, entry := range s.Entries {
+		variant := ui.ButtonQuiet
+		if entry.ID == p.selected {
+			variant = ui.ButtonPrimary
 		}
-		box.Children = append(box.Children, ui.Button{Common: ui.Common{Key: id}, Text: label})
+		left.Children = append(left.Children, ui.Button{
+			Common:  ui.Common{Key: fmt.Sprintf("entry-%d", i)},
+			Text:    entry.Label,
+			Variant: variant,
+			Size:    ui.SizeSM,
+		})
 	}
-	box.Children = append(box.Children, ui.Text{Text: "Plugins"})
+	if len(s.Entries) == 0 {
+		left.Children = append(left.Children, ui.Text{Spans: []ui.Span{{T: "No configured plugins", S: "muted"}}})
+	}
+	left.Children = append(left.Children, ui.Row{Gap: ui.GapSM, Wrap: true, Children: tern.Nodes{
+		compactButton(ui.Button{Common: ui.Common{Key: "refresh"}, Text: "Refresh status"}),
+		compactButton(ui.Button{Common: ui.Common{Key: "close"}, Text: "Return to workspace"}),
+	}})
+
+	right := ui.Col{Common: ui.Common{Key: "plugin-detail", Grow: 1}, Gap: ui.GapSM}
+	right.Children = append(right.Children, ui.Row{
+		Common:   ui.Common{Key: "head"},
+		Justify:  ui.JustifyBetween,
+		Align:    ui.AlignCenter,
+		Children: tern.Nodes{paneTitle("Plugin", 2, true)},
+	})
 	if s.Busy || p.pending != 0 {
-		box.Children = append(box.Children, ui.Text{Text: "Working…"})
+		right.Children = append(right.Children, ui.Text{Text: "Working…"})
 		if s.Message != "" {
-			box.Children = append(box.Children, ui.Text{Text: s.Message})
+			right.Children = append(right.Children, ui.Text{Text: s.Message})
 		}
 		if s.Cancellable {
-			button("cancel", "Cancel inspection")
+			right.Children = append(right.Children, compactButton(ui.Button{Common: ui.Common{Key: "cancel"}, Text: "Cancel inspection", Variant: ui.ButtonDanger}))
 		}
 	} else {
-		box.Children = append(box.Children, ui.Text{Text: "Plugin executable"})
+		right.Children = append(right.Children, ui.Text{Spans: []ui.Span{{T: "Plugin executable", S: "muted"}}})
 		cursor := min(p.cursor, len(p.value))
 		offset := len(utf16.Encode(p.value[:cursor]))
-		box.Children = append(box.Children, ui.Input{Common: ui.Common{Key: "input", Aria: "Plugin executable"}, Field: ui.Field{Text: string(p.value), Cursor: &offset}})
-		button("inspect", "Inspect plugin…")
+		right.Children = append(right.Children, ui.Input{
+			Common: ui.Common{Key: "input", Aria: "Plugin executable"},
+			Field:  ui.Field{Text: string(p.value), Cursor: &offset, Placeholder: ui.T("Path to a plugin executable"), Variant: ui.InputField},
+			Icon:   ui.IconTerminal,
+			Mono:   true,
+			Clear:  true,
+		})
+		right.Children = append(right.Children, ui.Row{Gap: ui.GapSM, Wrap: true, Children: tern.Nodes{
+			compactButton(ui.Button{Common: ui.Common{Key: "inspect"}, Text: "Inspect plugin…", Icon: ui.IconSearch}),
+		}})
 		if s.Preview != nil && s.Preview.Entry == strings.TrimSpace(string(p.value)) {
-			box.Children = append(box.Children, ui.Text{Text: s.Preview.Details})
-			button("approve", "Enable plugin…")
+			right.Children = append(right.Children, ui.Card{
+				Common:   ui.Common{Key: "preview"},
+				Head:     ui.T("Preview"),
+				Icon:     ui.IconPuzzle,
+				Variant:  ui.CardBare,
+				Children: tern.Nodes{ui.Text{Text: s.Preview.Details}},
+			})
+			right.Children = append(right.Children, ui.Row{Children: tern.Nodes{compactButton(ui.Button{Common: ui.Common{Key: "approve"}, Text: "Enable plugin…", Variant: ui.ButtonPrimary})}})
 		}
-		box.Children = append(box.Children, ui.Text{Text: "Configured plugins"})
-		for i, entry := range s.Entries {
-			label := entry.Label
-			if entry.ID == p.selected {
-				label += " (selected)"
-			}
-			button(fmt.Sprintf("entry-%d", i), label)
-		}
-		for _, entry := range s.Entries {
-			if entry.ID != p.selected {
-				continue
-			}
-			box.Children = append(box.Children, ui.Text{Text: entry.Details})
+		if entry, ok := v.selectedPluginEntry(); ok {
+			right.Children = append(right.Children, ui.Card{
+				Common:   ui.Common{Key: "selected"},
+				Head:     ui.T(entry.Label),
+				Icon:     ui.IconPuzzle,
+				Variant:  ui.CardBare,
+				Children: tern.Nodes{ui.Text{Text: entry.Details}},
+			})
+			actions := tern.Nodes{}
 			if entry.CanRestart {
-				button("restart", "Restart plugin…")
+				actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "restart"}, Text: "Restart plugin…", Icon: ui.IconRepeat}))
 			}
 			if entry.CanRemove {
-				button("remove", "Remove plugin…")
+				actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "remove"}, Text: "Remove plugin…", Icon: ui.IconTrash, Variant: ui.ButtonDanger}))
 			}
-			break
+			if len(actions) > 0 {
+				right.Children = append(right.Children, ui.Row{Gap: ui.GapSM, Wrap: true, Children: actions})
+			}
+		} else if s.Preview == nil || s.Preview.Entry != strings.TrimSpace(string(p.value)) {
+			right.Children = append(right.Children, ui.Text{Spans: []ui.Span{{T: "Select a configured plugin or inspect an executable.", S: "muted"}}})
 		}
-		button("refresh", "Refresh status")
-		button("close", "Return to workspace")
 		if s.Message != "" {
-			box.Children = append(box.Children, ui.Text{Text: s.Message})
+			right.Children = append(right.Children, ui.Text{Spans: []ui.Span{{T: s.Message, S: "muted"}}})
 		}
 	}
-	box.Children = append(box.Children, ui.Text{Text: "Tab / Shift+Tab: move · Enter: activate · Esc: cancel or return"})
-	return tern.View{Main: tern.Nodes{box}, Layer: v.pluginLayer()}
+	body := ui.Split{
+		Common:   ui.Common{Key: fmt.Sprintf("plugins-%d", p.generation), Grow: 1},
+		Dir:      ui.SplitRow,
+		Variant:  ui.SplitGutter,
+		H:        ui.Frac(1),
+		Sizes:    []float64{0.34, 0.66},
+		Min:      []ui.Extent{ui.Ch(28), ui.Ch(40)},
+		Children: tern.Nodes{left, right},
+	}
+	return tern.View{Main: tern.Nodes{v.pluginHeader(), body}, Dock: v.pluginDock(), Layer: v.pluginLayer()}
+}
+
+// selectedPluginEntry returns the configured entry the manager has selected.
+func (v *viewer) selectedPluginEntry() (PluginEntry, bool) {
+	s, p := v.snapshot.Plugin, &v.plugin
+	for _, entry := range s.Entries {
+		if entry.ID == p.selected {
+			return entry, true
+		}
+	}
+	return PluginEntry{}, false
+}
+
+// pluginHeader names the manager without borrowing the workspace controls.
+func (v *viewer) pluginHeader() ui.Row {
+	return ui.Row{
+		Common:  ui.Common{Key: "header"},
+		Justify: ui.JustifyBetween,
+		Align:   ui.AlignCenter,
+		Children: tern.Nodes{
+			ui.Badge{Common: ui.Common{Tone: ui.ToneAccent}, Text: "PERK WORKBENCH"},
+			ui.Text{Spans: []ui.Span{{T: "Plugins", S: "muted"}}},
+		},
+	}
+}
+
+// pluginDock is the manager footer: one status line and the key legend.
+func (v *viewer) pluginDock() tern.Nodes {
+	s, p := v.snapshot.Plugin, &v.plugin
+	status := s.Message
+	if s.Busy || p.pending != 0 {
+		status = "Working…"
+	}
+	if status == "" {
+		status = "Select a plugin or inspect an executable"
+	}
+	return tern.Nodes{ui.Row{
+		Common:  ui.Common{Key: "status"},
+		Justify: ui.JustifyBetween,
+		Align:   ui.AlignCenter,
+		Wrap:    true,
+		Children: tern.Nodes{
+			ui.Text{Spans: []ui.Span{{T: status, S: "muted"}}},
+			ui.Text{Spans: []ui.Span{
+				{T: "Tab", S: "key"}, {T: " controls  ", S: "muted"},
+				{T: "Enter", S: "key"}, {T: " activate  ", S: "muted"},
+				{T: "Esc", S: "key"}, {T: " back", S: "muted"},
+			}},
+		},
+	}}
 }
 
 // pluginLayer draws the pending plugin confirmation as a modal.
@@ -324,6 +419,23 @@ func (v *viewer) pluginAction(ctx context.Context, id string) bool {
 	return false
 }
 
+// pluginRest reduces a rendered plugin control id to the flat key the
+// handlers use, dropping the split-pane path segments.
+func pluginRest(id, prefix string) (string, bool) {
+	rest, ok := strings.CutPrefix(id, prefix)
+	if !ok {
+		return "", false
+	}
+	parts := strings.Split(rest, ".")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if _, err := strconv.Atoi(parts[i]); err == nil {
+			continue
+		}
+		return strings.Join(parts[i:], "."), true
+	}
+	return rest, true
+}
+
 func (v *viewer) pluginInput(ctx context.Context, input tern.Input) (bool, bool) {
 	s, p := v.snapshot.Plugin, &v.plugin
 	prefix := fmt.Sprintf("main.plugins-%d.", p.generation)
@@ -332,11 +444,11 @@ func (v *viewer) pluginInput(ctx context.Context, input tern.Input) (bool, bool)
 		if id := v.pluginConfirmActionID(e.ID); id != "" {
 			return v.pluginAction(ctx, id), false
 		}
-		if id, ok := strings.CutPrefix(e.ID, prefix); ok {
+		if id, ok := pluginRest(e.ID, prefix); ok {
 			return v.pluginAction(ctx, id), false
 		}
 	case *tern.Focus:
-		if id, ok := strings.CutPrefix(e.ID, prefix); ok && slices.Contains(v.pluginControls(), id) {
+		if id, ok := pluginRest(e.ID, prefix); ok && slices.Contains(v.pluginControls(), id) {
 			p.control = id
 			if id == "input" {
 				p.cursor = len(p.value)
@@ -347,7 +459,8 @@ func (v *viewer) pluginInput(ctx context.Context, input tern.Input) (bool, bool)
 		if s.Busy || p.pending != 0 || p.confirmAction != "" || s.Confirm != "" {
 			return false, false
 		}
-		if e.ID != prefix+"input" {
+		id, ok := pluginRest(e.ID, prefix)
+		if !ok || id != "input" {
 			return false, false
 		}
 		if e.Len != len(utf16.Encode(p.value)) {

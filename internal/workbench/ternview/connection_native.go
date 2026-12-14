@@ -42,6 +42,8 @@ type connectionUI struct {
 	cursor                        int
 	control                       string
 	generation                    uint64
+	filter                        []rune
+	filterCursor                  int
 	sequence, pending             uint64
 	pendingAction, pendingProfile string
 	pendingConfirmed              bool
@@ -159,9 +161,11 @@ func (v *viewer) connectionControls() []string {
 	if c.confirmAction != "" || s.Confirm != "" {
 		return []string{"confirm", "cancel-confirm"}
 	}
-	var controls []string
+	controls := []string{"profile-filter"}
 	for i := range s.Profiles {
-		controls = append(controls, fmt.Sprintf("profile-%d", i))
+		if v.connectionProfileMatches(i) {
+			controls = append(controls, fmt.Sprintf("profile-%d", i))
+		}
 	}
 	controls = append(controls, "new")
 	for i, f := range s.Fields {
@@ -191,7 +195,53 @@ func connectionMasked(f ConnectionField) bool {
 // connectionProfileFocused reports whether the keys are on the profiles
 // pane: a profile row or the New profile action.
 func connectionProfileFocused(c *connectionUI) bool {
-	return c.control == "new" || strings.HasPrefix(c.control, "profile-")
+	return c.control == "new" || c.control == "profile-filter" || strings.HasPrefix(c.control, "profile-")
+}
+
+// connectionProfileMatches filters saved profiles by name or driver.
+func (v *viewer) connectionProfileMatches(i int) bool {
+	s, c := v.snapshot.Connection, &v.connection
+	if i < 0 || i >= len(s.Profiles) {
+		return false
+	}
+	query := strings.ToLower(strings.TrimSpace(string(c.filter)))
+	if query == "" {
+		return true
+	}
+	p := s.Profiles[i]
+	return strings.Contains(strings.ToLower(p.Name), query) || strings.Contains(strings.ToLower(p.Driver), query)
+}
+
+// connectionFirstProfile returns the first visible profile index, or -1.
+func (v *viewer) connectionFirstProfile() int {
+	if v.snapshot.Connection == nil {
+		return -1
+	}
+	for i := range v.snapshot.Connection.Profiles {
+		if v.connectionProfileMatches(i) {
+			return i
+		}
+	}
+	return -1
+}
+
+// normalizeConnectionControl moves the cursor off a profile hidden by the
+// filter, matching the TUI's filtered list behavior.
+func (v *viewer) normalizeConnectionControl() {
+	c := &v.connection
+	i, ok := strings.CutPrefix(c.control, "profile-")
+	if !ok {
+		return
+	}
+	index, err := strconv.Atoi(i)
+	if err == nil && index >= 0 && index < len(v.snapshot.Connection.Profiles) && v.connectionProfileMatches(index) {
+		return
+	}
+	if first := v.connectionFirstProfile(); first >= 0 {
+		c.control = fmt.Sprintf("profile-%d", first)
+		return
+	}
+	c.control = "new"
 }
 
 func (v *viewer) connectionView() tern.View {
@@ -203,13 +253,26 @@ func (v *viewer) connectionView() tern.View {
 		Align:    ui.AlignCenter,
 		Children: tern.Nodes{paneTitle("Profiles", 1, connectionProfileFocused(c)), paneCount(len(s.Profiles), "profile", "profiles")},
 	})
+	cursor := len(utf16.Encode(c.filter))
+	profiles.Children = append(profiles.Children, ui.Input{
+		Common: ui.Common{Key: "profile-filter", Aria: "Filter saved connections"},
+		Field:  ui.Field{Text: string(c.filter), Cursor: &cursor, Placeholder: ui.T("Filter profiles"), Variant: ui.InputWell},
+		Icon:   ui.IconSearch,
+		Clear:  true,
+		Mono:   true,
+	})
+	visible := 0
 	for i, p := range s.Profiles {
+		if !v.connectionProfileMatches(i) {
+			continue
+		}
+		visible++
 		variant := ui.ButtonQuiet
 		if i == s.Selected {
 			variant = ui.ButtonPrimary
 		}
 		profiles.Children = append(profiles.Children, ui.Button{
-			Common:  ui.Common{Key: fmt.Sprintf("profile-%d", i), Grow: 1},
+			Common:  ui.Common{Key: fmt.Sprintf("profile-%d", i)},
 			Text:    p.Name,
 			Variant: variant,
 			Size:    ui.SizeSM,
@@ -218,6 +281,8 @@ func (v *viewer) connectionView() tern.View {
 	}
 	if len(s.Profiles) == 0 {
 		profiles.Children = append(profiles.Children, ui.Text{Spans: []ui.Span{{T: "No saved connections", S: "muted"}}})
+	} else if visible == 0 {
+		profiles.Children = append(profiles.Children, ui.Text{Spans: []ui.Span{{T: "No matching profiles", S: "muted"}}})
 	}
 	profiles.Children = append(profiles.Children, compactButton(ui.Button{Common: ui.Common{Key: "new"}, Text: "New profile", Icon: ui.IconPlus}))
 
@@ -589,6 +654,11 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 			return v.connectionAction(ctx, id), false
 		}
 		if id, ok := connectionRest(e.ID, prefix); ok {
+			if id == "profile-filter" && e.Act == "clear" {
+				c.filter, c.filterCursor = nil, 0
+				v.normalizeConnectionControl()
+				return true, false
+			}
 			return v.connectionAction(ctx, id), false
 		}
 	case *tern.Change:
@@ -626,6 +696,27 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 		rest, ok := connectionRest(e.ID, prefix)
 		if !ok {
 			return false, false
+		}
+		if rest == "profile-filter" {
+			if e.Len != len(utf16.Encode(c.filter)) {
+				return false, false
+			}
+			from, ok := runeOffset(c.filter, e.From)
+			if !ok {
+				return false, false
+			}
+			to, ok := runeOffset(c.filter, e.To)
+			if !ok || to < from {
+				return false, false
+			}
+			next := append(append(append([]rune(nil), c.filter[:from]...), []rune(e.Text)...), c.filter[to:]...)
+			cursor, ok := runeOffset(next, e.Cursor)
+			if !ok {
+				return false, false
+			}
+			c.filter, c.filterCursor, c.control = next, cursor, "profile-filter"
+			v.normalizeConnectionControl()
+			return true, false
 		}
 		id, ok := strings.CutPrefix(rest, "field-")
 		if !ok {
@@ -670,6 +761,50 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 	case tern.Key:
 		if transition && !s.Busy {
 			return false, false
+		}
+		if c.control == "profile-filter" && !s.Busy && !c.picker && c.confirmAction == "" && s.Confirm == "" {
+			switch {
+			case e.Is("tab"), e.Is("shift+tab"):
+				// Fall through to the control cycle below.
+			case e.Is("escape"):
+				c.filter, c.filterCursor = nil, 0
+				v.normalizeConnectionControl()
+				return true, false
+			case e.Is("enter"):
+				if first := v.connectionFirstProfile(); first >= 0 {
+					c.control = fmt.Sprintf("profile-%d", first)
+				}
+				return true, false
+			case e.Is("left"):
+				c.filterCursor = max(0, c.filterCursor-1)
+				return true, false
+			case e.Is("right"):
+				c.filterCursor = min(len(c.filter), c.filterCursor+1)
+				return true, false
+			case e.Is("home"):
+				c.filterCursor = 0
+				return true, false
+			case e.Is("end"):
+				c.filterCursor = len(c.filter)
+				return true, false
+			case e.Is("backspace") && c.filterCursor > 0:
+				c.filter = append(c.filter[:c.filterCursor-1], c.filter[c.filterCursor:]...)
+				c.filterCursor--
+				v.normalizeConnectionControl()
+				return true, false
+			case e.Is("delete") && c.filterCursor < len(c.filter):
+				c.filter = append(c.filter[:c.filterCursor], c.filter[c.filterCursor+1:]...)
+				v.normalizeConnectionControl()
+				return true, false
+			case e.Name == "paste" || e.Text != "" && !e.Ctrl && !e.Alt && !e.Meta:
+				insert := []rune(strings.ReplaceAll(strings.ReplaceAll(e.Text, "\n", ""), "\r", ""))
+				c.filter = append(append(append([]rune(nil), c.filter[:c.filterCursor]...), insert...), c.filter[c.filterCursor:]...)
+				c.filterCursor += len(insert)
+				v.normalizeConnectionControl()
+				return true, false
+			default:
+				return false, false
+			}
 		}
 		controls := v.connectionControls()
 		if len(controls) == 0 {

@@ -1750,11 +1750,14 @@ func TestQueryLogLoad(t *testing.T) {
 	if hasLoad() {
 		t.Fatal("non-replayable entry has a load button")
 	}
-	for _, input := range []tern.Input{tern.Key{Name: "enter"}, &tern.Action{ID: "main.query-log." + logActionKey("load", v.logGeneration, v.logRow)}} {
-		changed, stop := v.input(context.Background(), nil, input)
-		if changed || stop || string(v.draft) != "draft😀" || v.cursor != 2 || v.focus != 3 || v.logRow != 0 || v.snapshot.Rows[0][0] != "result" {
-			t.Fatal("non-replayable entry changed viewer state")
-		}
+	if changed, _ := v.input(context.Background(), nil, tern.Key{Name: "enter"}); !changed || v.logDetail == nil {
+		t.Fatal("Enter did not open the query-log detail")
+	}
+	if changed, _ := v.input(context.Background(), nil, tern.Key{Name: "escape"}); !changed || v.logDetail != nil || v.focus != 3 {
+		t.Fatal("Escape did not close the query-log detail")
+	}
+	if changed, stop := v.input(context.Background(), nil, &tern.Action{ID: "main.query-log." + logActionKey("load", v.logGeneration, v.logRow)}); changed || stop || string(v.draft) != "draft😀" || v.cursor != 2 || v.focus != 3 || v.logRow != 0 || v.snapshot.Rows[0][0] != "result" {
+		t.Fatal("non-replayable entry changed viewer state")
 	}
 	v.key(tern.Key{Name: "n"})
 	if !hasLoad() {
@@ -1766,8 +1769,8 @@ func TestQueryLogLoad(t *testing.T) {
 	}
 	v.focus, v.logView = 3, true
 	v.key(tern.Key{Name: "n"})
-	if !v.key(tern.Key{Name: "enter"}) || string(v.draft) != entries[2].Statement || v.focus != 0 {
-		t.Fatal("Enter did not load selected query")
+	if !v.key(tern.Key{Name: "l"}) || string(v.draft) != entries[2].Statement || v.focus != 0 {
+		t.Fatal("l did not load selected query")
 	}
 	v.key(tern.Key{Name: "n", Ctrl: true})
 	if string(v.draft) != entries[1].Statement {
@@ -1790,7 +1793,7 @@ func TestQueryLogLoadRestoresHistoryDraft(t *testing.T) {
 	v.cursor = 3
 	v.historyMove(true)
 	v.focus, v.logView = 3, true
-	v.key(tern.Key{Name: "enter"})
+	v.key(tern.Key{Name: "l"})
 	v.historyMove(false)
 	if string(v.draft) != "old" {
 		t.Fatal("displaced history entry not restored")

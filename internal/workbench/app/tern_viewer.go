@@ -114,6 +114,43 @@ func ternBrowser(service sharedsql.Service, info sharedsql.DatabaseInfo, readOnl
 				snapshot.BrowseKeys[i] = key
 			}
 		}
+		if capabilities.Document != nil {
+			snapshot.Document = capabilities.Document
+			snapshot.DocumentIDs = append([]sharedsql.DocumentPayload(nil), result.DocumentIDs...)
+			reader, canRead := service.(sharedsql.DocumentReader)
+			writer, canWrite := service.(sharedsql.DocumentWriter)
+			if canRead {
+				snapshot.DocumentRead = func(ctx context.Context, item ternview.SchemaItem, identity sharedsql.DocumentPayload) (sharedsql.DocumentPayload, error) {
+					return reader.ReadDocument(ctx, item.Name, identity)
+				}
+			}
+			if canWrite {
+				snapshot.DocumentWrite = func(ctx context.Context, request sharedsql.DocumentWriteRequest) (sharedsql.WriteResult, error) {
+					switch request.Operation {
+					case sharedsql.DocumentWriteInsert:
+						if request.Document == nil {
+							return sharedsql.WriteResult{}, errors.New("document payload is missing")
+						}
+						result, err := writer.InsertDocument(ctx, request.Collection, *request.Document)
+						return sharedsql.WriteResult{RowsAffected: result.RowsAffected, Statement: result.Statement, StatementMetadata: result.StatementMetadata}, err
+					case sharedsql.DocumentWriteReplace:
+						if request.ID == nil || request.Document == nil {
+							return sharedsql.WriteResult{}, errors.New("document identity or payload is missing")
+						}
+						result, err := writer.ReplaceDocument(ctx, request.Collection, *request.ID, *request.Document)
+						return sharedsql.WriteResult{RowsAffected: result.RowsAffected, Statement: result.Statement, StatementMetadata: result.StatementMetadata}, err
+					case sharedsql.DocumentWriteDelete:
+						if request.ID == nil {
+							return sharedsql.WriteResult{}, errors.New("document identity is missing")
+						}
+						result, err := writer.DeleteDocument(ctx, request.Collection, *request.ID)
+						return sharedsql.WriteResult{RowsAffected: result.RowsAffected, Statement: result.Statement, StatementMetadata: result.StatementMetadata}, err
+					default:
+						return sharedsql.WriteResult{}, fmt.Errorf("unsupported document operation %q", request.Operation)
+					}
+				}
+			}
+		}
 		return snapshot, result.HasMore || len(result.Rows) > options.Limit, nil
 	}
 }
@@ -205,7 +242,19 @@ func (m Model) ternViewerSnapshot() ternview.Snapshot {
 			}
 			return explainOptions(product, version, statement)
 		},
+		QuoteIdentifier: m.quoteIdentifier,
+		QuoteTable: func(item ternview.SchemaItem) string {
+			name := item.Name
+			if item.Database != "" && (product == "MySQL" || product == "PostgreSQL") {
+				name = item.Database + "." + name
+			}
+			return m.actionIdentifier(name)
+		},
 	}
+	for _, command := range m.editorLanguage().Commands {
+		snapshot.CompletionWords = append(snapshot.CompletionWords, command.Name)
+	}
+	snapshot.CompletionWords = append(snapshot.CompletionWords, BuiltinFunctions[product]...)
 	if m.Status != "" {
 		snapshot.Status = m.Status
 	}
