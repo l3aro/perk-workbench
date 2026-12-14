@@ -43,11 +43,9 @@ func TestScopeDiagramDuplicateNamesAndNavigation(t *testing.T) {
 	}{
 		{tern.Key{Name: "tab"}, 2},
 		{tern.Key{Name: "tab"}, 3},
-		{tern.Key{Name: "tab"}, 0},
 		{tern.Key{Name: "tab"}, 1},
 		{tern.Key{Name: "tab"}, 9},
 		{tern.Key{Name: "tab", Shift: true}, 1},
-		{tern.Key{Name: "tab", Shift: true}, 0},
 		{tern.Key{Name: "tab", Shift: true}, 3},
 		{tern.Key{Name: "tab", Shift: true}, 2},
 		{tern.Key{Name: "tab", Shift: true}, 9},

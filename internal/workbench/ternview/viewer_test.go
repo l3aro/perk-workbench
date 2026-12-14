@@ -56,6 +56,44 @@ func TestBrowseKeyboardOpenAndReturn(t *testing.T) {
 	}
 }
 
+func TestWorkspaceTabShortcutsCycle(t *testing.T) {
+	ctx := context.Background()
+	v := newViewer(Snapshot{
+		Schema: []SchemaItem{{Name: "items", Kind: "table"}},
+		Browse: func(context.Context, SchemaItem, sharedsql.BrowseOptions) (Snapshot, bool, error) {
+			return Snapshot{}, false, nil
+		},
+	})
+	defer v.stop()
+	v.inspect = func(context.Context, SchemaItem, SchemaSection) (SchemaInspection, error) {
+		return SchemaInspection{}, nil
+	}
+	v.targetOpen, v.targetItem = true, v.snapshot.Schema[0]
+	v.inspectOpen, v.inspectItem, v.inspectSection = true, 0, SchemaColumns
+	v.browseOpen, v.browseView, v.focus = true, true, 2
+	if active := v.viewTabs().Active; active != "browse" {
+		t.Fatalf("active = %q", active)
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "l", Shift: true}); !changed {
+		t.Fatal("L did not switch tabs")
+	}
+	if active := v.viewTabs().Active; active != string(SchemaColumns) || v.focus != 1 || v.browseView {
+		t.Fatalf("L ended on %q focus=%d browse=%t", active, v.focus, v.browseView)
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "h", Shift: true}); !changed || v.viewTabs().Active != "browse" || v.focus != 2 {
+		t.Fatalf("H ended on %q focus=%d", v.viewTabs().Active, v.focus)
+	}
+	v.focus = 0
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "l", Shift: true}); changed || v.viewTabs().Active != "browse" {
+		t.Fatal("L fired in the editor")
+	}
+	v.focus = 2
+	v.browseWrite = &browseWriteState{Mode: "insert"}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "l", Shift: true}); changed {
+		t.Fatal("L fired with a write form open")
+	}
+}
+
 func TestBrowseSupersededPageAndIndependentResults(t *testing.T) {
 	ctx := context.Background()
 	firstStarted, releaseFirst := make(chan struct{}), make(chan struct{})
@@ -1672,6 +1710,37 @@ func TestSchemaFilterNativeEditAndPointer(t *testing.T) {
 	}
 }
 
+func TestTabMovesThroughNumberedPanes(t *testing.T) {
+	v := newViewer(Snapshot{Rows: [][]string{{"a"}}, Columns: []string{"n"}})
+	ctx := context.Background()
+	v.focus = 1
+	var forward []int
+	for range 3 {
+		v.input(ctx, nil, tern.Key{Name: "tab"})
+		forward = append(forward, v.focus)
+	}
+	if !slices.Equal(forward, []int{2, 3, 1}) {
+		t.Fatalf("Tab order = %v, want 2,3,1", forward)
+	}
+	v.focus = 1
+	var backward []int
+	for range 3 {
+		v.input(ctx, nil, tern.Key{Name: "tab", Shift: true})
+		backward = append(backward, v.focus)
+	}
+	if !slices.Equal(backward, []int{3, 2, 1}) {
+		t.Fatalf("Shift+Tab order = %v, want 3,2,1", backward)
+	}
+	v.focus = 0
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "tab"}); !changed || v.focus != 3 {
+		t.Fatalf("Tab from the editor = %d, want the query log", v.focus)
+	}
+	v.focus = 0
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "tab", Shift: true}); !changed || v.focus != 1 {
+		t.Fatalf("Shift+Tab from the editor = %d, want the sidebar", v.focus)
+	}
+}
+
 func TestKeyboardNavigation(t *testing.T) {
 	v := viewer{focus: 1, snapshot: Snapshot{Schema: []SchemaItem{{Name: "one"}, {Name: "two"}}, Rows: [][]string{{"a"}, {"b"}}}}
 	v.key(tern.Key{Name: "down"})
@@ -1697,9 +1766,7 @@ func TestQueryLogNavigationAndDetail(t *testing.T) {
 		{Statement: "select 2", Status: "failed", Message: "bad query", Time: "10:01"},
 	}
 	v := newViewer(Snapshot{Statement: "draft", QueryLog: entries, Rows: [][]string{{"result"}}})
-	for range 3 {
-		v.key(tern.Key{Name: "tab"})
-	}
+	v.key(tern.Key{Name: "tab"})
 	if v.focus != 3 || !v.logView {
 		t.Fatalf("query log focus = %d, active = %v", v.focus, v.logView)
 	}

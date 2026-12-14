@@ -429,6 +429,7 @@ type viewer struct {
 	browseRow, browseCol int
 	browseWriteFn        BrowseWriteFunc
 	browseWrite          *browseWriteState
+	focusRequest         *string
 	browseWriteDone      chan browseWriteResult
 	browseWriteCancel    context.CancelFunc
 	browseWriteWorkers   sync.WaitGroup
@@ -588,6 +589,11 @@ const nativeGridCSS = `
 .perk-grid tbody tr:hover td { background: var(--l1); }
 .perk-grid td[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 0 0 0 2px var(--accent); }
 [data-role^="schema-"]:not([data-role="schema-database"]):not([data-role="schema-schema"]) { padding-left: 18px; }
+[data-role="write-form"] .sf-field-lbl { justify-content: flex-start !important; text-align: left !important; }
+[data-role="write-form"] .sf-field-lbl .sf-field-t { margin-left: 0 !important; margin-right: auto !important; text-align: left !important; }
+/* Reserve the value field's height so revealing it never shifts the form. */
+[data-role="write-form"] .sf-field { min-height: 30px; }
+[data-role="write-actions"] { margin-top: 12px; }
 `
 
 const (
@@ -761,6 +767,127 @@ func (v *viewer) viewTabs() ui.Tabs {
 	}
 	tabs.Active = active
 	return tabs
+}
+
+// selectWorkspaceTab switches to one workspace tab, as clicking it does.
+func (v *viewer) selectWorkspaceTab(ctx context.Context, id string) bool {
+	switch id {
+	case "chat":
+		if v.snapshot.Chat.Enabled {
+			v.openChat()
+			return true
+		}
+	case "notifications":
+		v.openNotifications(false)
+		return true
+	case "browse":
+		item, open := v.openSchemaItem()
+		if !open {
+			selected := v.selectedSchema()
+			if selected < 0 {
+				return false
+			}
+			item = v.snapshot.Schema[selected]
+		}
+		if !inspectable(item) {
+			return false
+		}
+		v.chatView, v.notificationView, v.results, v.logView = false, false, false, false
+		if v.inspectOpen {
+			v.closeInspect()
+		}
+		if v.scopeOpen {
+			v.closeScopeDiagram()
+		}
+		if !v.browseOpen && !v.startBrowseItem(ctx, item) {
+			return false
+		}
+		v.browseView, v.focus = true, 2
+		return true
+	case string(SchemaColumns), string(SchemaIndexes), string(SchemaForeignKeys):
+		section := SchemaSection(id)
+		item, open := v.openSchemaItem()
+		if !open {
+			return false
+		}
+		v.chatView, v.notificationView, v.browseView, v.results = false, false, false, false
+		if v.scopeOpen {
+			v.closeScopeDiagram()
+		}
+		if !v.inspectOpen || v.inspectItem != slices.Index(v.snapshot.Schema, item) {
+			return v.startInspectItem(ctx, item, section)
+		}
+		if section != v.inspectSection {
+			v.loadInspectSection(ctx, section)
+		}
+		v.focus = 1
+		return true
+	case "diagram":
+		item, open := v.openSchemaItem()
+		if !open {
+			return false
+		}
+		v.chatView, v.notificationView, v.browseView = false, false, false
+		if v.inspectOpen {
+			v.closeInspect()
+		}
+		if !v.scopeOpen {
+			return v.startScopeDiagramItem(ctx, item)
+		}
+		v.focus = 9
+		return true
+	case "query":
+		v.chatView, v.notificationView, v.browseView, v.results, v.logView = false, false, false, false, false
+		if v.inspectOpen {
+			v.closeInspect()
+		}
+		if v.scopeOpen {
+			v.closeScopeDiagram()
+		}
+		v.focus = 0
+		return true
+	}
+	return false
+}
+
+// workspaceTabFocused reports whether the workspace owns the keyboard, so the
+// tab cycle shortcuts never fight a text field (editor, filters, chat, forms).
+func (v *viewer) workspaceTabFocused() bool {
+	if v.browseWrite != nil {
+		return false
+	}
+	switch {
+	case v.focus == 2:
+		return true
+	case v.focus == 1 && v.inspectOpen:
+		return true
+	case v.focus == 9 && v.scopeOpen:
+		return true
+	case v.focus == 7 && v.notificationView:
+		return true
+	}
+	return false
+}
+
+// cycleWorkspaceTab switches to the next or previous workspace tab.
+func (v *viewer) cycleWorkspaceTab(ctx context.Context, next bool) bool {
+	tabs := v.viewTabs()
+	if len(tabs.Items) < 2 {
+		return false
+	}
+	index := slices.IndexFunc(tabs.Items, func(tab ui.Tab) bool { return tab.ID == tabs.Active })
+	if index < 0 {
+		index = 0
+	}
+	step := 1
+	if !next {
+		step = -1
+	}
+	index = (index + step + len(tabs.Items)) % len(tabs.Items)
+	if tabs.Items[index].ID == tabs.Active {
+		return false
+	}
+	return v.selectWorkspaceTab(ctx, tabs.Items[index].ID)
 }
 
 // openSchemaItem returns the object whose tabs and views are open, if any:
@@ -2236,6 +2363,7 @@ func (v *viewer) settingsOverlay() tern.Element {
 func (v *viewer) helpOverlay() tern.Element {
 	lines := []string{
 		"Tab / Shift+Tab   move focus",
+		"H / L             previous / next tab",
 		"Ctrl+Enter / F5   run query",
 		"Ctrl+C            cancel query",
 		"Ctrl+E            external editor",
@@ -2854,18 +2982,28 @@ func (v *viewer) finishBrowse(result browseResult) {
 // browseWriteState is the open native row write: insert fields, one edited
 // cell, or a delete confirmation.
 type browseWriteState struct {
-	Mode       string // insert, edit, delete
-	Row        int
-	Column     int
-	Columns    []BrowseColumn
-	Values     []string
-	Cursors    []int
-	Nulls      []bool
-	Defaults   []bool
-	Confirming bool
-	Saving     bool
-	Focus      int
-	Err        string
+	Mode         string // insert, row, edit, delete
+	Row          int
+	Column       int
+	Columns      []BrowseColumn
+	Values       []string
+	Cursors      []int
+	Nulls        []bool
+	Defaults     []bool
+	Original     []string
+	OriginalNull []bool
+	Confirming   bool
+	Saving       bool
+	Focus        int
+	Err          string
+}
+
+// dirty reports whether one column differs from the row the form opened on.
+func (s *browseWriteState) dirty(i int) bool {
+	if s.Nulls[i] {
+		return !s.OriginalNull[i]
+	}
+	return s.OriginalNull[i] || s.Values[i] != s.Original[i]
 }
 
 // writeEnabled reports whether this page can start a write at all.
@@ -2901,6 +3039,49 @@ func (v *viewer) openBrowseInsert() bool {
 	}
 	v.browseWrite = state
 	v.focus = 2
+	return true
+}
+
+// openBrowseRowEdit starts an edit form for every column of the selected row.
+func (v *viewer) openBrowseRowEdit() bool {
+	info := v.browseSnapshot.BrowseWriteInfo
+	if !v.writeEnabled() || info == nil || len(info.Columns) == 0 {
+		return false
+	}
+	row := v.browseRow
+	if row < 0 || row >= len(v.browseSnapshot.RawRows) || v.browseRowKey(row) == nil {
+		return false
+	}
+	raw := v.browseSnapshot.RawRows[row]
+	if len(raw) != len(info.Columns) {
+		return false
+	}
+	state := &browseWriteState{
+		Mode:         "row",
+		Row:          row,
+		Focus:        -1,
+		Columns:      slices.Clone(info.Columns),
+		Values:       make([]string, len(raw)),
+		Cursors:      make([]int, len(raw)),
+		Nulls:        make([]bool, len(raw)),
+		Original:     make([]string, len(raw)),
+		OriginalNull: make([]bool, len(raw)),
+	}
+	for i, value := range raw {
+		if value == nil {
+			state.Nulls[i], state.OriginalNull[i] = true, true
+			continue
+		}
+		state.Values[i], state.Original[i] = *value, *value
+		state.Cursors[i] = len([]rune(*value))
+	}
+	v.browseWrite = state
+	v.focus = 2
+	if i := slices.Index(state.Nulls, false); i >= 0 {
+		state.Focus = i
+		id := "main.browse.write-field-" + strconv.Itoa(i)
+		v.focusRequest = &id
+	}
 	return true
 }
 
@@ -3001,6 +3182,26 @@ func (v *viewer) browseWriteRequest() (BrowseWriteRequest, error) {
 		request.Action = "update"
 		request.Key = key
 		request.Values = []sharedsql.RowValue{{Name: state.Columns[0].Name, Value: value}}
+	case "row":
+		key := v.browseRowKey(state.Row)
+		if key == nil {
+			return BrowseWriteRequest{}, errors.New("selected row has no typed identity")
+		}
+		request.Action = "update"
+		request.Key = key
+		for i, column := range state.Columns {
+			if !state.dirty(i) {
+				continue
+			}
+			value := sharedsql.Value{Kind: sharedsql.ValueString, String: state.Values[i]}
+			if state.Nulls[i] {
+				value = sharedsql.Value{Kind: sharedsql.ValueNull}
+			}
+			request.Values = append(request.Values, sharedsql.RowValue{Name: column.Name, Value: value})
+		}
+		if len(request.Values) == 0 {
+			return BrowseWriteRequest{}, errors.New("no changes to save")
+		}
 	case "delete":
 		key := v.browseRowKey(state.Row)
 		if key == nil {
@@ -3162,9 +3363,10 @@ func (v *viewer) browseContent() el.Div {
 	}
 	if info := v.browseSnapshot.BrowseWriteInfo; info != nil && info.Enabled && !info.ReadOnly && v.browseWrite == nil {
 		actions = append(actions,
-			compactButton(ui.Button{Common: ui.Common{Key: "write-insert"}, Text: "Insert row"}),
-			compactButton(ui.Button{Common: ui.Common{Key: "write-edit"}, Text: "Edit cell"}),
-			compactButton(ui.Button{Common: ui.Common{Key: "write-delete"}, Text: "Delete row"}))
+			compactButton(ui.Button{Common: ui.Common{Key: "write-insert"}, Text: "Insert row", Keys: []string{"a"}}),
+			compactButton(ui.Button{Common: ui.Common{Key: "write-row"}, Text: "Edit row", Keys: []string{"e"}}),
+			compactButton(ui.Button{Common: ui.Common{Key: "write-edit"}, Text: "Edit cell", Keys: []string{"i"}}),
+			compactButton(ui.Button{Common: ui.Common{Key: "write-delete"}, Text: "Delete row", Keys: []string{"d"}}))
 	}
 	if capability := v.documentCapability(); capability != nil && capability.Text && !v.snapshot.ReadOnly {
 		actions = append(actions,
@@ -3177,7 +3379,6 @@ func (v *viewer) browseContent() el.Div {
 	}
 	if v.browseWrite != nil && !v.browseWrite.Confirming {
 		content.Children = append(content.Children, v.browseWritePanel()...)
-		content.Children = append(content.Children, ui.Button{Common: ui.Common{Key: "close"}, Text: "Close browse"})
 		return content
 	}
 	if requireFilterPanel(v) {
@@ -3249,58 +3450,131 @@ func (v *viewer) browseFilterPanel() tern.Nodes {
 	return nodes
 }
 
-// browseWritePanel renders the open insert/edit/delete form.
+// browseWritePanel renders the open insert/edit/delete form as a field grid:
+// one line per column, with its value mode beside the label.
 func (v *viewer) browseWritePanel() tern.Nodes {
 	state := v.browseWrite
 	var nodes tern.Nodes
+	title := "Insert row"
+	var meta string
 	switch state.Mode {
 	case "insert":
-		nodes = append(nodes, ui.Text{Text: "Insert row · every column starts on DEFAULT"})
+		meta = fmt.Sprintf("%s · %d columns", v.browseItem.Name, len(state.Columns))
+	case "row":
+		title = "Edit row"
+		meta = fmt.Sprintf("%s · row %d", v.browseItem.Name, v.browseOffset+state.Row+1)
 	case "edit":
-		nodes = append(nodes, ui.Text{Text: fmt.Sprintf("Edit %s · row %d", state.Columns[0].Name, v.browseOffset+state.Row+1)})
+		title = "Edit " + state.Columns[0].Name
+		meta = fmt.Sprintf("%s · row %d", v.browseItem.Name, v.browseOffset+state.Row+1)
 	case "delete":
-		nodes = append(nodes, ui.Text{Text: fmt.Sprintf("Delete row %d?", v.browseOffset+state.Row+1)})
+		title = fmt.Sprintf("Delete row %d?", v.browseOffset+state.Row+1)
+		meta = v.browseItem.Name
+	}
+	head := ui.Row{Justify: ui.JustifyBetween, Align: ui.AlignCenter, Wrap: true}
+	headText := ui.Text{Spans: []ui.Span{{T: title, S: "strong"}}}
+	if meta != "" {
+		headText.Spans = append(headText.Spans, ui.Span{T: "  " + meta, S: "muted"})
+	}
+	head.Children = tern.Nodes{headText}
+	if state.Mode != "delete" {
+		head.Children = append(head.Children, ui.Text{Spans: []ui.Span{{T: "Esc cancels", S: "muted"}}})
+	}
+	nodes = append(nodes, head)
+	if state.Mode == "insert" {
+		nodes = append(nodes, ui.Text{Spans: []ui.Span{{T: "Leave a column on Default to let the database fill it in.", S: "muted"}}})
 	}
 	if state.Mode != "delete" {
+		form := ui.Col{Common: ui.Common{Role: "write-form"}, Gap: ui.GapSM}
 		for i, column := range state.Columns {
-			label := column.Name + " (" + column.Type + ")"
-			switch {
-			case state.Nulls[i]:
-				label += " · NULL"
-			case state.Defaults != nil && state.Defaults[i]:
-				label += " · DEFAULT"
-			}
-			nodes = append(nodes, ui.Text{Text: label})
-			if state.Mode == "insert" && state.Defaults[i] {
-				nodes = append(nodes, ui.Text{Spans: []ui.Span{{T: "Value is ignored while DEFAULT is selected", S: "muted"}}})
-			}
-			cursor := state.Cursors[i]
-			nodes = append(nodes, ui.Input{
-				Common: ui.Common{Key: "write-field-" + strconv.Itoa(i)},
-				Field:  ui.Field{Text: state.Values[i], Cursor: &cursor, Placeholder: ui.T("Value")},
-			})
-			buttons := tern.Nodes{
-				compactButton(ui.Button{Common: ui.Common{Key: "write-value-" + strconv.Itoa(i)}, Text: "VALUE"}),
-			}
-			if column.Nullable {
-				buttons = append(buttons, compactButton(ui.Button{Common: ui.Common{Key: "write-null-" + strconv.Itoa(i)}, Text: "NULL"}))
-			}
-			if state.Mode == "insert" {
-				buttons = append(buttons, compactButton(ui.Button{Common: ui.Common{Key: "write-default-" + strconv.Itoa(i)}, Text: "DEFAULT"}))
-			}
-			nodes = append(nodes, ui.Row{Gap: ui.GapSM, Wrap: true, Children: buttons})
+			form.Children = append(form.Children, v.browseWriteField(i, column, state))
 		}
+		nodes = append(nodes, form)
 	}
 	if state.Err != "" {
 		nodes = append(nodes, ui.Text{Spans: []ui.Span{{T: state.Err, S: "error"}}})
 	}
 	switch {
 	case state.Saving:
-		nodes = append(nodes, ui.Text{Text: "Writing…"})
+		nodes = append(nodes, ui.Text{Spans: []ui.Span{{T: "Writing…", S: "muted"}}})
 	default:
-		nodes = append(nodes, ui.Button{Common: ui.Common{Key: "write-review"}, Text: "Review write"}, ui.Button{Common: ui.Common{Key: "write-cancel"}, Text: "Cancel"})
+		actions := ui.Row{Common: ui.Common{Role: "write-actions"}, Gap: ui.GapMD, Align: ui.AlignCenter, Wrap: true}
+		actions.Children = tern.Nodes{
+			ui.Button{Common: ui.Common{Key: "write-review"}, Text: "Save", Variant: ui.ButtonPrimary},
+			ui.Button{Common: ui.Common{Key: "write-cancel"}, Text: "Cancel", Variant: ui.ButtonQuiet},
+		}
+		nodes = append(nodes, actions)
 	}
 	return nodes
+}
+
+// writeFieldNode is a write form's field: the column label before the
+// control and its value mode.
+type writeFieldNode struct {
+	Label      ui.Rich   `json:"label,omitzero"`
+	Variant    string    `json:"variant,omitzero"`
+	LabelWidth ui.Extent `json:"labelWidth,omitzero"`
+}
+
+// browseWriteField renders one column's label, value field and mode segments.
+func (v *viewer) browseWriteField(i int, column BrowseColumn, state *browseWriteState) tern.Element {
+	mode := state.writeMode(i)
+	label := []ui.Span{{T: column.Name, S: "strong"}}
+	if column.Type != "" {
+		label = append(label, ui.Span{T: "  " + column.Type, S: "muted"})
+	}
+	controls := tern.Nodes{}
+	modes := []string{}
+	if state.Mode == "insert" {
+		modes = append(modes, "default")
+	}
+	if column.Nullable {
+		modes = append(modes, "null")
+	}
+	modes = append(modes, "value")
+	if len(modes) > 1 {
+		// The segments lead, so their place never depends on whether the
+		// value field is showing.
+		tabs := ui.Tabs{Common: ui.Common{Key: "write-mode-" + strconv.Itoa(i), Aria: column.Name + " value mode"}, Variant: ui.TabsSegmented, Active: mode}
+		for _, item := range modes {
+			tabs.Items = append(tabs.Items, ui.Tab{ID: item, Label: ui.T(writeModeLabel(item))})
+		}
+		controls = append(controls, tabs)
+	}
+	if mode == "value" {
+		text := state.Values[i]
+		cursor := min(max(state.Cursors[i], 0), len([]rune(text)))
+		offset := len(utf16.Encode([]rune(text)[:cursor]))
+		controls = append(controls, ui.Input{
+			Common: ui.Common{Key: "write-field-" + strconv.Itoa(i), Grow: 1, Aria: column.Name},
+			Field:  ui.Field{Text: text, Cursor: &offset, Placeholder: ui.T("Empty string"), Variant: ui.InputField},
+		})
+	}
+	row := ui.Row{Common: ui.Common{Grow: 1}, Gap: ui.GapSM, Align: ui.AlignCenter, Children: controls}
+	return ui.Build(tern.KindField, writeFieldNode{Label: ui.Spans(label...), Variant: "grid", LabelWidth: ui.Ch(24)}, []tern.Element{row})
+}
+
+// writeMode reports the value mode of one open write field.
+func (s *browseWriteState) writeMode(i int) string {
+	switch {
+	case s.Nulls[i]:
+		return "null"
+	case s.Defaults != nil && s.Defaults[i]:
+		return "default"
+	default:
+		return "value"
+	}
+}
+
+// writeModeLabel names one value mode.
+func writeModeLabel(mode string) string {
+	switch mode {
+	case "null":
+		return "Null"
+	case "default":
+		return "Default"
+	default:
+		return "Value"
+	}
 }
 
 // browseWriteSummary is the confirmation text for the open write.
@@ -3329,6 +3603,22 @@ func (v *viewer) browseWriteSummary() string {
 			value = "NULL"
 		}
 		return fmt.Sprintf("Update row %d: %s = %s?", v.browseOffset+state.Row+1, state.Columns[0].Name, value)
+	case "row":
+		var parts []string
+		for i, column := range state.Columns {
+			if !state.dirty(i) {
+				continue
+			}
+			value := strconv.Quote(state.Values[i])
+			if state.Nulls[i] {
+				value = "NULL"
+			}
+			parts = append(parts, column.Name+" = "+value)
+		}
+		if len(parts) == 0 {
+			return fmt.Sprintf("Row %d has no changes.", v.browseOffset+state.Row+1)
+		}
+		return fmt.Sprintf("Update row %d: %s?", v.browseOffset+state.Row+1, strings.Join(parts, ", "))
 	default:
 		return fmt.Sprintf("Delete row %d? This cannot be undone.", v.browseOffset+state.Row+1)
 	}
@@ -4150,19 +4440,36 @@ func (v *viewer) key(key tern.Key) bool {
 	}
 	if key.Is("tab") || key.Is("shift+tab") {
 		v.notificationView = false
+		back := key.Is("shift+tab")
 		switch {
-		case v.scopeOpen && v.focus == 1 && !key.Shift:
+		case v.scopeOpen && v.focus == 1 && !back:
 			v.focus = 9
-		case v.scopeOpen && v.focus == 2 && key.Shift:
+		case v.scopeOpen && v.focus == 2 && back:
 			v.focus = 9
-		case v.focus == 9 && key.Shift:
+		case v.focus == 9 && back:
 			v.focus = 1
 		case v.focus == 9:
 			v.focus = 2
-		case key.Shift:
-			v.focus = (v.focus + 3) % 4
+		case back:
+			// The panes run 1, 2, 3; the editor and the results grid are
+			// the workspace pane's two states, never extra stops.
+			switch v.focus {
+			case 1:
+				v.focus = 3
+			case 3:
+				v.focus = 2
+			default:
+				v.focus = 1
+			}
 		default:
-			v.focus = (v.focus + 1) % 4
+			switch v.focus {
+			case 1:
+				v.focus = 2
+			case 3:
+				v.focus = 1
+			default:
+				v.focus = 3
+			}
 		}
 		if v.focus > 0 {
 			v.browseView = false
@@ -4907,6 +5214,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			}
 			return true, false
 		}
+		if v.browseWrite != nil && !v.browseWrite.Saving && e.Is("escape") {
+			return v.cancelBrowseWrite(), false
+		}
 		if len(v.explainChoices) > 0 {
 			switch {
 			case e.Is("escape"):
@@ -5032,6 +5342,10 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				return false, false
 			}
 			return false, v.snapshot.Connection == nil || !v.snapshot.Connection.Locked
+		case e.Is("shift+h") && v.workspaceTabFocused():
+			return v.cycleWorkspaceTab(ctx, false), false
+		case e.Is("shift+l") && v.workspaceTabFocused():
+			return v.cycleWorkspaceTab(ctx, true), false
 		case e.Is("s") && v.browseView && v.focus == 2:
 			return v.sortBrowse(ctx), false
 		case e.Is("r") && v.browseView && v.focus == 2:
@@ -5045,6 +5359,14 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			}
 			v.browseFilterOpen, v.focus = true, 5
 			return true, false
+		case e.Is("a") && v.browseView && v.focus == 2 && v.browseWrite == nil:
+			return v.openBrowseInsert(), false
+		case e.Is("e") && v.browseView && v.focus == 2 && v.browseWrite == nil:
+			return v.openBrowseRowEdit(), false
+		case e.Is("i") && v.browseView && v.focus == 2 && v.browseWrite == nil:
+			return v.openBrowseEdit(), false
+		case e.Is("d") && v.browseView && v.focus == 2 && v.browseWrite == nil:
+			return v.openBrowseDelete(), false
 		case e.Is("a") && v.focus == 1 && !v.results && !v.logView && !v.browseView && !v.notificationView:
 			if item, ok := v.selectedSchemaItem(); ok {
 				switch kind := strings.ToLower(item.Kind); kind {
@@ -5215,6 +5537,41 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			return true, false
 		}
 	case *tern.Select:
+		if index, ok := strings.CutPrefix(e.ID, "main.browse.write-mode-"); ok {
+			state := v.browseWrite
+			if state == nil || state.Saving || state.Confirming {
+				return false, false
+			}
+			i, err := strconv.Atoi(index)
+			if err != nil || i < 0 || i >= len(state.Values) || i >= len(state.Columns) {
+				return false, false
+			}
+			switch e.Item {
+			case "value":
+			case "null":
+				if !state.Columns[i].Nullable {
+					return false, false
+				}
+			case "default":
+				if state.Defaults == nil {
+					return false, false
+				}
+			default:
+				return false, false
+			}
+			state.Nulls[i] = e.Item == "null"
+			if state.Defaults != nil {
+				state.Defaults[i] = e.Item == "default"
+			}
+			state.Focus = i
+			id := ""
+			if e.Item == "value" {
+				// Reveal the field and put the caret in it, ready to type.
+				id = "main.browse.write-field-" + strconv.Itoa(i)
+			}
+			v.focusRequest = &id
+			return true, false
+		}
 		switch e.ID {
 		case "main.scope-diagram.objects":
 			item, ok := strings.CutPrefix(e.Item, fmt.Sprintf("main.scope-diagram.objects.item-%d-", v.scopeGeneration))
@@ -5236,82 +5593,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			}
 
 		case "main.tabs":
-			switch e.Item {
-			case "chat":
-				if v.snapshot.Chat.Enabled {
-					v.openChat()
-					return true, false
-				}
-			case "notifications":
-				v.openNotifications(false)
-				return true, false
-			case "browse":
-				item, open := v.openSchemaItem()
-				if !open {
-					selected := v.selectedSchema()
-					if selected < 0 {
-						return false, false
-					}
-					item = v.snapshot.Schema[selected]
-				}
-				if !inspectable(item) {
-					return false, false
-				}
-				v.chatView, v.notificationView, v.results, v.logView = false, false, false, false
-				if v.inspectOpen {
-					v.closeInspect()
-				}
-				if v.scopeOpen {
-					v.closeScopeDiagram()
-				}
-				if !v.browseOpen && !v.startBrowseItem(ctx, item) {
-					return false, false
-				}
-				v.browseView, v.focus = true, 2
-				return true, false
-			case string(SchemaColumns), string(SchemaIndexes), string(SchemaForeignKeys):
-				section := SchemaSection(e.Item)
-				item, open := v.openSchemaItem()
-				if !open {
-					return false, false
-				}
-				v.chatView, v.notificationView, v.browseView, v.results = false, false, false, false
-				if v.scopeOpen {
-					v.closeScopeDiagram()
-				}
-				if !v.inspectOpen || v.inspectItem != slices.Index(v.snapshot.Schema, item) {
-					return v.startInspectItem(ctx, item, section), false
-				}
-				if section != v.inspectSection {
-					v.loadInspectSection(ctx, section)
-				}
-				v.focus = 1
-				return true, false
-			case "diagram":
-				item, open := v.openSchemaItem()
-				if !open {
-					return false, false
-				}
-				v.chatView, v.notificationView, v.browseView = false, false, false
-				if v.inspectOpen {
-					v.closeInspect()
-				}
-				if !v.scopeOpen {
-					return v.startScopeDiagramItem(ctx, item), false
-				}
-				v.focus = 9
-				return true, false
-			case "query":
-				v.chatView, v.notificationView, v.browseView, v.results, v.logView = false, false, false, false, false
-				if v.inspectOpen {
-					v.closeInspect()
-				}
-				if v.scopeOpen {
-					v.closeScopeDiagram()
-				}
-				v.focus = 0
-				return true, false
-			}
+			return v.selectWorkspaceTab(ctx, e.Item), false
 		case "main.notifications.list":
 			return v.selectNotification(e.Item), false
 		case "main.query-log.list":
@@ -5561,6 +5843,8 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			return v.openDocumentEdit(ctx), false
 		case "main.browse.write-insert":
 			return v.openBrowseInsert(), false
+		case "main.browse.write-row":
+			return v.openBrowseRowEdit(), false
 		case "main.browse.write-edit":
 			return v.openBrowseEdit(), false
 		case "main.browse.write-delete":
@@ -5951,6 +6235,10 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 			} else if v.focus != 8 && (oldFocus != v.focus || requestedFocus || editorAction) {
 				id := v.focusTarget()
 				focusAfterRender = &id
+			}
+			if v.focusRequest != nil {
+				focusAfterRender = v.focusRequest
+				v.focusRequest = nil
 			}
 		}
 		if changed {
