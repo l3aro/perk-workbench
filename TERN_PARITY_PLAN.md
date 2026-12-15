@@ -29,7 +29,8 @@ Chốt qua interview; các mục dưới đây bổ sung phạm vi cho từng ph
 - **Completion:** popup Ctrl+Space (list, mũi tên/j/k, Enter/Tab, Esc, click), giữ ghost inline.
 - **Chat:** render Markdown cơ bản (heading, bold, inline code, code fence, list, quote), Apply SQL `Ctrl+A`, Clear/Delete `Ctrl+L`/`Ctrl+D`, slash commands hiện có qua `StartChat` kèm hint, form AI setup lưu provider + assistant vào user AI config và reload client.
 - **Palette:** mở rộng theo toàn bộ action native khả dụng (focus pane, fullscreen, tabs, completion, history, browse, query log, chat, DDL), vẫn lọc theo state.
-- **Results/browse grid:** cửa sổ cuộn liên tục 18 dòng × 6 cột bám selection thay vì nhảy trang 18×3; browse vẫn giữ nút chuyển trang dữ liệu.
+- **Results/browse grid:** cửa sổ cuộn liên tục 18 dòng × 6 cột bám selection thay vì nhảy trang 18×3; browse vẫn giữ nút chuyển trang dữ liệu. Đã sửa lỗi window bị áp hai lần khiến selection bị khuất khỏi vùng nhìn.
+- **Command palette:** danh sách render cửa sổ 10 dòng quanh selection nên j/k luôn giữ mục đang chọn trong vùng nhìn (overlay cắt nội dung, không tự cuộn).
 - **Shell:** focus pane `1/2/3/4`, fullscreen `f` (chỉ ở navigation focus để không chặn gõ text), help overlay cập nhật.
 - **CLI:** `app.palette` mặc định Ctrl+K; palette không chiếm Ctrl+K khi completion popup đang mở.
 

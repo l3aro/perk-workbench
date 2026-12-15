@@ -1190,16 +1190,14 @@ func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 		Children: actions,
 	})
 	if len(v.snapshot.Columns) > 0 || v.results {
-		topRow, _ := scrollWindow(v.resultRow, len(v.snapshot.Rows), resultPageRows)
-		topCol, _ := scrollWindow(v.resultCol, len(v.snapshot.Columns), resultPageCols)
 		position := 0
 		if len(v.snapshot.Rows) > 0 {
 			position = min(v.resultRow+1, len(v.snapshot.Rows))
 		}
 		pane.Children = append(pane.Children, resultGrid(v.snapshot, v.resultRow, v.resultCol, 0, gridOptions{
 			Scroll: true,
-			TopRow: topRow,
-			TopCol: topCol,
+			TopRow: v.resultRow,
+			TopCol: v.resultCol,
 			Hint:   "Enter: detail · arrows: move · PgUp/PgDn",
 			Status: fmt.Sprintf("%d/%d rows · %d/%d cols", position, len(v.snapshot.Rows), min(v.resultCol+1, len(v.snapshot.Columns)), len(v.snapshot.Columns)),
 		}))
@@ -1880,7 +1878,11 @@ func (v *viewer) paletteOverlay() tern.Element {
 	if len(commands) == 0 {
 		body = append(body, ui.Text{Spans: []ui.Span{{T: "No matching commands", S: "muted"}}})
 	}
-	for i, command := range commands {
+	// The overlay clips its content, so render only the window around the
+	// selection; otherwise j/k moves focus to an off-screen row.
+	start, end := scrollWindow(v.paletteIndex, len(commands), paletteVisibleRows)
+	for i := start; i < end; i++ {
+		command := commands[i]
 		variant := ui.ButtonQuiet
 		if i == v.paletteIndex {
 			variant = ui.ButtonPrimary
@@ -3854,13 +3856,11 @@ func (v *viewer) browseContent() el.Div {
 			if rows == 0 {
 				first, last, position = 0, 0, 0
 			}
-			topRow, _ := scrollWindow(v.browseRow, rows, resultPageRows)
-			topCol, _ := scrollWindow(v.browseCol, len(gridSnapshot.Columns), resultPageCols)
 			content.Children = append(content.Children, resultGrid(gridSnapshot, v.browseRow, v.browseCol, v.browseOffset,
 				gridOptions{
 					Scroll:   true,
-					TopRow:   topRow,
-					TopCol:   topCol,
+					TopRow:   v.browseRow,
+					TopCol:   v.browseCol,
 					Sortable: true,
 					Sort:     v.browseSort,
 					PagePrev: v.browseOffset > 0,
@@ -4336,6 +4336,8 @@ func logActionKey(action string, generation uint64, row int) string {
 const (
 	resultPageRows = 18
 	resultPageCols = 6
+	// paletteVisibleRows bounds the command list the overlay can show at once.
+	paletteVisibleRows = 10
 )
 
 // scrollWindow centers a bounded visible window on index: the selection
