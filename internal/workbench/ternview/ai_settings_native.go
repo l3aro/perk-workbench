@@ -796,7 +796,7 @@ func (v *viewer) aiSettingsOverlay() tern.Element {
 		ui.Button{Common: ui.Common{Key: "save"}, Text: "Save & activate", Variant: ui.ButtonPrimary, Keys: []string{"ctrl", "s"}},
 	}}
 	return ui.Overlay{
-		Common:   ui.Common{Key: "ai-settings"},
+		Common:   ui.Common{Key: "ai-settings", Role: "ai.settings-overlay"},
 		Modal:    true,
 		Size:     ui.SizeLG,
 		Icon:     ui.IconBrain,
@@ -809,6 +809,14 @@ func (v *viewer) aiSettingsOverlay() tern.Element {
 
 func aiTableRowID(prefix string, index int) string {
 	return prefix + "-" + strconv.Itoa(index)
+}
+
+func aiEditCell() ui.ButtonCell {
+	return ui.ButtonCell{Text: "Edit", Act: "edit", Icon: ui.IconPen, Keys: []string{"enter"}}
+}
+
+func aiDeleteCell() ui.ButtonCell {
+	return ui.ButtonCell{Text: "Delete", Act: "delete", Icon: ui.IconTrash, Variant: ui.ButtonDanger, Keys: []string{"d"}}
 }
 
 func aiTableSection(id string) string {
@@ -825,48 +833,36 @@ func aiTableSection(id string) string {
 
 func (v *viewer) aiProvidersSection(state *aiSettingsState) tern.Nodes {
 	table := ui.Table{
-		Common:     ui.Common{Key: "providers", Grow: 1},
+		Common:     ui.Common{Key: "providers", Role: "ai.settings-table"},
 		Selectable: true,
 		Empty:      ui.T("No providers yet — choose “Add provider” to add one."),
 		Cols: []ui.Column{
-			{ID: "id", Head: ui.T("Provider"), Mono: true},
-			{ID: "name", Head: ui.T("Name")},
-			{ID: "api", Head: ui.T("API driver")},
-			{ID: "base_url", Head: ui.T("Base URL"), Mono: true, Grow: 1, Priority: 1},
-			{ID: "models", Head: ui.T("Models"), Align: ui.AlignEnd, Priority: 2},
-			{ID: "auth", Head: ui.T("Auth"), Priority: 3},
+			{ID: "provider", Head: ui.T("Provider"), Mono: true, Priority: 95, Truncate: ui.TruncateEnd},
+			{ID: "api", Head: ui.T("API driver"), Priority: 85, Truncate: ui.TruncateEnd},
+			{ID: "base_url", Head: ui.T("Base URL"), Mono: true, Grow: 1, Priority: 100, Truncate: ui.TruncateEnd},
+			{ID: "edit", Head: ui.T(""), Align: ui.AlignEnd, Priority: 90},
+			{ID: "actions", Head: ui.T("Actions"), Align: ui.AlignEnd, Priority: 90},
 		},
 	}
 	if state.selectedProvider >= 0 && state.selectedProvider < len(state.providers) {
 		table.Selected = aiTableRowID("provider", state.selectedProvider)
 	}
 	for i, provider := range state.providers {
-		auth := ui.BadgeCell{Text: "literal", Tone: ui.ToneWarning, Title: "API key is stored directly in ai.json"}
-		if strings.HasPrefix(provider.APIKey, "env:") {
-			auth = ui.BadgeCell{Text: provider.APIKey, Tone: ui.ToneInfo, Title: "Resolved from the environment"}
-		}
-		models := ui.TextCell{Text: ui.T(strconv.Itoa(len(provider.Models)))}
-		if len(provider.Models) == 0 {
-			models.Dot = ui.ToneWarning
-			models.Title = "No models configured for this provider"
-		}
 		table.Rows = append(table.Rows, ui.TableRow{
-			ID: aiTableRowID("provider", i),
+			ID:    aiTableRowID("provider", i),
+			Title: provider.Name,
 			Cells: map[string]ui.Cell{
-				"id":       ui.TextCell{Text: ui.T(provider.ID)},
-				"name":     ui.TextCell{Text: ui.T(provider.Name)},
+				"provider": ui.TextCell{Text: ui.T(provider.ID)},
 				"api":      ui.TextCell{Text: ui.T(provider.API)},
 				"base_url": ui.TextCell{Text: ui.T(provider.BaseURL)},
-				"models":   models,
-				"auth":     auth,
+				"edit":     aiEditCell(),
+				"actions":  aiDeleteCell(),
 			},
 		})
 	}
 	nodes := tern.Nodes{table}
 	nodes = append(nodes, ui.Row{Common: ui.Common{Key: "actions"}, Gap: ui.GapSM, Wrap: true, Children: tern.Nodes{
 		compactButton(ui.Button{Common: ui.Common{Key: "add"}, Text: "Add provider", Keys: []string{"a"}}),
-		compactButton(ui.Button{Common: ui.Common{Key: "edit"}, Text: "Edit", Keys: []string{"enter"}}),
-		compactButton(ui.Button{Common: ui.Common{Key: "delete"}, Text: "Delete", Variant: ui.ButtonDanger, Keys: []string{"d"}}),
 	}})
 	return nodes
 }
@@ -878,14 +874,16 @@ func (v *viewer) aiModelsSection(state *aiSettingsState) tern.Nodes {
 		empty = "Add a provider first, then add its models."
 	}
 	table := ui.Table{
-		Common:     ui.Common{Key: "models", Grow: 1},
+		Common:     ui.Common{Key: "models", Role: "ai.settings-table"},
 		Selectable: true,
 		Empty:      ui.T(empty),
 		Cols: []ui.Column{
-			{ID: "provider", Head: ui.T("Provider"), Mono: true},
-			{ID: "model", Head: ui.T("Model"), Mono: true, Grow: 1},
-			{ID: "api", Head: ui.T("API driver")},
-			{ID: "source", Head: ui.T("Source"), Priority: 1},
+			{ID: "provider", Head: ui.T("Provider"), Mono: true, Priority: 100, Truncate: ui.TruncateEnd},
+			{ID: "model", Head: ui.T("Model"), Mono: true, Grow: 1, Priority: 90, Truncate: ui.TruncateEnd},
+			{ID: "api", Head: ui.T("API driver"), Priority: 40, Truncate: ui.TruncateEnd},
+			{ID: "source", Head: ui.T("Source"), Priority: 20},
+			{ID: "edit", Head: ui.T(""), Align: ui.AlignEnd, Priority: 85},
+			{ID: "actions", Head: ui.T("Actions"), Align: ui.AlignEnd, Priority: 80},
 		},
 	}
 	if state.selectedModel >= 0 && state.selectedModel < len(rows) {
@@ -907,29 +905,30 @@ func (v *viewer) aiModelsSection(state *aiSettingsState) tern.Nodes {
 				"model":    ui.TextCell{Text: ui.T(row.model)},
 				"api":      ui.TextCell{Text: ui.T(effectiveAPI)},
 				"source":   source,
+				"edit":     aiEditCell(),
+				"actions":  aiDeleteCell(),
 			},
 		})
 	}
 	nodes := tern.Nodes{table}
 	nodes = append(nodes, ui.Row{Common: ui.Common{Key: "actions"}, Gap: ui.GapSM, Wrap: true, Children: tern.Nodes{
 		compactButton(ui.Button{Common: ui.Common{Key: "add"}, Text: "Add model", Keys: []string{"a"}}),
-		compactButton(ui.Button{Common: ui.Common{Key: "edit"}, Text: "Edit", Keys: []string{"enter"}}),
-		compactButton(ui.Button{Common: ui.Common{Key: "delete"}, Text: "Delete", Variant: ui.ButtonDanger, Keys: []string{"d"}}),
 	}})
 	return nodes
 }
 
 func (v *viewer) aiRolesSection(state *aiSettingsState) tern.Nodes {
 	table := ui.Table{
-		Common:     ui.Common{Key: "roles", Grow: 1},
+		Common:     ui.Common{Key: "roles", Role: "ai.settings-table"},
 		Selectable: true,
 		Cols: []ui.Column{
-			{ID: "role", Head: ui.T("Role"), Mono: true},
-			{ID: "name", Head: ui.T("Name")},
-			{ID: "provider", Head: ui.T("Provider"), Mono: true},
-			{ID: "model", Head: ui.T("Model"), Mono: true, Grow: 1},
-			{ID: "status", Head: ui.T("Status")},
-			{ID: "purpose", Head: ui.T("Purpose"), Priority: 1},
+			{ID: "role", Head: ui.T("Role"), Mono: true, Priority: 100, Truncate: ui.TruncateEnd},
+			{ID: "name", Head: ui.T("Name"), Priority: 50, Truncate: ui.TruncateEnd},
+			{ID: "provider", Head: ui.T("Provider"), Mono: true, Priority: 60, Truncate: ui.TruncateEnd},
+			{ID: "model", Head: ui.T("Model"), Mono: true, Grow: 1, Priority: 90, Truncate: ui.TruncateEnd},
+			{ID: "status", Head: ui.T("Status"), Priority: 40},
+			{ID: "edit", Head: ui.T(""), Align: ui.AlignEnd, Priority: 85},
+			{ID: "actions", Head: ui.T("Actions"), Align: ui.AlignEnd, Priority: 80},
 		},
 	}
 	if state.selectedRole >= 0 && state.selectedRole < len(state.roles) {
@@ -946,14 +945,9 @@ func (v *viewer) aiRolesSection(state *aiSettingsState) tern.Nodes {
 		if role.ID == "assistant" && !configured {
 			status.Title = "The assistant role is required before saving"
 		}
-		purpose := "Default routing"
-		switch role.ID {
-		case "assistant":
-			purpose = "Default assistant · required"
-		case "oracle":
-			purpose = "Premium / long / reasoning"
-		case "spark":
-			purpose = "Lite / titles"
+		deleteCell := aiDeleteCell()
+		if role.ID == "assistant" {
+			deleteCell.Disabled = ui.Off
 		}
 		table.Rows = append(table.Rows, ui.TableRow{
 			ID: aiTableRowID("role", i),
@@ -963,16 +957,12 @@ func (v *viewer) aiRolesSection(state *aiSettingsState) tern.Nodes {
 				"provider": ui.TextCell{Text: ui.T(provider)},
 				"model":    ui.TextCell{Text: ui.T(model)},
 				"status":   status,
-				"purpose":  ui.TextCell{Text: ui.T(purpose)},
+				"edit":     aiEditCell(),
+				"actions":  deleteCell,
 			},
 		})
 	}
-	nodes := tern.Nodes{table}
-	nodes = append(nodes, ui.Row{Common: ui.Common{Key: "actions"}, Gap: ui.GapSM, Wrap: true, Children: tern.Nodes{
-		compactButton(ui.Button{Common: ui.Common{Key: "edit"}, Text: "Edit / configure", Keys: []string{"enter"}}),
-		compactButton(ui.Button{Common: ui.Common{Key: "delete"}, Text: "Remove", Variant: ui.ButtonDanger, Keys: []string{"d"}}),
-	}})
-	return nodes
+	return tern.Nodes{table}
 }
 
 func (v *viewer) aiFormOverlay(form *aiSettingsForm) tern.Element {
@@ -1103,6 +1093,12 @@ func (v *viewer) aiSettingsInput(ctx context.Context, input tern.Input) bool {
 	case *tern.Activate:
 		return v.aiSettingsTableRow(state, e.ID, e.Item, true)
 	case *tern.Action:
+		switch e.Act {
+		case "edit":
+			return v.aiSettingsTableEdit(state, e.ID, e.Item)
+		case "delete":
+			return v.aiSettingsTableDelete(state, e.ID, e.Item)
+		}
 		switch e.ID {
 		case "layer.ai-settings.foot.cancel":
 			v.closeAISettings()
@@ -1113,23 +1109,12 @@ func (v *viewer) aiSettingsInput(ctx context.Context, input tern.Input) bool {
 		case "layer.ai-settings.actions.add":
 			v.openAISettingsAdd()
 			return true
-		case "layer.ai-settings.actions.edit":
-			v.editSelectedAISettings()
-			return true
-		case "layer.ai-settings.actions.delete":
-			v.requestDeleteAISelection()
-			return true
 		}
 	}
 	return false
 }
 
-func (v *viewer) aiSettingsTableRow(state *aiSettingsState, eventID, itemID string, activate bool) bool {
-	section := aiTableSection(eventID)
-	if section == "" || section != state.section {
-		return false
-	}
-	var index int
+func aiSettingsRowIndex(state *aiSettingsState, section, itemID string) (int, bool) {
 	var prefix string
 	var limit int
 	switch section {
@@ -1139,13 +1124,30 @@ func (v *viewer) aiSettingsTableRow(state *aiSettingsState, eventID, itemID stri
 		prefix, limit = "model-", len(state.modelRows())
 	case "roles":
 		prefix, limit = "role-", len(state.roles)
+	default:
+		return 0, false
 	}
 	raw, ok := strings.CutPrefix(itemID, prefix)
 	if !ok {
-		return false
+		return 0, false
 	}
 	index, err := strconv.Atoi(raw)
 	if err != nil || index < 0 || index >= limit {
+		return 0, false
+	}
+	return index, true
+}
+
+func (v *viewer) aiSettingsSelectRow(state *aiSettingsState, eventID, itemID string) bool {
+	section := aiTableSection(eventID)
+	if section == "" {
+		section = state.section
+	}
+	if section != state.section {
+		return false
+	}
+	index, ok := aiSettingsRowIndex(state, section, itemID)
+	if !ok {
 		return false
 	}
 	state.err = ""
@@ -1157,9 +1159,38 @@ func (v *viewer) aiSettingsTableRow(state *aiSettingsState, eventID, itemID stri
 	case "roles":
 		state.selectedRole = index
 	}
+	return true
+}
+
+func (v *viewer) aiSettingsTableRow(state *aiSettingsState, eventID, itemID string, activate bool) bool {
+	section := aiTableSection(eventID)
+	if section == "" || section != state.section {
+		return false
+	}
+	if !v.aiSettingsSelectRow(state, eventID, itemID) {
+		return false
+	}
 	if activate {
 		v.editSelectedAISettings()
 	}
+	return true
+}
+
+func (v *viewer) aiSettingsTableEdit(state *aiSettingsState, eventID, itemID string) bool {
+	if !v.aiSettingsSelectRow(state, eventID, itemID) {
+		return false
+	}
+	v.editSelectedAISettings()
+	return true
+}
+
+// aiSettingsTableDelete handles a row's Delete button: select that row, then
+// run the same guarded delete/confirm flow as the keyboard shortcut.
+func (v *viewer) aiSettingsTableDelete(state *aiSettingsState, eventID, itemID string) bool {
+	if !v.aiSettingsSelectRow(state, eventID, itemID) {
+		return false
+	}
+	v.requestDeleteAISelection()
 	return true
 }
 

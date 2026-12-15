@@ -140,25 +140,29 @@ func TestAISettingsBlocksDeletesInUseAndConfirmsRoles(t *testing.T) {
 		},
 	}, func(context.Context, AISettings) error { return nil })
 	v.openAISettings()
-	if !v.aiSettingsInput(ctx, &tern.Action{ID: "layer.ai-settings.actions.delete"}) {
+	if !v.aiSettingsInput(ctx, &tern.Action{ID: "layer.ai-settings.providers", Act: "delete", Item: "provider-0"}) {
 		t.Fatal("delete action ignored")
 	}
 	if v.aiSettings.confirm != nil || v.aiSettings.err == "" {
 		t.Fatalf("in-use provider delete: confirm=%#v err=%q", v.aiSettings.confirm, v.aiSettings.err)
 	}
 	v.aiSettingsInput(ctx, &tern.Select{ID: "layer.ai-settings.section", Item: "models"})
-	v.aiSettingsInput(ctx, &tern.Action{ID: "layer.ai-settings.actions.delete"})
+	if !v.aiSettingsInput(ctx, &tern.Action{ID: "layer.ai-settings.models", Act: "delete", Item: "model-0"}) {
+		t.Fatal("model delete action ignored")
+	}
 	if v.aiSettings.confirm != nil || v.aiSettings.err == "" {
 		t.Fatalf("in-use model delete: confirm=%#v err=%q", v.aiSettings.confirm, v.aiSettings.err)
 	}
 	v.aiSettingsInput(ctx, &tern.Select{ID: "layer.ai-settings.section", Item: "roles"})
 	v.aiSettings.selectedRole = 0
-	v.aiSettingsInput(ctx, &tern.Action{ID: "layer.ai-settings.actions.delete"})
+	if !v.aiSettingsInput(ctx, &tern.Action{ID: "layer.ai-settings.roles", Act: "delete", Item: "role-0"}) {
+		t.Fatal("assistant delete action ignored")
+	}
 	if v.aiSettings.confirm != nil || v.aiSettings.err == "" {
 		t.Fatal("assistant delete was not refused")
 	}
 	v.aiSettings.selectedRole = 1
-	if !v.aiSettingsInput(ctx, &tern.Action{ID: "layer.ai-settings.actions.delete"}) || v.aiSettings.confirm == nil {
+	if !v.aiSettingsInput(ctx, &tern.Action{ID: "layer.ai-settings.roles", Act: "delete", Item: "role-1"}) || v.aiSettings.confirm == nil {
 		t.Fatal("oracle delete did not ask for confirmation")
 	}
 	generation := v.aiSettings.generation
@@ -301,7 +305,10 @@ func TestAISettingsTablesRenderAndRouteRows(t *testing.T) {
 			{ID: "local", Name: "Local", API: "openai-compatible", BaseURL: "http://localhost:11434/v1", APIKey: "literal-key", Models: []string{"tiny"}},
 			{ID: "cloud", Name: "Cloud", API: "openai", BaseURL: "https://cloud.example/v1", APIKey: "env:CLOUD_KEY", Models: []string{"small", "large"}, ModelAPIs: map[string]string{"large": "anthropic"}},
 		},
-		Roles: []AIRoleConfig{{ID: "assistant", Name: "Assistant", Provider: "cloud", Model: "small"}},
+		Roles: []AIRoleConfig{
+			{ID: "assistant", Name: "Assistant", Provider: "cloud", Model: "small"},
+			{ID: "oracle", Name: "Oracle", Provider: "cloud", Model: "large"},
+		},
 	}, func(context.Context, AISettings) error { return nil })
 	v.openAISettings()
 	overlay, ok := v.aiSettingsOverlay().(ui.Overlay)
@@ -309,17 +316,23 @@ func TestAISettingsTablesRenderAndRouteRows(t *testing.T) {
 		t.Fatal("AI settings overlay has the wrong type")
 	}
 	providers := findAISettingsTable(t, overlay, "providers")
-	if !providers.Selectable || providers.Selected != "provider-0" || len(providers.Rows) != 2 || len(providers.Cols) != 6 {
+	if !providers.Selectable || providers.Selected != "provider-0" || len(providers.Rows) != 2 || len(providers.Cols) != 5 {
 		t.Fatalf("providers table = %#v", providers)
+	}
+	if cell, ok := providers.Rows[1].Cells["edit"].(ui.ButtonCell); !ok || cell.Act != "edit" || len(cell.Keys) != 1 || cell.Keys[0] != "enter" {
+		t.Fatalf("provider edit cell = %#v", providers.Rows[1].Cells["edit"])
+	}
+	if cell, ok := providers.Rows[1].Cells["actions"].(ui.ButtonCell); !ok || cell.Act != "delete" || len(cell.Keys) != 1 || cell.Keys[0] != "d" || cell.Disabled != (ui.Disabled{}) {
+		t.Fatalf("provider delete cell = %#v", providers.Rows[1].Cells["actions"])
 	}
 	if providers.Rows[0].ID != "provider-0" || providers.Rows[1].ID != "provider-1" {
 		t.Fatalf("provider row ids = %q, %q", providers.Rows[0].ID, providers.Rows[1].ID)
 	}
-	if rows := providers.Rows; rows[0].Cells["id"].(ui.TextCell).Text.String() != "cloud" || rows[0].Cells["auth"].(ui.BadgeCell).Text != "env:CLOUD_KEY" {
-		t.Fatalf("cloud row = %#v", rows[0].Cells)
+	if rows := providers.Rows; rows[0].Cells["provider"].(ui.TextCell).Text.String() != "cloud" || rows[0].Title != "Cloud" || rows[0].Cells["base_url"].(ui.TextCell).Text.String() != "https://cloud.example/v1" {
+		t.Fatalf("cloud row = %#v", rows[0])
 	}
-	if rows := providers.Rows; rows[1].Cells["auth"].(ui.BadgeCell).Text != "literal" {
-		t.Fatalf("local auth = %#v", rows[1].Cells["auth"])
+	if rows := providers.Rows; rows[1].Cells["api"].(ui.TextCell).Text.String() != "openai-compatible" {
+		t.Fatalf("local provider = %#v", rows[1].Cells)
 	}
 
 	if !v.aiSettingsInput(ctx, &tern.Select{ID: "layer.ai-settings.providers", Item: "provider-1"}) {
@@ -328,9 +341,35 @@ func TestAISettingsTablesRenderAndRouteRows(t *testing.T) {
 	if v.aiSettings.selectedProvider != 1 {
 		t.Fatalf("selected provider = %d", v.aiSettings.selectedProvider)
 	}
+	if !v.aiSettingsInput(ctx, &tern.Action{ID: "layer.ai-settings.providers", Act: "delete", Item: "provider-1"}) {
+		t.Fatal("provider row delete ignored")
+	}
+	if v.aiSettings.selectedProvider != 1 || v.aiSettings.confirm == nil || v.aiSettings.confirm.kind != "provider" {
+		t.Fatalf("provider row delete confirm = %#v selected=%d", v.aiSettings.confirm, v.aiSettings.selectedProvider)
+	}
+	v.aiSettings.confirm = nil
+	if !v.aiSettingsInput(ctx, &tern.Action{ID: "layer.ai-settings.providers", Act: "delete", Item: "provider-0"}) {
+		t.Fatal("in-use provider row delete ignored")
+	}
+	if v.aiSettings.confirm != nil || v.aiSettings.err == "" || v.aiSettings.selectedProvider != 0 {
+		t.Fatalf("in-use provider row delete: confirm=%#v err=%q selected=%d", v.aiSettings.confirm, v.aiSettings.err, v.aiSettings.selectedProvider)
+	}
+	if !v.aiSettingsInput(ctx, &tern.Select{ID: "layer.ai-settings.providers", Item: "provider-1"}) {
+		t.Fatal("provider row reselect ignored")
+	}
+	if v.aiSettings.selectedProvider != 1 {
+		t.Fatalf("selected provider = %d", v.aiSettings.selectedProvider)
+	}
 	if v.aiSettingsInput(ctx, &tern.Select{ID: "layer.ai-settings.providers", Item: "provider-9"}) {
 		t.Fatal("out-of-range provider row select accepted")
 	}
+	if !v.aiSettingsInput(ctx, &tern.Action{ID: "layer.ai-settings.providers", Act: "edit", Item: "provider-1"}) {
+		t.Fatal("provider inline edit ignored")
+	}
+	if v.aiSettings.form == nil || v.aiSettings.form.kind != "provider" || v.aiSettings.form.fieldValue("id") != "local" {
+		t.Fatalf("inline provider edit form = %#v", v.aiSettings.form)
+	}
+	v.aiSettingsInput(ctx, tern.Key{Name: "escape"})
 	if !v.aiSettingsInput(ctx, &tern.Activate{ID: "layer.ai-settings.providers", Item: "provider-1"}) {
 		t.Fatal("provider double-click ignored")
 	}
@@ -342,8 +381,14 @@ func TestAISettingsTablesRenderAndRouteRows(t *testing.T) {
 	v.aiSettingsInput(ctx, &tern.Select{ID: "layer.ai-settings.section", Item: "models"})
 	overlay, _ = v.aiSettingsOverlay().(ui.Overlay)
 	models := findAISettingsTable(t, overlay, "models")
-	if models.Selected != "model-0" || len(models.Rows) != 3 {
+	if models.Selected != "model-0" || len(models.Rows) != 3 || len(models.Cols) != 6 {
 		t.Fatalf("models table = %#v", models)
+	}
+	if cell, ok := models.Rows[0].Cells["edit"].(ui.ButtonCell); !ok || cell.Act != "edit" || cell.Keys[0] != "enter" {
+		t.Fatalf("model edit cell = %#v", models.Rows[0].Cells["edit"])
+	}
+	if cell, ok := models.Rows[0].Cells["actions"].(ui.ButtonCell); !ok || cell.Act != "delete" || cell.Keys[0] != "d" {
+		t.Fatalf("model delete cell = %#v", models.Rows[0].Cells["actions"])
 	}
 	if models.Rows[0].Cells["source"].(ui.BadgeCell).Text != "default" || models.Rows[0].Cells["api"].(ui.TextCell).Text.String() != "openai" {
 		t.Fatalf("default model row = %#v", models.Rows[0].Cells)
@@ -365,14 +410,30 @@ func TestAISettingsTablesRenderAndRouteRows(t *testing.T) {
 	v.aiSettingsInput(ctx, &tern.Select{ID: "layer.ai-settings.section", Item: "roles"})
 	overlay, _ = v.aiSettingsOverlay().(ui.Overlay)
 	roles := findAISettingsTable(t, overlay, "roles")
-	if roles.Selected != "role-0" || len(roles.Rows) != 3 || len(roles.Cols) != 6 {
+	if roles.Selected != "role-0" || len(roles.Rows) != 3 || len(roles.Cols) != 7 {
 		t.Fatalf("roles table = %#v", roles)
 	}
-	if roles.Rows[0].Cells["status"].(ui.BadgeCell).Text != "configured" || roles.Rows[1].Cells["status"].(ui.BadgeCell).Text != "not configured" {
-		t.Fatalf("role statuses = %#v / %#v", roles.Rows[0].Cells["status"], roles.Rows[1].Cells["status"])
+	if cell, ok := roles.Rows[0].Cells["edit"].(ui.ButtonCell); !ok || cell.Act != "edit" {
+		t.Fatalf("assistant edit cell = %#v", roles.Rows[0].Cells["edit"])
+	}
+	if cell, ok := roles.Rows[0].Cells["actions"].(ui.ButtonCell); !ok || cell.Disabled == (ui.Disabled{}) {
+		t.Fatalf("assistant delete cell = %#v", roles.Rows[0].Cells["actions"])
+	}
+	if cell, ok := roles.Rows[1].Cells["actions"].(ui.ButtonCell); !ok || cell.Disabled != (ui.Disabled{}) {
+		t.Fatalf("oracle delete cell = %#v", roles.Rows[1].Cells["actions"])
+	}
+	if roles.Rows[0].Cells["status"].(ui.BadgeCell).Text != "configured" || roles.Rows[2].Cells["status"].(ui.BadgeCell).Text != "not configured" {
+		t.Fatalf("role statuses = %#v / %#v", roles.Rows[0].Cells["status"], roles.Rows[2].Cells["status"])
 	}
 	if !v.aiSettingsInput(ctx, &tern.Select{ID: "layer.ai-settings.roles", Item: "role-1"}) || v.aiSettings.selectedRole != 1 {
 		t.Fatalf("role row select: selected=%d", v.aiSettings.selectedRole)
+	}
+	if !v.aiSettingsInput(ctx, &tern.Action{ID: "layer.ai-settings.roles", Act: "delete", Item: "role-1"}) || v.aiSettings.confirm == nil || v.aiSettings.confirm.kind != "role" {
+		t.Fatalf("role row delete confirm = %#v", v.aiSettings.confirm)
+	}
+	v.aiSettings.confirm = nil
+	if v.aiSettingsInput(ctx, &tern.Action{ID: "layer.ai-settings.roles", Act: "delete", Item: "role-9"}) {
+		t.Fatal("invalid role row delete accepted")
 	}
 	if !v.aiSettingsInput(ctx, &tern.Activate{ID: "layer.ai-settings.roles", Item: "role-1"}) {
 		t.Fatal("role double-click ignored")

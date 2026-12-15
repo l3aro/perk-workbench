@@ -650,6 +650,21 @@ const nativeGridCSS = `
 /* Reserve the value field's height so revealing it never shifts the form. */
 [data-role="write-form"] .sf-field { min-height: 30px; }
 [data-role="write-actions"] { margin-top: 12px; }
+[data-role="ai.settings-table"] .sf-tbl-h { height: 28px; line-height: 28px; }
+/* 32.5px × Tern's 1.077 stylesheet scale = 35px; whole-pixel rows avoid uneven glyph snapping. */
+[data-role="ai.settings-table"] .sf-tbl-c { height: 32.5px; box-sizing: border-box; padding-top: 7px; padding-bottom: 7px; }
+[data-role="ai.settings-table"] .sf-tbl-row { border-bottom: 0 !important; }
+[data-role="ai.settings-table"] .sf-tbl-c.c-badge:not(.off) { display: flex; align-items: center; align-self: center; padding: 0; }
+[data-role="ai.settings-table"] .sf-tbl-c.c-badge:not(.off) .sf-badge { position: relative; top: 0.5px; }
+[data-role="ai.settings-table"] .sf-tbl-c.c-btn:not(.off) .sf-button { position: relative; top: 1px; }
+[data-role="ai.settings-table"]:not(:has(.off))[data-id$=".providers"] .sf-tbl-row { grid-template-columns: minmax(0,1fr) minmax(0,1.25fr) minmax(0,2.8fr) 70px 82px !important; column-gap: 4px !important; }
+[data-role="ai.settings-table"]:not(:has(.off))[data-id$=".models"] .sf-tbl-row { grid-template-columns: minmax(0,1fr) minmax(0,1.6fr) minmax(0,1.4fr) minmax(0,.8fr) 70px 82px !important; column-gap: 4px !important; }
+[data-role="ai.settings-table"]:not(:has(.off))[data-id$=".roles"] .sf-tbl-row { grid-template-columns: minmax(0,.9fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.4fr) minmax(0,1.1fr) 70px 82px !important; column-gap: 4px !important; }
+[data-role="ai.settings-table"] .sf-tbl-c.c-btn:not(.off) { display: flex; align-items: center; justify-content: flex-end; align-self: center; padding: 0; }
+[data-role="ai.settings-table"] .sf-tbl-c.c-btn:not(.off):last-child { justify-content: flex-start; }
+[data-role="ai.settings-table"] .sf-tbl-h:last-child { padding-right: 0; }
+.sf-overlay[data-role="ai.settings-overlay"] .sf-ov-card,
+.sf-overlay:has(.sf-table[data-role="ai.settings-table"]) .sf-ov-card { width: 920px !important; max-width: calc(100% - 32px) !important; }
 /* The dock badge reports the mode; hide Tern's per-input chip. */
 .sf-ed-mode { display: none !important; }
 /* The query editor fills the pane in every mode. */
