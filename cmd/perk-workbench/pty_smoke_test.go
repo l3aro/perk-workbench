@@ -31,7 +31,17 @@ func TestBuiltHostSQLitePTYReachesReady(t *testing.T) {
 	configHome := t.TempDir()
 	database := filepath.Join(repoRoot, "demo", "chinook-sqlite.db")
 	command := exec.Command(binary, database)
-	command.Env = append(os.Environ(), "XDG_CONFIG_HOME="+configHome, "TERM=xterm-256color")
+	// Run as an ordinary terminal even when the test itself is launched from
+	// inside Tern; inherited TERN_* variables would otherwise switch the host
+	// into its native viewer and change Ctrl+C teardown.
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(strings.ToUpper(entry), "TERN_") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	command.Env = append(env, "XDG_CONFIG_HOME="+configHome, "TERM=xterm-256color")
 
 	terminal, err := xpty.NewPty(140, 40)
 	if err != nil {
@@ -43,24 +53,36 @@ func TestBuiltHostSQLitePTYReachesReady(t *testing.T) {
 	}
 
 	output := make(chan string, 1)
+	activity := make(chan struct{}, 1)
 	go func() {
 		var buffer bytes.Buffer
+		ready := false
 		chunk := make([]byte, 4096)
 		for {
 			n, readErr := terminal.Read(chunk)
 			if n > 0 {
+				select {
+				case activity <- struct{}{}:
+				default:
+				}
+			}
+			if n > 0 && !ready {
 				buffer.Write(chunk[:n])
 				plain := ansi.Strip(buffer.String())
 				// The ready-state footer carries the database product
 				// version next to the fullscreen hint; the opening and
 				// failure screens never render both.
 				if strings.Contains(plain, "f fullscreen") && sqliteInfo.MatchString(plain) {
+					ready = true
 					output <- plain
-					return
 				}
 			}
+			// Keep draining after ready so the host is never blocked on a
+			// full PTY output queue while shutting down after Ctrl+C.
 			if readErr != nil {
-				output <- ansi.Strip(buffer.String())
+				if !ready {
+					output <- ansi.Strip(buffer.String())
+				}
 				return
 			}
 		}
@@ -80,6 +102,25 @@ func TestBuiltHostSQLitePTYReachesReady(t *testing.T) {
 	}
 	if !sqliteInfo.MatchString(plain) || !strings.Contains(plain, "f fullscreen") {
 		t.Fatalf("PTY transcript did not contain the ready footer:\n%s", plain)
+	}
+
+	// Wait for the initial frame and input setup to settle before sending
+	// Ctrl+C; sending it on a partial opening frame can land before raw mode
+	// and the key reader are active.
+	quiet := time.NewTimer(250 * time.Millisecond)
+	for settled := false; !settled; {
+		select {
+		case <-activity:
+			if !quiet.Stop() {
+				select {
+				case <-quiet.C:
+				default:
+				}
+			}
+			quiet.Reset(250 * time.Millisecond)
+		case <-quiet.C:
+			settled = true
+		}
 	}
 
 	// Ctrl+C is the direct app.quit binding; through the PTY line

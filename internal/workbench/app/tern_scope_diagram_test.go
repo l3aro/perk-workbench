@@ -11,11 +11,19 @@ import (
 
 type ternScopeService struct {
 	sharedsql.Service
-	load func(context.Context) (map[string][]sharedsql.ForeignKeyInfo, error)
+	load    func(context.Context) (map[string][]sharedsql.ForeignKeyInfo, error)
+	indexes func(context.Context) (map[string][]sharedsql.IndexInfo, error)
 }
 
 func (s *ternScopeService) ListForeignKeysAll(ctx context.Context) (map[string][]sharedsql.ForeignKeyInfo, error) {
 	return s.load(ctx)
+}
+
+func (s *ternScopeService) ListIndexesAll(ctx context.Context) (map[string][]sharedsql.IndexInfo, error) {
+	if s.indexes == nil {
+		return map[string][]sharedsql.IndexInfo{}, nil
+	}
+	return s.indexes(ctx)
 }
 
 func TestTernScopeDiagramDistinctNamesAndCrossSchema(t *testing.T) {
@@ -38,6 +46,61 @@ func TestTernScopeDiagramDistinctNamesAndCrossSchema(t *testing.T) {
 	}
 	if data.Relationships[0].Child.Name != "public.orders" || data.Relationships[0].Key.ID != "out" || data.Relationships[2].Child.Name != "archive.orders" || data.Relationships[2].Key.ID != "in" {
 		t.Fatalf("relationships = %#v", data.Relationships)
+	}
+}
+
+func TestTernScopeDiagramInfersCardinalityFromChildIndexes(t *testing.T) {
+	objects := []ternview.SchemaItem{
+		{Name: "users", Database: "main", Kind: "table"},
+		{Name: "profiles", Database: "main", Kind: "table"},
+		{Name: "orders", Database: "main", Kind: "table"},
+	}
+	service := &ternScopeService{
+		load: func(context.Context) (map[string][]sharedsql.ForeignKeyInfo, error) {
+			return map[string][]sharedsql.ForeignKeyInfo{
+				"profiles": {{ID: "profile_user", Columns: []string{"user_id"}, ReferenceTable: "users"}},
+				"orders":   {{ID: "order_user", Columns: []string{"user_id"}, ReferenceTable: "users"}},
+			}, nil
+		},
+		indexes: func(context.Context) (map[string][]sharedsql.IndexInfo, error) {
+			return map[string][]sharedsql.IndexInfo{
+				"profiles": {{Name: "PRIMARY", PrimaryKey: true, Columns: []string{"user_id"}}},
+				"orders": {
+					{Name: "idx_orders_user", Columns: []string{"user_id"}},
+					{Name: "uniq_orders_user_code", Unique: true, Columns: []string{"user_id", "code"}},
+				},
+			}, nil
+		},
+	}
+	data, err := ternScopeDiagram(service, sharedsql.DatabaseInfo{Product: "SQLite"}, objects, "")(context.Background(), ternview.SchemaItem{Name: "main", Kind: "database"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, relationship := range data.Relationships {
+		got[relationship.Key.ID] = relationship.Cardinality
+	}
+	if got["profile_user"] != "1 : 1" || got["order_user"] != "1 : N" {
+		t.Fatalf("cardinalities = %#v, want profile_user 1 : 1 and order_user 1 : N", got)
+	}
+}
+
+func TestScopeRelationshipCardinality(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		columns []string
+		indexes []sharedsql.IndexInfo
+		want    string
+	}{
+		{name: "missing columns", want: "1 : N"},
+		{name: "non-unique index", columns: []string{"user_id"}, indexes: []sharedsql.IndexInfo{{Name: "idx", Columns: []string{"user_id"}}}, want: "1 : N"},
+		{name: "unique superset", columns: []string{"user_id"}, indexes: []sharedsql.IndexInfo{{Name: "uniq", Unique: true, Columns: []string{"user_id", "code"}}}, want: "1 : N"},
+		{name: "unique subset", columns: []string{"user_id", "tenant_id"}, indexes: []sharedsql.IndexInfo{{Name: "uniq", Unique: true, Columns: []string{"USER_ID"}}}, want: "1 : 1"},
+		{name: "primary key", columns: []string{"user_id"}, indexes: []sharedsql.IndexInfo{{Name: "PRIMARY", PrimaryKey: true, Columns: []string{"user_id"}}}, want: "1 : 1"},
+	} {
+		if got := scopeRelationshipCardinality(tc.columns, tc.indexes); got != tc.want {
+			t.Errorf("%s: cardinality = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

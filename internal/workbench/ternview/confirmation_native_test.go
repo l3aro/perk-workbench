@@ -34,6 +34,8 @@ func TestCanonicalActionIDs(t *testing.T) {
 		"main.body.chat.messages.suggestions":          "main.chat.suggestions",
 		"main.body.chat.slash.list":                    "main.chat.slash.list",
 		"main.chat.slash.list":                         "main.chat.slash.list",
+		"main.body.right.workspace.editor":             "dock.editor",
+		"main.body.right.workspace.editor-insert":      "dock.editor",
 	} {
 		if got := canonicalViewID(raw); got != want {
 			t.Errorf("canonicalViewID(%q) = %q, want %q", raw, got, want)

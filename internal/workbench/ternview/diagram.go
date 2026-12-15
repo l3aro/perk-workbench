@@ -132,6 +132,9 @@ func (v *viewer) scopeDiagramView() el.Div {
 			if key.ID != "" {
 				label += ": " + diagramName(key.ID)
 			}
+			if relationship.Cardinality != "" {
+				label += " · " + relationship.Cardinality
+			}
 			content.Children = append(content.Children, ui.Text{Text: fmt.Sprintf("%s\n[%s]\n  %s\n  │\n  ▼\n[%s]\n  %s", label, parent, diagramColumns(key.ReferenceColumns), childName, diagramColumns(key.Columns))})
 		}
 	}

@@ -86,6 +86,10 @@ func ternScopeDiagram(service sharedsql.Service, info sharedsql.DatabaseInfo, ob
 		if err != nil {
 			return ternview.ScopeDiagramData{}, err
 		}
+		indexes, err := service.ListIndexesAll(ctx)
+		if err != nil {
+			return ternview.ScopeDiagramData{}, err
+		}
 		if err := ctx.Err(); err != nil {
 			return ternview.ScopeDiagramData{}, err
 		}
@@ -124,12 +128,46 @@ func ternScopeDiagram(service sharedsql.Service, info sharedsql.DatabaseInfo, ob
 				if counts[reference] > 1 {
 					return ternview.ScopeDiagramData{}, fmt.Errorf("cannot identify foreign-key target %q uniquely", reference)
 				}
-				result.Relationships = append(result.Relationships, ternview.ScopeRelationship{Child: item, Key: ternview.SchemaForeignKey{
-					ID: key.ID, Columns: key.Columns, ReferenceTable: key.ReferenceTable, ReferenceSchema: key.ReferenceSchema,
-					ReferenceColumns: key.ReferenceColumns, OnDelete: key.OnDelete, OnUpdate: key.OnUpdate,
-				}})
+				result.Relationships = append(result.Relationships, ternview.ScopeRelationship{
+					Child: item,
+					Key: ternview.SchemaForeignKey{
+						ID: key.ID, Columns: key.Columns, ReferenceTable: key.ReferenceTable, ReferenceSchema: key.ReferenceSchema,
+						ReferenceColumns: key.ReferenceColumns, OnDelete: key.OnDelete, OnUpdate: key.OnUpdate,
+					},
+					Cardinality: scopeRelationshipCardinality(key.Columns, indexes[name]),
+				})
 			}
 		}
 		return result, nil
 	}
+}
+
+// scopeRelationshipCardinality infers the parent-to-child cardinality from the
+// child's indexes. A unique (or primary-key) index whose columns are a subset
+// of the foreign-key columns allows at most one child row per referenced
+// parent key, yielding one-to-one; otherwise the relationship is one-to-many.
+func scopeRelationshipCardinality(columns []string, indexes []sharedsql.IndexInfo) string {
+	if len(columns) == 0 {
+		return "1 : N"
+	}
+	fkColumns := make(map[string]struct{}, len(columns))
+	for _, column := range columns {
+		fkColumns[strings.ToLower(column)] = struct{}{}
+	}
+	for _, index := range indexes {
+		if (!index.Unique && !index.PrimaryKey) || len(index.Columns) == 0 {
+			continue
+		}
+		covered := true
+		for _, column := range index.Columns {
+			if _, ok := fkColumns[strings.ToLower(column)]; !ok {
+				covered = false
+				break
+			}
+		}
+		if covered {
+			return "1 : 1"
+		}
+	}
+	return "1 : N"
 }

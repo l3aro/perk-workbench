@@ -372,7 +372,11 @@ func run(target string, selectFromProfiles bool, selectedPlugin string, readOnly
 	model := app.New(target, ctx, database.Open, readOnly)
 	model.SetKeybindings(keybindings)
 	model.SetPluginID(pluginID)
-	model.SetAutoTernViewer(true)
+	// Native mode still needs the model to open its Tern surface after the
+	// first connection loads; the ordinary TUI already probed TSP above and
+	// must not probe again from the event loop, which would briefly steal
+	// terminal input (including Ctrl+C).
+	model.SetAutoTernViewer(native != nil)
 	ternRuntime := app.NewTernRuntime()
 	model.SetTernRuntime(ternRuntime)
 	if noQuit {

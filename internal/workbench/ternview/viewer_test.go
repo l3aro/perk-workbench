@@ -2025,6 +2025,29 @@ func TestNativeEditAndKeyboardPreserveUnicode(t *testing.T) {
 	}
 }
 
+func TestEditorCtrlHomeEnd(t *testing.T) {
+	v := newViewer(Snapshot{Statement: "one\ntwo"})
+	v.cursor = 4
+	v.key(tern.Key{Name: "home", Ctrl: true})
+	if v.cursor != 0 {
+		t.Fatalf("ctrl+home cursor = %d, want 0", v.cursor)
+	}
+	v.key(tern.Key{Name: "end", Ctrl: true})
+	if v.cursor != len(v.draft) {
+		t.Fatalf("ctrl+end cursor = %d, want %d", v.cursor, len(v.draft))
+	}
+	v.focus = 4
+	v.filter, v.filterCursor = []rune("albums"), 2
+	v.key(tern.Key{Name: "home", Ctrl: true})
+	if v.filterCursor != 0 {
+		t.Fatalf("filter ctrl+home cursor = %d, want 0", v.filterCursor)
+	}
+	v.key(tern.Key{Name: "end", Ctrl: true})
+	if v.filterCursor != len(v.filter) {
+		t.Fatalf("filter ctrl+end cursor = %d, want %d", v.filterCursor, len(v.filter))
+	}
+}
+
 func TestEditorHistoryRestoresDraftAndBounds(t *testing.T) {
 	v := newViewer(Snapshot{Statement: "draft😀", History: []string{"new", "old"}})
 	v.cursor = 2

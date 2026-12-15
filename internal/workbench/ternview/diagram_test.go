@@ -19,7 +19,7 @@ func TestScopeDiagramDuplicateNamesAndNavigation(t *testing.T) {
 		if got != scope {
 			return ScopeDiagramData{}, errors.New("wrong scope")
 		}
-		return ScopeDiagramData{Items: []SchemaItem{first, second}, Relationships: []ScopeRelationship{{Child: second, Key: SchemaForeignKey{ID: "fk", ReferenceTable: "one.users", Columns: []string{"owner"}, ReferenceColumns: []string{"id"}}}}}, nil
+		return ScopeDiagramData{Items: []SchemaItem{first, second}, Relationships: []ScopeRelationship{{Child: second, Key: SchemaForeignKey{ID: "fk", ReferenceTable: "one.users", Columns: []string{"owner"}, ReferenceColumns: []string{"id"}}, Cardinality: "1 : N"}}}, nil
 	}})
 	defer v.stop()
 	v.focus = 1
@@ -31,6 +31,9 @@ func TestScopeDiagramDuplicateNamesAndNavigation(t *testing.T) {
 	found := false
 	for _, child := range view.Children {
 		if text, ok := child.(ui.Text); ok && strings.Contains(text.Text, "[one.users]") && strings.Contains(text.Text, "[db / two.users]") {
+			if !strings.Contains(text.Text, "1 : N") {
+				t.Fatalf("relationship cardinality missing: %q", text.Text)
+			}
 			found = true
 		}
 	}

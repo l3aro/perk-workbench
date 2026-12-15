@@ -736,6 +736,19 @@ func TestExecute_ignores_blank_and_repeated_requests(t *testing.T) {
 	}
 }
 
+func TestQuit_ctrlCQuitsWhenReadyQueryIsEmpty(t *testing.T) {
+	// Given
+	model := readyModel(t)
+
+	// When
+	_, command := model.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+
+	// Then
+	if !commandQuits(command) {
+		t.Fatal("ctrl+c did not quit from an empty ready query")
+	}
+}
+
 func TestExecute_ctrlC_waits_for_matching_cancellation_before_quitting(t *testing.T) {
 	// Given
 	model := readyModel(t)

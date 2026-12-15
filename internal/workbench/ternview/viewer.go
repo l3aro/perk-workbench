@@ -235,10 +235,13 @@ type inspectResult struct {
 	err        error
 }
 
-// ScopeRelationship is one foreign key declared by Child.
+// ScopeRelationship is one foreign key declared by Child. Cardinality is
+// parent-to-child, for example "1 : N" for a many-to-one foreign key or
+// "1 : 1" when a unique child index covers the foreign-key columns.
 type ScopeRelationship struct {
-	Child SchemaItem
-	Key   SchemaForeignKey
+	Child       SchemaItem
+	Key         SchemaForeignKey
+	Cardinality string
 }
 
 // ScopeDiagramData contains the objects and actual foreign keys in a scope.
@@ -691,6 +694,7 @@ const nativeGridCSS = `
 const (
 	nativeWorkspaceID    = "main.body.right.workspace"
 	nativeEditorID       = nativeWorkspaceID + ".editor"
+	nativeEditorInsertID = nativeWorkspaceID + ".editor-insert"
 	nativeSchemaListID   = "main.body.sidebar.schema"
 	nativeSchemaFilterID = "main.body.sidebar.schema-filter"
 	nativeQueryLogListID = "main.body.right.query-log.list"
@@ -707,6 +711,8 @@ func canonicalViewID(id string) string {
 		switch {
 		case rest == "editor" || strings.HasPrefix(rest, "editor."):
 			return "dock." + rest
+		case rest == "editor-insert" || strings.HasPrefix(rest, "editor-insert."):
+			return "dock.editor" + strings.TrimPrefix(rest, "editor-insert")
 		case strings.HasPrefix(rest, "actions."):
 			return "dock." + rest
 		}
@@ -1154,6 +1160,20 @@ func compactButton(button ui.Button) ui.Button {
 	return button
 }
 
+func (v *viewer) editorKey() string {
+	if v.vimMode && v.vimInsert {
+		return "editor-insert"
+	}
+	return "editor"
+}
+
+func (v *viewer) editorNodeID() string {
+	if v.vimMode && v.vimInsert {
+		return nativeEditorInsertID
+	}
+	return nativeEditorID
+}
+
 // workspacePane is the editor and its results, or the active browse view.
 func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 	pane := ui.Col{Common: ui.Common{Key: "workspace", Grow: 1}, Gap: ui.GapSM}
@@ -1181,7 +1201,7 @@ func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 	}
 	cursor := len(utf16.Encode(v.draft[:v.cursor]))
 	editor := ui.Editor{
-		Common: ui.Common{Key: "editor", Role: "perk-editor", Tone: v.editorTone(), Min: &ui.Bounds{H: ui.Lines(4)}},
+		Common: ui.Common{Key: v.editorKey(), Role: "perk-editor", Tone: v.editorTone(), Min: &ui.Bounds{H: ui.Lines(4)}},
 		Field: ui.Field{
 			Text:        string(v.draft),
 			Cursor:      &cursor,
@@ -1194,9 +1214,11 @@ func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 	if v.vimMode {
 		// A mode label turns native editing off: every key reaches the
 		// program and the caret stays Tern's, so normal mode never types.
-		editor.Mode = "normal"
-		if v.vimInsert {
-			editor.Mode = "insert"
+		// Insert mode switches to a fresh node without a mode label so Tern
+		// keeps native editing, including selection replacement and IME
+		// commit.
+		if !v.vimInsert {
+			editor.Mode = "normal"
 		}
 		// A click is how a pointer user starts typing.
 		editor.Actions = &ui.Actions{Click: "vim-insert"}
@@ -5249,9 +5271,9 @@ func (v *viewer) key(key tern.Key) bool {
 			*cursor = max(0, *cursor-1)
 		case key.Is("right"):
 			*cursor = min(len(*text), *cursor+1)
-		case key.Is("home"), key.Is("ctrl+a"):
+		case key.Is("home"), key.Is("ctrl+a"), key.Is("ctrl+home"):
 			*cursor = 0
-		case key.Is("end"), key.Is("ctrl+e"):
+		case key.Is("end"), key.Is("ctrl+e"), key.Is("ctrl+end"):
 			*cursor = len(*text)
 		case key.Is("backspace"):
 			if *cursor > 0 {
@@ -5536,6 +5558,10 @@ func (v *viewer) key(key tern.Key) bool {
 		v.cursor, v.selecting = v.lineBoundary(false), false
 	case key.Is("end"), key.Is("ctrl+e"):
 		v.cursor, v.selecting = v.lineBoundary(true), false
+	case key.Is("ctrl+home"):
+		v.cursor, v.selecting = 0, false
+	case key.Is("ctrl+end"):
+		v.cursor, v.selecting = len(v.draft), false
 	case key.Is("backspace"):
 		from, to := v.selection()
 		if from != to {
@@ -7108,7 +7134,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 func (v *viewer) focusTarget() string {
 	switch v.focus {
 	case 0:
-		return nativeEditorID
+		return v.editorNodeID()
 	case 4:
 		return nativeSchemaFilterID
 	case 5:
@@ -7236,7 +7262,12 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 				continue
 			}
 			oldFocus := v.focus
+			oldEditor := v.editorNodeID()
 			v.updateSnapshot(snapshot)
+			if v.focus == 0 && oldEditor != v.editorNodeID() {
+				id := v.editorNodeID()
+				focusAfterRender = &id
+			}
 			if section := v.inspectReloadPending; section != "" {
 				v.inspectReloadPending = ""
 				v.loadInspectSection(ctx, section)
@@ -7246,7 +7277,7 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 					return draft, fmt.Errorf("focus Tern viewer: %w", err)
 				}
 			} else if chatFocusReturned(oldFocus, v.focus) {
-				id := nativeEditorID
+				id := v.focusTarget()
 				focusAfterRender = &id
 			} else if oldFocus != v.focus {
 				id := v.focusTarget()
@@ -7266,7 +7297,7 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 					return draft, fmt.Errorf("focus Tern viewer: %w", err)
 				}
 			} else if chatFocusReturned(oldFocus, v.focus) {
-				id := nativeEditorID
+				id := v.focusTarget()
 				focusAfterRender = &id
 			} else if oldFocus != v.focus {
 				id := v.focusTarget()
@@ -7304,7 +7335,7 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 				v.focus = 0
 				v.message = "Query updated from external editor"
 			}
-			if err := surface.Focus(nativeEditorID); err != nil {
+			if err := surface.Focus(v.focusTarget()); err != nil {
 				return draft, fmt.Errorf("focus Tern editor: %w", err)
 			}
 			changed = true
@@ -7314,6 +7345,7 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 			}
 			oldFocus := v.focus
 			oldQuitDialog := v.quitDialog
+			oldEditor := v.editorNodeID()
 			var stop bool
 			changed, stop = v.input(ctx, query, next.input)
 			if stop {
@@ -7339,6 +7371,10 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 				focusAfterRender = &id
 			} else if v.focus != 8 && (oldFocus != v.focus || requestedFocus || editorAction) {
 				id := v.focusTarget()
+				focusAfterRender = &id
+			}
+			if v.focus == 0 && oldEditor != v.editorNodeID() {
+				id := v.editorNodeID()
 				focusAfterRender = &id
 			}
 			if v.focusRequest != nil {

@@ -26,8 +26,8 @@ func vimEditor(t *testing.T, v *viewer) ui.Editor {
 func TestVimNormalModeNeverTypes(t *testing.T) {
 	ctx := context.Background()
 	v := newViewer(Snapshot{Statement: "select 1", VimMode: true})
-	if editor := vimEditor(t, v); editor.Mode != "normal" {
-		t.Fatalf("editor mode = %q, want normal", editor.Mode)
+	if editor := vimEditor(t, v); editor.Mode != "normal" || editor.Key != "editor" {
+		t.Fatalf("editor mode/key = %q/%q, want normal/editor", editor.Mode, editor.Key)
 	}
 	v.cursor = len(v.draft)
 	v.input(ctx, nil, tern.Key{Name: "z", Text: "z"})
@@ -66,8 +66,8 @@ func TestVimInsertModeEditsAndEscapeReturns(t *testing.T) {
 	if changed, _ := v.input(ctx, nil, tern.Key{Name: "i", Text: "i"}); !changed || !v.vimInsert {
 		t.Fatal("i did not enter insert mode")
 	}
-	if editor := vimEditor(t, v); editor.Mode != "insert" {
-		t.Fatalf("editor mode = %q, want insert", editor.Mode)
+	if editor := vimEditor(t, v); editor.Mode != "" || editor.Key != "editor-insert" {
+		t.Fatalf("editor mode/key = %q/%q, want native editing in insert mode", editor.Mode, editor.Key)
 	}
 	v.input(ctx, nil, tern.Key{Name: "s", Text: "s"})
 	v.input(ctx, nil, tern.Key{Name: "e", Text: "e"})
