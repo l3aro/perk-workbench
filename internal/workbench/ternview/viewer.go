@@ -108,6 +108,8 @@ type Snapshot struct {
 	ScopeDiagram      func(context.Context, SchemaItem) (ScopeDiagramData, error)
 	Chat              ChatSnapshot
 	ChatRequest       func(context.Context, ChatRequest)
+	LoadAISettings    func() (*AISettings, error)
+	SaveAISettings    func(context.Context, AISettings) error
 	Connection        *ConnectionSnapshot
 	ConnectionRequest func(context.Context, ConnectionRequest)
 	Plugin            *PluginSnapshot
@@ -404,8 +406,7 @@ type viewer struct {
 	schemaForm               *schemaForm
 	schemaChoice             *schemaChoiceState
 	pendingSchemaChoice      string
-	chatConfig               *chatConfigState
-	configDraft              []string
+	aiSettings               *aiSettingsState
 	document                 *documentEditorState
 	documentReadDone         chan documentReadResult
 	documentWriteDone        chan documentWriteResult
@@ -1627,8 +1628,8 @@ func (v *viewer) workspaceLayer() tern.Element {
 		overlay = v.documentConfirmOverlay()
 	case v.document != nil:
 		overlay = v.documentOverlay()
-	case v.chatConfig != nil:
-		overlay = v.chatConfigOverlay()
+	case v.aiSettings != nil:
+		overlay = v.aiSettingsOverlay()
 	case v.completionOpen:
 		overlay = v.completionOverlay()
 	case v.schemaChoice != nil:
@@ -2577,7 +2578,7 @@ func (v *viewer) runPaletteAction(ctx context.Context, query queryFunc, action s
 	case "settings":
 		v.settingsOpen = true
 	case "ai-setup":
-		v.openChatConfig()
+		v.openAISettings()
 	case "focus-schema":
 		v.paneFocus(1)
 	case "focus-workspace":
@@ -5851,8 +5852,8 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		}
 		return false, false
 	}
-	if v.chatConfig != nil {
-		if v.chatConfigInput(ctx, input) {
+	if v.aiSettings != nil {
+		if v.aiSettingsInput(ctx, input) {
 			return true, false
 		}
 	}

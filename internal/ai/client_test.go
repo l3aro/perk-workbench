@@ -58,6 +58,37 @@ func TestClient_GenerateTitlePrefersSparkFallsBackToAssistant(t *testing.T) {
 	}
 }
 
+func TestClient_SupportsToolsHonorsModelAPIOverride(t *testing.T) {
+	provider := Provider{
+		Name: "Cloud", API: APIOpenAI, BaseURL: "https://example/v1", APIKey: "env:KEY",
+		Models: []string{"tools", "no-tools"}, ModelAPIs: map[string]API{"no-tools": APIAnthropic},
+	}
+	client, err := NewClient(Config{
+		Providers: map[string]Provider{"cloud": provider},
+		Agents: map[string]Agent{
+			"assistant": {Name: "Assistant", Provider: "cloud", Model: "tools", SystemPrompt: "Help."},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !client.SupportsTools("assistant") {
+		t.Fatal("provider default should support tools")
+	}
+	client, err = NewClient(Config{
+		Providers: map[string]Provider{"cloud": provider},
+		Agents: map[string]Agent{
+			"assistant": {Name: "Assistant", Provider: "cloud", Model: "no-tools", SystemPrompt: "Help."},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.SupportsTools("assistant") {
+		t.Fatal("model override to Anthropic should not support tools")
+	}
+}
+
 func TestCleanChatTitle_firstLineQuotesAndCap(t *testing.T) {
 	if got := cleanChatTitle("\n   \n  first\nsecond"); got != "first" {
 		t.Fatalf("first line = %q", got)

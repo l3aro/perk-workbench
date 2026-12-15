@@ -9,37 +9,6 @@ import (
 	"github.com/stencil-hq/tern-sdk/go/tern/ui"
 )
 
-func TestChatConfigSavesProviderRequest(t *testing.T) {
-	requests := make(chan ChatRequest, 1)
-	v := newViewer(Snapshot{Chat: ChatSnapshot{Enabled: true}, ChatRequest: func(_ context.Context, request ChatRequest) { requests <- request }})
-	if !v.openChatConfig() {
-		t.Fatal("config form did not open")
-	}
-	v.chatConfig.values = []string{"openai", "OpenAI", "openai", "https://api.example/v1", "env:KEY", "m1, m2", "m1"}
-	v.chatConfigInput(context.Background(), tern.Key{Name: "enter"})
-	request := <-requests
-	if request.Action != "configure-ai" || request.AI == nil {
-		t.Fatalf("request = %#v", request)
-	}
-	config := *request.AI
-	if config.ID != "openai" || config.BaseURL != "https://api.example/v1" || config.Models != "m1, m2" || config.Model != "m1" {
-		t.Fatalf("config = %#v", config)
-	}
-	if v.chatConfig != nil {
-		t.Fatal("config form stayed open")
-	}
-}
-
-func TestChatConfigRequiresModels(t *testing.T) {
-	v := newViewer(Snapshot{Chat: ChatSnapshot{Enabled: true}, ChatRequest: func(context.Context, ChatRequest) {}})
-	v.openChatConfig()
-	v.chatConfig.values = []string{"openai", "OpenAI", "openai", "https://api.example/v1", "env:KEY", "", ""}
-	v.chatConfigInput(context.Background(), tern.Key{Name: "enter"})
-	if v.chatConfig == nil || v.chatConfig.err == "" {
-		t.Fatal("missing models did not keep the form with an error")
-	}
-}
-
 func TestChatActionsSendRequests(t *testing.T) {
 	requests := make(chan ChatRequest, 4)
 	v := newViewer(Snapshot{Chat: ChatSnapshot{Enabled: true, ActiveID: "conv"}, ChatRequest: func(_ context.Context, request ChatRequest) { requests <- request }})

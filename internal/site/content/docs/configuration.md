@@ -248,14 +248,14 @@ session and is independent of database target discovery.
 
 ## AI configuration is separate
 
-AI providers and agents do not belong in the application `config.json`. They are
-loaded from the user file `$XDG_CONFIG_HOME/perk-workbench/ai.json` and the
-project file `.perk-workbench/ai.json`; entries with the same ID in the project
-file override user entries. Provider keys can use `env:VARIABLE` references so
-secrets stay out of JSON. Use **configure AI** from the command palette to set
-up the user-level provider and `assistant` agent directly in the TUI, or edit
-the files manually. See [AI assistance](/docs/ai) for the provider and agent
-schema.
+AI providers, models, and roles do not belong in the application `config.json`.
+They are loaded from the user file `$XDG_CONFIG_HOME/perk-workbench/ai.json`
+and the project file `.perk-workbench/ai.json`; entries with the same ID in the
+project file override user entries. Provider keys can use `env:VARIABLE`
+references so secrets stay out of JSON. Use **AI setup** from the native Tern
+command palette (**Ctrl+K**) or **configure AI** from the TUI command palette
+to manage providers, models, and roles, or edit the files manually. See
+[AI assistance](/docs/ai) for the schema.
 
 ## Validation and troubleshooting
 

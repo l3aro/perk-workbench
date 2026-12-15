@@ -155,6 +155,8 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m.ternSchemaChange(historyMessage)
 	case ternSchemaChangeDoneMsg:
 		return m.ternSchemaChangeFinished(historyMessage)
+	case ternAISettingsSaveMsg:
+		return m.ternAISettingsSave(historyMessage)
 	case ternChatRequestMsg:
 		return m.ternChatRequest(historyMessage)
 	case ternChatHistoryMsg:

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -241,6 +242,12 @@ type ternSchemaChangeDoneMsg struct {
 	err       error
 }
 
+type ternAISettingsSaveMsg struct {
+	session  uint64
+	settings ternview.AISettings
+	reply    chan error
+}
+
 type ternChatDispatch struct {
 	message ternChatRequestMsg
 	barrier chan struct{}
@@ -336,6 +343,33 @@ func (m *Model) ternPublish() ternview.Snapshot {
 		case s.chatRequests <- ternChatDispatch{message: ternChatRequestMsg{session: s.id, ctx: s.ctx, request: request}}:
 		case <-ctx.Done():
 		case <-s.ctx.Done():
+		}
+	}
+	snapshot.LoadAISettings = func() (*ternview.AISettings, error) {
+		path := m.userAIPath()
+		if path == "" {
+			return nil, errors.New("unable to determine user AI configuration path")
+		}
+		config, err := ai.LoadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		settings := ternAISettingsFromConfig(config)
+		return &settings, nil
+	}
+	if runtime != nil && runtime.program != nil {
+		program := runtime.program
+		snapshot.SaveAISettings = func(ctx context.Context, settings ternview.AISettings) error {
+			reply := make(chan error, 1)
+			program.Send(ternAISettingsSaveMsg{session: s.id, settings: settings, reply: reply})
+			select {
+			case err := <-reply:
+				return err
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-s.ctx.Done():
+				return context.Canceled
+			}
 		}
 	}
 	select {
@@ -448,9 +482,33 @@ func (m *Model) ternLoadChatHistory() tea.Cmd {
 	}
 }
 
-// saveNativeAIProvider merges one provider and the assistant agent into the
-// user AI configuration, then activates the reloaded client.
-func (m *Model) saveNativeAIProvider(settings *ternview.AIProviderConfig) error {
+// ternAISettingsFromConfig converts the user-layer config for the native CRUD UI.
+func ternAISettingsFromConfig(config ai.Config) ternview.AISettings {
+	var settings ternview.AISettings
+	for id, provider := range config.Providers {
+		modelAPIs := make(map[string]string, len(provider.ModelAPIs))
+		for model, api := range provider.ModelAPIs {
+			modelAPIs[model] = string(api)
+		}
+		settings.Providers = append(settings.Providers, ternview.AIProviderConfig{
+			ID: id, Name: provider.Name, API: string(provider.API), BaseURL: provider.BaseURL,
+			APIKey: provider.APIKey, Models: append([]string(nil), provider.Models...), ModelAPIs: modelAPIs,
+		})
+	}
+	sort.Slice(settings.Providers, func(i, j int) bool { return settings.Providers[i].ID < settings.Providers[j].ID })
+	for _, id := range canonicalAIAgents {
+		if role, ok := config.Agents[id]; ok {
+			settings.Roles = append(settings.Roles, ternview.AIRoleConfig{
+				ID: id, Name: role.Name, Provider: role.Provider, Model: role.Model, SystemPrompt: role.SystemPrompt,
+			})
+		}
+	}
+	return settings
+}
+
+// saveNativeAISettings replaces providers and canonical roles in the user AI
+// configuration, preserving unmanaged agents, then activates the new client.
+func (m *Model) saveNativeAISettings(settings *ternview.AISettings) error {
 	if settings == nil {
 		return errors.New("AI configuration is missing")
 	}
@@ -458,45 +516,73 @@ func (m *Model) saveNativeAIProvider(settings *ternview.AIProviderConfig) error 
 	if path == "" {
 		return errors.New("unable to determine user AI configuration path")
 	}
-	config, err := ai.LoadFile(path)
+	existing, err := ai.LoadFile(path)
 	if err != nil {
 		return err
 	}
-	if config.Providers == nil {
-		config.Providers = map[string]ai.Provider{}
+	config := ai.Config{Providers: map[string]ai.Provider{}, Agents: map[string]ai.Agent{}}
+	for id, agent := range existing.Agents {
+		config.Agents[id] = agent
 	}
-	if config.Agents == nil {
-		config.Agents = map[string]ai.Agent{}
+	for _, provider := range settings.Providers {
+		id := strings.TrimSpace(provider.ID)
+		if id == "" {
+			return errors.New("provider ID is required")
+		}
+		if _, exists := config.Providers[id]; exists {
+			return fmt.Errorf("provider %q appears more than once", id)
+		}
+		models := make([]string, 0, len(provider.Models))
+		for _, model := range provider.Models {
+			if model = strings.TrimSpace(model); model != "" {
+				models = append(models, model)
+			}
+		}
+		var modelAPIs map[string]ai.API
+		if len(provider.ModelAPIs) > 0 {
+			modelAPIs = make(map[string]ai.API, len(provider.ModelAPIs))
+			for model, api := range provider.ModelAPIs {
+				if api = strings.TrimSpace(api); api != "" {
+					modelAPIs[model] = ai.API(api)
+				}
+			}
+		}
+		config.Providers[id] = ai.Provider{
+			Name: strings.TrimSpace(provider.Name), API: ai.API(strings.TrimSpace(provider.API)),
+			BaseURL: strings.TrimSpace(provider.BaseURL), APIKey: strings.TrimSpace(provider.APIKey),
+			Models: models, ModelAPIs: modelAPIs,
+		}
 	}
-	models := parseModels(settings.Models)
-	if len(models) == 0 {
-		return errors.New("at least one model is required")
+	for _, id := range canonicalAIAgents {
+		delete(config.Agents, id)
 	}
-	id := strings.TrimSpace(settings.ID)
-	if id == "" {
-		return errors.New("provider ID is required")
+	assistant := false
+	for _, role := range settings.Roles {
+		id := strings.TrimSpace(role.ID)
+		if !slices.Contains(canonicalAIAgents, id) {
+			continue
+		}
+		provider := strings.TrimSpace(role.Provider)
+		model := strings.TrimSpace(role.Model)
+		if provider == "" || model == "" {
+			continue
+		}
+		name := strings.TrimSpace(role.Name)
+		if name == "" {
+			name = strings.ToUpper(id[:1]) + id[1:]
+		}
+		prompt := role.SystemPrompt
+		if strings.TrimSpace(prompt) == "" {
+			prompt = defaultAgentSystemPrompt
+		}
+		config.Agents[id] = ai.Agent{Name: name, Provider: provider, Model: model, SystemPrompt: prompt}
+		if id == "assistant" {
+			assistant = true
+		}
 	}
-	config.Providers[id] = ai.Provider{
-		Name:    strings.TrimSpace(settings.Name),
-		API:     ai.API(strings.TrimSpace(settings.API)),
-		BaseURL: strings.TrimSpace(settings.BaseURL),
-		APIKey:  strings.TrimSpace(settings.APIKey),
-		Models:  models,
+	if !assistant {
+		return errors.New("assistant role is required")
 	}
-	assistant := config.Agents["assistant"]
-	assistant.Provider = id
-	if model := strings.TrimSpace(settings.Model); model != "" {
-		assistant.Model = model
-	} else if assistant.Model == "" {
-		assistant.Model = models[0]
-	}
-	if strings.TrimSpace(assistant.Name) == "" {
-		assistant.Name = "Assistant"
-	}
-	if strings.TrimSpace(assistant.SystemPrompt) == "" {
-		assistant.SystemPrompt = defaultAgentSystemPrompt
-	}
-	config.Agents["assistant"] = assistant
 	if err := ai.Save(path, config); err != nil {
 		return err
 	}
@@ -508,6 +594,22 @@ func (m *Model) saveNativeAIProvider(settings *ternview.AIProviderConfig) error 
 		m.SetAI(client, m.chat.component.History)
 	}
 	return nil
+}
+
+// ternAISettingsSave applies one native CRUD save on the model goroutine.
+func (m Model) ternAISettingsSave(message ternAISettingsSaveMsg) (tea.Model, tea.Cmd) {
+	s := m.ternActive
+	if s == nil || message.session != s.id || s.openTag != m.openTag || s.connectionID != m.connectionID {
+		message.reply <- context.Canceled
+		return m, nil
+	}
+	if err := m.saveNativeAISettings(&message.settings); err != nil {
+		message.reply <- err
+		return m, nil
+	}
+	m.setStatus("AI configured")
+	message.reply <- nil
+	return m, nil
 }
 
 func (m Model) ternChatSnapshot() ternview.ChatSnapshot {
@@ -743,14 +845,6 @@ func (m Model) ternChatRequest(message ternChatRequestMsg) (tea.Model, tea.Cmd) 
 	case "clear", "delete":
 		s.chatError = ""
 		return m, m.chat.component.DeleteHistory(m.chatLayout(), request.Action == "clear")
-	case "configure-ai":
-		s.chatError = ""
-		if err := m.saveNativeAIProvider(request.AI); err != nil {
-			s.chatError = "AI configuration: " + err.Error()
-		} else {
-			m.setStatus("AI configured")
-		}
-		return m, nil
 	case "new":
 		s.switchRequestID, s.switchError = request.RequestID, ""
 		if request.ConversationID != component.ActiveID || request.RunID != runID {

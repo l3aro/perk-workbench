@@ -10,14 +10,20 @@ keywords: [AI, queries, schema, assistance, terminal, openai-compatible]
 
 AI assistance appears only when the configuration defines an agent with the id `assistant`. There is no built-in provider, so normal database work remains available without AI.
 
-## Configure AI in the TUI
+## Configure AI in the UI
 
-The command palette's **configure AI** action opens a setup menu inside the
-TUI. Choose **Providers** to view, add, or edit any number of providers, or
-choose **Agents** to view, add, or edit the routed agents. Each section follows
-the same flow: list entries, open an entry form, then return to the list.
+Both the native Tern view (**Ctrl+K** → **AI setup**) and the TUI command
+palette (**configure AI**) edit the same three layers of the user
+configuration:
 
-The wizard exposes three routing agent IDs:
+- **Providers** hold connection details: display name, API driver, base URL,
+  and auth token/API key (`env:NAME` or a literal value).
+- **Models** belong to a provider. Each model may override the provider's API
+  driver when needed (stored as `model_api` on the provider).
+- **Roles** choose a provider and model for the assistant and optional routing
+  roles. Each role carries its display name and system prompt.
+
+The UI exposes three routing role IDs:
 
 - `assistant` is required before AI can be activated.
 - `oracle` is optional and handles premium, long, and reasoning-oriented
@@ -29,8 +35,8 @@ Save writes only the user-level configuration and activates the resulting
 effective configuration immediately; no restart is required. The normal loader
 re-reads the effective user/project configuration while retaining chat history.
 Canceling or leaving an unsuccessful save does not replace the current
-configuration. The wizard preserves unrelated entries in the user file,
-including providers and agents it does not manage.
+configuration. The UI preserves unrelated entries in the user file, including
+agents it does not manage.
 
 Workbench reads two JSON files. Entries are merged by id, with project entries
 overriding user entries with the same id:
@@ -38,15 +44,15 @@ overriding user entries with the same id:
 - **User:** `$XDG_CONFIG_HOME/perk-workbench/ai.json` (on Linux, commonly `~/.config/perk-workbench/ai.json`)
 - **Project:** `.perk-workbench/ai.json`
 
-The wizard loads and saves only the user file. It never writes a resolved
+The UI loads and saves only the user file. It never writes a resolved
 configuration to the project file, so project-specific overrides remain in
 place and continue to win for matching IDs. API-key fields are masked while
 editing. Prefer an `env:NAME` reference (for example, `env:OPENAI_API_KEY`) so
 the key stays out of the JSON; references and literal keys are persisted in
 the user file.
 
-This minimal manual configuration keeps one provider and the required
-`assistant` agent:
+This minimal manual configuration keeps one provider, one model, and the
+required `assistant` role:
 
 ```json
 {
@@ -71,20 +77,22 @@ This minimal manual configuration keeps one provider and the required
 
 ### Configuration checklist
 
-- `api` must be `openai`, `anthropic`, `gemini`, or `openai-compatible`.
 - Every provider needs a nonblank `name`, `base_url`, `api_key`, and `models` list.
-- Every agent must reference an existing provider and one of that provider's configured models.
+- `api` must be `openai`, `anthropic`, `gemini`, or `openai-compatible`.
+- Every role must reference an existing provider and one of that provider's configured models.
+- Each model may override the provider API via `model_api` (map of model ID to API driver).
 - Any config value, including `api_key`, may use an `env:NAME` reference resolved from the environment.
 
 The JSON schema is map-based: add as many provider entries as needed, keyed by
-provider ID. Agent entries are also keyed by ID; the wizard manages the
-canonical `assistant`, `oracle`, and `spark` entries while retaining other
-entries already present in the user file.
+provider ID. Agent entries are also keyed by ID; the UI manages the canonical
+`assistant`, `oracle`, and `spark` roles while retaining other entries already
+present in the user file.
 
 | Entry | Fields |
 | --- | --- |
-| Provider (any number) | `name`, `api`, `base_url`, `api_key`, `models` |
-| Agent (`assistant`, `oracle`, or `spark`) | `name`, `provider`, `model`, `system_prompt` |
+| Provider (any number) | `name`, `api`, `base_url`, `api_key`, `models`, optional `model_api` |
+| Model (belongs to a provider) | ID in `models`; optional per-model `api` override in `model_api` |
+| Role (`assistant`, `oracle`, or `spark`) | `name`, `provider`, `model`, `system_prompt` |
 
 **Practical guidance:** keep keys out of JSON with `env:NAME`, and use a
 project file only when its overrides are intentional.

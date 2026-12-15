@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/l3aro/perk-workbench/internal/ai"
@@ -186,6 +187,47 @@ func TestAIWizard_managesMultipleProvidersAndCanonicalAgents(t *testing.T) {
 	}
 	if wizard.error == "" {
 		t.Fatal("removing a referenced provider did not report an error")
+	}
+}
+
+func TestAIWizard_managesModelsWithDriverOverride(t *testing.T) {
+	config := ai.Config{
+		Providers: map[string]ai.Provider{
+			"cloud": {Name: "Cloud", API: ai.APIOpenAI, BaseURL: "https://cloud.example/v1", APIKey: "env:KEY", Models: []string{"small"}},
+		},
+		Agents: map[string]ai.Agent{
+			"assistant": {Name: "Assistant", Provider: "cloud", Model: "small", SystemPrompt: "help"},
+		},
+	}
+	wizard := newAIWizard(config, 120)
+	if !strings.Contains(wizard.view(), "Models") || !strings.Contains(wizard.view(), "Roles") {
+		t.Fatalf("menu = %q, want Roles and Models", wizard.view())
+	}
+	wizard.startModelForm("", "", true)
+	wizard.modelProvider = "cloud"
+	wizard.modelName = "large"
+	wizard.modelAPI = string(ai.APIAnthropic)
+	wizard.commitModel()
+	provider := wizard.existing.Providers["cloud"]
+	if !slices.Equal(provider.Models, []string{"small", "large"}) {
+		t.Fatalf("models = %#v", provider.Models)
+	}
+	if provider.ModelAPIs["large"] != ai.APIAnthropic {
+		t.Fatalf("model API override = %#v", provider.ModelAPIs)
+	}
+	wizard.removeModel(wizardModelRow{provider: "cloud", model: "small"})
+	if wizard.error == "" || !slices.Contains(wizard.existing.Providers["cloud"].Models, "small") {
+		t.Fatalf("in-use model removal: err=%q models=%#v", wizard.error, wizard.existing.Providers["cloud"].Models)
+	}
+	wizard.startModelForm("cloud", "large", false)
+	wizard.modelName = "large-2"
+	wizard.commitModel()
+	provider = wizard.existing.Providers["cloud"]
+	if !slices.Equal(provider.Models, []string{"small", "large-2"}) || provider.ModelAPIs["large"] != "" || provider.ModelAPIs["large-2"] != ai.APIAnthropic {
+		t.Fatalf("renamed model = %#v override=%#v", provider.Models, provider.ModelAPIs)
+	}
+	if _, ok := wizard.existing.Agents["assistant"]; !ok {
+		t.Fatal("assistant disappeared")
 	}
 }
 

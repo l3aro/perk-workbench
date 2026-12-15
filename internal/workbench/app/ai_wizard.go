@@ -19,6 +19,8 @@ const (
 	aiWizardProviderForm
 	aiWizardAgents
 	aiWizardAgentForm
+	aiWizardModels
+	aiWizardModelForm
 )
 
 const (
@@ -47,6 +49,13 @@ type aiWizard struct {
 	providerAdding      bool
 	agentAdding         bool
 	providerDraftActive bool
+
+	editingModelProvider string
+	editingModel         string
+	modelProvider        string
+	modelName            string
+	modelAPI             string
+	modelAdding          bool
 
 	// Provider form values. These names are retained for compatibility with
 	// callers/tests that inspect the initial wizard defaults.
@@ -133,6 +142,9 @@ func newAIWizard(existing ai.Config, width int) *aiWizard {
 	}
 	wizard.refreshProviders()
 	wizard.applyExisting()
+	if len(existing.Providers) > 0 {
+		wizard.providerDraftActive = false
+	}
 	return wizard
 }
 
@@ -220,13 +232,24 @@ func (w *aiWizard) providerForm() *huh.Form {
 		huh.NewOption("Gemini", string(ai.APIGemini)),
 		huh.NewOption("OpenAI-compatible", string(ai.APIOpenAICompatible)),
 	}
+	if w.api != "" {
+		custom := true
+		for _, option := range apiOptions {
+			if option.Value == w.api {
+				custom = false
+				break
+			}
+		}
+		if custom {
+			apiOptions = append(apiOptions, huh.NewOption(w.api, w.api))
+		}
+	}
 	form := uikit.NewForm(huh.NewGroup(
 		uikit.NewEditableInput(huh.NewInput().Key("provider_id").Title("Provider ID").Value(&w.providerID).Validate(w.validateProviderID), &w.providerID),
 		uikit.NewEditableInput(huh.NewInput().Key("provider_name").Title("Display name").Value(&w.providerName).Validate(requiredValue("provider display name")), &w.providerName),
 		huh.NewSelect[string]().Key("api").Title("API").Options(apiOptions...).Value(&w.api),
 		uikit.NewEditableInput(huh.NewInput().Key("base_url").Title("Base URL").Placeholder("https://api.openai.com/v1").Value(&w.baseURL).Validate(requiredValue("base URL")), &w.baseURL),
 		uikit.NewEditableInput(huh.NewInput().Key("api_key").Title("API key or env reference").Description("Prefer env:NAME so the secret stays out of this file.").Placeholder("env:OPENAI_API_KEY").EchoMode(huh.EchoModePassword).Value(&w.apiKey).Validate(requiredValue("API key")), &w.apiKey),
-		uikit.NewEditableInput(huh.NewInput().Key("models").Title("Models").Placeholder("gpt-4o-mini, ...").Value(&w.models).Validate(validateModels), &w.models),
 	).Title("Provider")).WithShowHelp(w.width >= 40).WithWidth(max(w.width, 1)).WithHeight(max(w.width/2, 1))
 	_ = form.Init()
 	return form
@@ -247,16 +270,198 @@ func (w *aiWizard) startAgentForm(id string) {
 	}
 	w.form = uikit.NewForm(huh.NewGroup(
 		uikit.NewEditableInput(huh.NewInput().Key("agent_name").Title("Display name").Value(&w.agentName).Validate(requiredValue("agent display name")), &w.agentName),
-		uikit.NewEditableInput(huh.NewInput().Key("agent_provider").Title("Provider ID").Value(&w.agentProvider).Validate(requiredValue("agent provider")), &w.agentProvider),
-		uikit.NewEditableInput(huh.NewInput().Key("agent_model").Title("Model").Value(&w.agentModel).Validate(requiredValue("agent model")), &w.agentModel),
+		uikit.NewEditableInput(huh.NewInput().Key("agent_provider").Title("Provider ID").Description(w.providerChoices()).Value(&w.agentProvider).Validate(w.validateAgentProvider), &w.agentProvider),
+		uikit.NewEditableInput(huh.NewInput().Key("agent_model").Title("Model").Description(w.modelChoices(w.agentProvider)).Value(&w.agentModel).Validate(w.validateAgentModel), &w.agentModel),
 		uikit.NewEditableInput(huh.NewInput().Key("system_prompt").Title("System prompt").Value(&w.systemPrompt).Validate(requiredValue("system prompt")), &w.systemPrompt),
-	).Title("Agent — " + id)).WithShowHelp(w.width >= 40).WithWidth(max(w.width, 1)).WithHeight(max(w.width/2, 1))
+	).Title("Role — " + id)).WithShowHelp(w.width >= 40).WithWidth(max(w.width, 1)).WithHeight(max(w.width/2, 1))
 	_ = w.form.Init()
 }
 
-const defaultAgentSystemPrompt = "You are a careful database assistant. Explain your reasoning and write safe SQL.\n\n" +
-	"Always render tables as GitHub-Flavored Markdown. Include a header row, a hyphen separator row, consistent column counts, and blank lines before and after the table. Never place Markdown tables inside code fences. Escape literal pipe characters in cell contents.\n\n" +
-	"When displaying SQL query results, convert the result into a Markdown table instead of copying the tool’s raw pipe-separated output."
+type wizardModelRow struct {
+	provider string
+	model    string
+}
+
+func (w *aiWizard) modelRows() []wizardModelRow {
+	var rows []wizardModelRow
+	for _, providerID := range w.providerIDs {
+		provider := w.existing.Providers[providerID]
+		for _, model := range provider.Models {
+			rows = append(rows, wizardModelRow{provider: providerID, model: model})
+		}
+	}
+	return rows
+}
+
+func (w *aiWizard) providerChoices() string {
+	if len(w.providerIDs) == 0 {
+		return "Add a provider first"
+	}
+	return "Available: " + strings.Join(w.providerIDs, ", ")
+}
+
+func (w *aiWizard) modelChoices(providerID string) string {
+	provider, ok := w.existing.Providers[strings.TrimSpace(providerID)]
+	if !ok {
+		return "Enter a configured provider first"
+	}
+	if len(provider.Models) == 0 {
+		return "Add a model for this provider first"
+	}
+	return "Available: " + strings.Join(provider.Models, ", ")
+}
+
+func (w *aiWizard) validateAgentProvider(value string) error {
+	id := strings.TrimSpace(value)
+	if id == "" {
+		return fmt.Errorf("provider ID is required")
+	}
+	if _, ok := w.existing.Providers[id]; !ok {
+		return fmt.Errorf("provider %q does not exist", id)
+	}
+	return nil
+}
+
+func (w *aiWizard) validateAgentModel(value string) error {
+	providerID := strings.TrimSpace(w.agentProvider)
+	provider, ok := w.existing.Providers[providerID]
+	if !ok {
+		return fmt.Errorf("provider %q does not exist", providerID)
+	}
+	model := strings.TrimSpace(value)
+	if model == "" {
+		return fmt.Errorf("model is required")
+	}
+	for _, candidate := range provider.Models {
+		if candidate == model {
+			return nil
+		}
+	}
+	return fmt.Errorf("model %q is not configured for provider %q", model, providerID)
+}
+
+func (w *aiWizard) startModelForm(providerID, model string, adding bool) {
+	if len(w.providerIDs) == 0 {
+		w.error = "Add a provider before adding models"
+		return
+	}
+	w.screen = aiWizardModelForm
+	w.editingModelProvider, w.editingModel, w.modelAdding = providerID, model, adding
+	if adding {
+		w.modelProvider = w.providerIDs[0]
+		if providerID != "" {
+			w.modelProvider = providerID
+		}
+		w.modelName = ""
+		w.modelAPI = ""
+	} else {
+		provider := w.existing.Providers[providerID]
+		w.modelProvider, w.modelName = providerID, model
+		w.modelAPI = string(provider.ModelAPIs[model])
+	}
+	apiOptions := []huh.Option[string]{
+		huh.NewOption("Use provider default", ""),
+		huh.NewOption("OpenAI", string(ai.APIOpenAI)),
+		huh.NewOption("Anthropic", string(ai.APIAnthropic)),
+		huh.NewOption("Gemini", string(ai.APIGemini)),
+		huh.NewOption("OpenAI-compatible", string(ai.APIOpenAICompatible)),
+	}
+	providerOptions := make([]huh.Option[string], len(w.providerIDs))
+	for i, id := range w.providerIDs {
+		providerOptions[i] = huh.NewOption(id, id)
+	}
+	w.form = uikit.NewForm(huh.NewGroup(
+		huh.NewSelect[string]().Key("model_provider").Title("Provider").Options(providerOptions...).Value(&w.modelProvider),
+		uikit.NewEditableInput(huh.NewInput().Key("model_name").Title("Model ID").Placeholder("gpt-4o-mini").Value(&w.modelName).Validate(w.validateModelName), &w.modelName),
+		huh.NewSelect[string]().Key("model_api").Title("API driver override").Options(apiOptions...).Value(&w.modelAPI),
+	).Title("Model")).WithShowHelp(w.width >= 40).WithWidth(max(w.width, 1)).WithHeight(max(w.width/2, 1))
+	_ = w.form.Init()
+}
+
+func (w *aiWizard) validateModelName(value string) error {
+	name := strings.TrimSpace(value)
+	if name == "" {
+		return fmt.Errorf("model ID is required")
+	}
+	provider, ok := w.existing.Providers[w.modelProvider]
+	if !ok {
+		return fmt.Errorf("provider %q does not exist", w.modelProvider)
+	}
+	if w.modelAdding || w.editingModelProvider != w.modelProvider || w.editingModel != name {
+		for _, candidate := range provider.Models {
+			if candidate == name {
+				return fmt.Errorf("model %q already exists for provider %q", name, w.modelProvider)
+			}
+		}
+	}
+	return nil
+}
+
+func (w *aiWizard) commitModel() {
+	providerID := strings.TrimSpace(w.modelProvider)
+	model := strings.TrimSpace(w.modelName)
+	provider := w.existing.Providers[providerID]
+	if w.editingModel != "" {
+		old := w.existing.Providers[w.editingModelProvider]
+		models := old.Models[:0]
+		for _, candidate := range old.Models {
+			if candidate != w.editingModel {
+				models = append(models, candidate)
+			}
+		}
+		old.Models = models
+		if old.ModelAPIs != nil {
+			delete(old.ModelAPIs, w.editingModel)
+		}
+		w.existing.Providers[w.editingModelProvider] = old
+		if w.editingModelProvider == providerID {
+			provider = old
+		}
+		if w.editingModelProvider != providerID || w.editingModel != model {
+			for agentID, agent := range w.existing.Agents {
+				if agent.Provider == w.editingModelProvider && agent.Model == w.editingModel {
+					agent.Provider, agent.Model = providerID, model
+					w.existing.Agents[agentID] = agent
+				}
+			}
+		}
+	}
+	provider.Models = append(provider.Models, model)
+	if w.modelAPI == "" {
+		delete(provider.ModelAPIs, model)
+	} else {
+		if provider.ModelAPIs == nil {
+			provider.ModelAPIs = map[string]ai.API{}
+		}
+		provider.ModelAPIs[model] = ai.API(w.modelAPI)
+	}
+	w.existing.Providers[providerID] = provider
+	w.modelAdding = false
+}
+
+func (w *aiWizard) removeModel(row wizardModelRow) {
+	for agentID, agent := range w.existing.Agents {
+		if agent.Provider == row.provider && agent.Model == row.model {
+			w.error = fmt.Sprintf("model %q/%q is used by role %q", row.provider, row.model, agentID)
+			return
+		}
+	}
+	provider := w.existing.Providers[row.provider]
+	models := provider.Models[:0]
+	for _, candidate := range provider.Models {
+		if candidate != row.model {
+			models = append(models, candidate)
+		}
+	}
+	provider.Models = models
+	if provider.ModelAPIs != nil {
+		delete(provider.ModelAPIs, row.model)
+	}
+	w.existing.Providers[row.provider] = provider
+	w.error = ""
+}
+
+const defaultAgentSystemPrompt = ai.DefaultAgentSystemPrompt
 
 func agentDefaults(id string, config ai.Config) (string, string, string, string) {
 	name := strings.ToUpper(id[:1]) + id[1:]
@@ -283,6 +488,10 @@ func firstModel(models []string) string {
 func (w *aiWizard) commitProvider() {
 	id := strings.TrimSpace(w.providerID)
 	provider := ai.Provider{Name: strings.TrimSpace(w.providerName), API: ai.API(strings.TrimSpace(w.api)), BaseURL: strings.TrimSpace(w.baseURL), APIKey: strings.TrimSpace(w.apiKey), Models: parseModels(w.models)}
+	if existing, ok := w.existing.Providers[w.editingProvider]; ok {
+		provider.Models = existing.Models
+		provider.ModelAPIs = existing.ModelAPIs
+	}
 	if w.editingProvider != "" && w.editingProvider != id {
 		delete(w.existing.Providers, w.editingProvider)
 		for agentID, agent := range w.existing.Agents {
@@ -310,7 +519,8 @@ func (w *aiWizard) commitAgent() {
 }
 
 func (w *aiWizard) cancelForm() {
-	if w.screen == aiWizardProviderForm {
+	switch w.screen {
+	case aiWizardProviderForm:
 		if w.providerAdding {
 			w.providerDraftActive = len(w.existing.Providers) == 0
 			if w.providerDraftActive {
@@ -323,7 +533,9 @@ func (w *aiWizard) cancelForm() {
 			w.models = strings.Join(w.providerSnapshot.Models, ", ")
 		}
 		w.screen, w.form = aiWizardProviders, nil
-	} else {
+	case aiWizardModelForm:
+		w.screen, w.form = aiWizardModels, nil
+	default:
 		if w.agentAdding {
 			w.agentName, w.agentProvider, w.agentModel, w.systemPrompt = "", "", "", ""
 		} else {
@@ -344,10 +556,14 @@ func (w *aiWizard) update(message tea.Msg) (int, tea.Cmd) {
 		form, command := w.form.Update(message)
 		w.form = form.(*huh.Form)
 		if w.form.State == huh.StateCompleted {
-			if w.screen == aiWizardProviderForm {
+			switch w.screen {
+			case aiWizardProviderForm:
 				w.commitProvider()
 				w.screen = aiWizardProviders
-			} else {
+			case aiWizardModelForm:
+				w.commitModel()
+				w.screen = aiWizardModels
+			default:
 				w.commitAgent()
 				w.screen = aiWizardAgents
 			}
@@ -374,20 +590,22 @@ func (w *aiWizard) update(message tea.Msg) (int, tea.Cmd) {
 			case 1:
 				w.screen, w.cursor = aiWizardAgents, 0
 			case 2:
+				w.screen, w.cursor = aiWizardModels, 0
+			case 3:
 				return aiWizardSave, nil
 			default:
 				return aiWizardClose, nil
 			}
 		case tea.KeyUp:
-			move(-1, 3)
+			move(-1, 4)
 		case tea.KeyDown:
-			move(1, 3)
+			move(1, 4)
 		default:
 			switch key.Key().Keystroke() {
 			case "j":
-				move(1, 3)
+				move(1, 4)
 			case "k":
-				move(-1, 3)
+				move(-1, 4)
 			}
 		}
 	case aiWizardProviders:
@@ -452,6 +670,44 @@ func (w *aiWizard) update(message tea.Msg) (int, tea.Cmd) {
 				move(-1, maxValue)
 			case "d":
 				w.removeAgent()
+			}
+		}
+	case aiWizardModels:
+		rows := w.modelRows()
+		maxValue := len(rows) + 1
+		switch key.Key().Code {
+		case tea.KeyEscape:
+			w.screen, w.cursor = aiWizardMenu, 0
+		case tea.KeyEnter:
+			switch {
+			case w.cursor < len(rows):
+				w.startModelForm(rows[w.cursor].provider, rows[w.cursor].model, false)
+			case w.cursor == len(rows):
+				w.startModelForm("", "", true)
+			default:
+				w.screen, w.cursor = aiWizardMenu, 0
+			}
+		case tea.KeyDelete, tea.KeyBackspace:
+			if w.cursor < len(rows) {
+				w.removeModel(rows[w.cursor])
+				w.cursor = min(w.cursor, max(len(w.modelRows()), 0))
+			}
+		case tea.KeyUp:
+			move(-1, maxValue)
+		case tea.KeyDown:
+			move(1, maxValue)
+		default:
+			switch key.Key().Keystroke() {
+			case "j":
+				move(1, maxValue)
+			case "k":
+				move(-1, maxValue)
+			case "a":
+				w.startModelForm("", "", true)
+			case "d":
+				if w.cursor < len(rows) {
+					w.removeModel(rows[w.cursor])
+				}
 			}
 		}
 	}
@@ -556,12 +812,12 @@ func (w *aiWizard) viewContent() string {
 		content.WriteString("\n  Add provider\n  Back\n\n")
 		content.WriteString(mutedStyle.Render(" enter edit/select • a add • d delete • esc back"))
 	case aiWizardAgents:
-		content.WriteString(headerStyle.Render(" AI agents (user layer) "))
+		content.WriteString(headerStyle.Render(" AI roles (user layer) "))
 		content.WriteString("\n\n")
 		for i, id := range canonicalAIAgents {
 			label := id
 			if agent, ok := w.existing.Agents[id]; ok {
-				label += " — " + agent.Name
+				label += " — " + agent.Name + " (" + agent.Provider + " / " + agent.Model + ")"
 			} else {
 				label += " (not configured)"
 			}
@@ -574,11 +830,44 @@ func (w *aiWizard) viewContent() string {
 			content.WriteString(label + "\n")
 		}
 		content.WriteString("\n  Back\n\n")
-		content.WriteString(mutedStyle.Render(" enter add/edit • d delete oracle/spark • esc back"))
+		content.WriteString(mutedStyle.Render(" enter add/edit • d remove oracle/spark • esc back"))
+	case aiWizardModels:
+		content.WriteString(headerStyle.Render(" AI models (user layer) "))
+		content.WriteString("\n\n")
+		rows := w.modelRows()
+		for i, row := range rows {
+			provider := w.existing.Providers[row.provider]
+			label := row.provider + " / " + row.model
+			if api := provider.ModelAPIs[row.model]; api != "" {
+				label += " — API override: " + string(api)
+			}
+			if i == w.cursor {
+				label = selectedItemStyle.Render(label)
+				content.WriteString("> ")
+			} else {
+				content.WriteString("  ")
+			}
+			content.WriteString(label + "\n")
+		}
+		if len(rows) == 0 {
+			content.WriteString(mutedStyle.Render("  (no models configured)") + "\n")
+		}
+		for i, option := range []string{"Add model", "Back"} {
+			label := option
+			if len(rows)+i == w.cursor {
+				label = selectedItemStyle.Render(label)
+				content.WriteString("> ")
+			} else {
+				content.WriteString("  ")
+			}
+			content.WriteString(label + "\n")
+		}
+		content.WriteString("\n\n")
+		content.WriteString(mutedStyle.Render(" enter edit/select • a add • d delete • esc back"))
 	default:
 		content.WriteString(headerStyle.Render(" AI configuration "))
 		content.WriteString("\n\n")
-		for i, option := range []string{"Providers", "Agents", "Save and activate", "Cancel"} {
+		for i, option := range []string{"Providers", "Roles", "Models", "Save and activate", "Cancel"} {
 			label := option
 			if i == w.cursor {
 				label = selectedItemStyle.Render(label)

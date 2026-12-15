@@ -48,14 +48,24 @@ type ChatApproval struct{ ID, Statement, Target string }
 type ChatRequest struct {
 	Action, Text, ID, ConversationID, RunID string
 	RequestID                               uint64
-	AI                                      *AIProviderConfig
 }
 
-// AIProviderConfig is one provider plus the assistant model the native AI
-// setup form saves to the user AI configuration.
+// AIProviderConfig is one provider endpoint and its model list.
 type AIProviderConfig struct {
 	ID, Name, API, BaseURL, APIKey string
-	Models, Model                  string
+	Models                         []string
+	ModelAPIs                      map[string]string
+}
+
+// AIRoleConfig is one routed assistant role.
+type AIRoleConfig struct {
+	ID, Name, Provider, Model, SystemPrompt string
+}
+
+// AISettings is the user-layer AI configuration edited by the native CRUD UI.
+type AISettings struct {
+	Providers []AIProviderConfig
+	Roles     []AIRoleConfig
 }
 
 var chatRequestSequence atomic.Uint64
@@ -177,7 +187,7 @@ func (v *viewer) chatAction(ctx context.Context, id string) bool {
 		v.snapshot.ChatRequest(ctx, ChatRequest{Action: "apply-sql", ConversationID: v.snapshot.Chat.ActiveID, RunID: v.snapshot.Chat.RunID})
 		return true
 	case "main.chat.configure":
-		v.openChatConfig()
+		v.openAISettings()
 		return true
 	case "main.chat.clear":
 		v.snapshot.ChatRequest(ctx, ChatRequest{Action: "clear", ConversationID: v.snapshot.Chat.ActiveID, RunID: v.snapshot.Chat.RunID})

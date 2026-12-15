@@ -119,7 +119,11 @@ func (c *Client) SupportsTools(agentID string) bool {
 	if !ok {
 		return false
 	}
-	apiValue, err := ResolveValue(string(provider.API))
+	model, err := ResolveValue(agent.Model)
+	if err != nil {
+		return false
+	}
+	apiValue, err := ResolveValue(string(provider.APIForModel(model)))
 	if err != nil {
 		return false
 	}
@@ -148,7 +152,7 @@ func (c *Client) Chat(ctx context.Context, request Request) (Response, error) {
 	if err != nil {
 		return Response{}, fmt.Errorf("agent %q system prompt: %w", request.AgentID, err)
 	}
-	apiValue, err := ResolveValue(string(provider.API))
+	apiValue, err := ResolveValue(string(provider.APIForModel(model)))
 	if err != nil {
 		return Response{}, fmt.Errorf("provider %q API: %w", agent.Provider, err)
 	}
@@ -200,7 +204,7 @@ func (c *Client) Complete(ctx context.Context, request Request) (Response, error
 	if err != nil {
 		return Response{}, fmt.Errorf("agent %q system prompt: %w", request.AgentID, err)
 	}
-	apiValue, err := ResolveValue(string(provider.API))
+	apiValue, err := ResolveValue(string(provider.APIForModel(model)))
 	if err != nil {
 		return Response{}, fmt.Errorf("provider %q API: %w", agent.Provider, err)
 	}
@@ -259,7 +263,7 @@ func (c *Client) ChatStream(ctx context.Context, request Request) (<-chan Stream
 	if err != nil {
 		return nil, fmt.Errorf("agent %q system prompt: %w", request.AgentID, err)
 	}
-	apiValue, err := ResolveValue(string(provider.API))
+	apiValue, err := ResolveValue(string(provider.APIForModel(model)))
 	if err != nil {
 		return nil, fmt.Errorf("provider %q API: %w", agent.Provider, err)
 	}

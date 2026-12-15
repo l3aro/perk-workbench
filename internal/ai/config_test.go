@@ -57,6 +57,23 @@ func TestLoadFile_missingReturnsEmptyConfig(t *testing.T) {
 	}
 }
 
+func TestProviderAPIForModel_OverrideValidation(t *testing.T) {
+	provider := Provider{API: APIOpenAI, Models: []string{"small", "large"}, ModelAPIs: map[string]API{"large": APIAnthropic}}
+	if provider.APIForModel("small") != APIOpenAI || provider.APIForModel("large") != APIAnthropic {
+		t.Fatalf("APIForModel = %q / %q", provider.APIForModel("small"), provider.APIForModel("large"))
+	}
+	config := Config{Providers: map[string]Provider{
+		"cloud": {Name: "Cloud", BaseURL: "https://example/v1", APIKey: "env:KEY", Models: []string{"small"}, ModelAPIs: map[string]API{"missing": APIAnthropic}},
+	}}
+	if err := config.Validate(); err == nil {
+		t.Fatal("override for an unknown model was accepted")
+	}
+	config.Providers["cloud"] = Provider{Name: "Cloud", API: APIOpenAI, BaseURL: "https://example/v1", APIKey: "env:KEY", Models: []string{"small"}, ModelAPIs: map[string]API{"small": API("bad")}}
+	if err := config.Validate(); err == nil {
+		t.Fatal("unsupported override API was accepted")
+	}
+}
+
 func TestResolveValue_readsExactEnvironmentReference(t *testing.T) {
 	t.Setenv("PERK_WORKBENCH_TEST_KEY", "secret")
 

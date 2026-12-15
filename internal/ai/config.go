@@ -12,6 +12,11 @@ import (
 	"strings"
 )
 
+// DefaultAgentSystemPrompt is used for new assistant roles without an explicit prompt.
+const DefaultAgentSystemPrompt = "You are a careful database assistant. Explain your reasoning and write safe SQL.\n\n" +
+	"Always render tables as GitHub-Flavored Markdown. Include a header row, a hyphen separator row, consistent column counts, and blank lines before and after the table. Never place Markdown tables inside code fences. Escape literal pipe characters in cell contents.\n\n" +
+	"When displaying SQL query results, convert the result into a Markdown table instead of copying the tool’s raw pipe-separated output."
+
 type API string
 
 const (
@@ -27,6 +32,17 @@ type Provider struct {
 	BaseURL string   `json:"base_url"`
 	APIKey  string   `json:"api_key"`
 	Models  []string `json:"models"`
+	// ModelAPIs overrides the provider API for individual models.
+	ModelAPIs map[string]API `json:"model_api,omitempty"`
+}
+
+// APIForModel returns the API driver for model, using the provider-wide API
+// unless the model has an explicit override.
+func (p Provider) APIForModel(model string) API {
+	if override := p.ModelAPIs[model]; override != "" {
+		return override
+	}
+	return p.API
 }
 
 type Agent struct {
@@ -176,13 +192,19 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(id) == "" || strings.TrimSpace(provider.Name) == "" || strings.TrimSpace(provider.BaseURL) == "" || strings.TrimSpace(provider.APIKey) == "" || len(provider.Models) == 0 {
 			return fmt.Errorf("provider %q is incomplete", id)
 		}
-		switch provider.API {
-		case APIOpenAI, APIAnthropic, APIGemini, APIOpenAICompatible:
-		default:
-			if strings.HasPrefix(string(provider.API), "env:") {
+		if err := validateAPI(provider.API); err != nil {
+			return fmt.Errorf("provider %q has unsupported API %q", id, provider.API)
+		}
+		for model, override := range provider.ModelAPIs {
+			if !slices.Contains(provider.Models, model) {
+				return fmt.Errorf("provider %q overrides API for unknown model %q", id, model)
+			}
+			if override == "" {
 				continue
 			}
-			return fmt.Errorf("provider %q has unsupported API %q", id, provider.API)
+			if err := validateAPI(override); err != nil {
+				return fmt.Errorf("provider %q model %q has unsupported API %q", id, model, override)
+			}
 		}
 	}
 	for id, agent := range c.Agents {
@@ -192,6 +214,17 @@ func (c Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+func validateAPI(api API) error {
+	switch api {
+	case APIOpenAI, APIAnthropic, APIGemini, APIOpenAICompatible:
+		return nil
+	}
+	if strings.HasPrefix(string(api), "env:") {
+		return nil
+	}
+	return fmt.Errorf("unsupported API %q", api)
 }
 
 func configuredModel(models []string, model string) bool {
