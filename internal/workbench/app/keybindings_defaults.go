@@ -15,7 +15,7 @@ var defaultDefs = []commandDef{
 	{id: "query.cancel", scope: scopeGlobal, keys: []string{"esc"}, label: "cancel"},
 	{id: "query.history", scope: scopeGlobal, keys: []string{"ctrl+r"}, label: "recall query"},
 	{id: "focus.schema", scope: scopeGlobal, keys: []string{"1"}, label: "schema"},
-	{id: "app.palette", scope: scopeGlobal, keys: []string{"ctrl+p"}, label: "palette"},
+	{id: "app.palette", scope: scopeGlobal, keys: []string{"ctrl+k"}, label: "palette"},
 	{id: "focus.workspace", scope: scopeGlobal, keys: []string{"2"}, label: "workspace"},
 	{id: "focus.query_log", scope: scopeGlobal, keys: []string{"3"}, label: "log"},
 	{id: "focus.chat", scope: scopeGlobal, keys: []string{"4"}, label: "AI chat"},

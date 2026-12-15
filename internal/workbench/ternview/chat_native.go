@@ -48,6 +48,14 @@ type ChatApproval struct{ ID, Statement, Target string }
 type ChatRequest struct {
 	Action, Text, ID, ConversationID, RunID string
 	RequestID                               uint64
+	AI                                      *AIProviderConfig
+}
+
+// AIProviderConfig is one provider plus the assistant model the native AI
+// setup form saves to the user AI configuration.
+type AIProviderConfig struct {
+	ID, Name, API, BaseURL, APIKey string
+	Models, Model                  string
 }
 
 var chatRequestSequence atomic.Uint64
@@ -58,7 +66,7 @@ func (v *viewer) openChat() {
 }
 
 func (v *viewer) chatControls() []string {
-	controls := []string{"main.chat.new"}
+	controls := []string{"main.chat.new", "main.chat.apply-sql", "main.chat.configure", "main.chat.clear", "main.chat.delete"}
 	for i := range v.snapshot.Chat.Conversations {
 		controls = append(controls, "main.chat."+logActionKey("conversation", v.chatGeneration, i))
 	}
@@ -88,7 +96,15 @@ func (v *viewer) chatContent() el.Div {
 		return text
 	}
 	content := el.Div{Common: ui.Common{Key: "chat"}}
-	content.Children = append(content.Children, ui.Text{Text: "Assistant"}, ui.Button{Common: ui.Common{Key: "new"}, Text: label("new", "New conversation")})
+	content.Children = append(content.Children,
+		ui.Text{Text: "Assistant"},
+		ui.Button{Common: ui.Common{Key: "new"}, Text: label("new", "New conversation")},
+		ui.Row{Gap: ui.GapSM, Wrap: true, Children: tern.Nodes{
+			compactButton(ui.Button{Common: ui.Common{Key: "apply-sql"}, Text: label("apply-sql", "Apply SQL"), Keys: []string{"ctrl", "a"}}),
+			compactButton(ui.Button{Common: ui.Common{Key: "configure"}, Text: label("configure", "AI setup")}),
+			compactButton(ui.Button{Common: ui.Common{Key: "clear"}, Text: label("clear", "Clear chats"), Keys: []string{"ctrl", "l"}}),
+			compactButton(ui.Button{Common: ui.Common{Key: "delete"}, Text: label("delete", "Delete chat"), Keys: []string{"ctrl", "d"}}),
+		}})
 	for i, conversation := range chat.Conversations {
 		label := conversation.Title
 		if conversation.ID == chat.ActiveID {
@@ -101,10 +117,12 @@ func (v *viewer) chatContent() el.Div {
 		content.Children = append(content.Children, ui.Button{Common: ui.Common{Key: key}, Text: labelControl(selected, key, label)})
 	}
 	for _, message := range chat.Messages {
-		content.Children = append(content.Children, ui.Text{Text: message.Role + ":\n" + message.Content})
+		content.Children = append(content.Children, ui.Text{Spans: []ui.Span{{T: message.Role + ":", S: "muted"}}})
+		content.Children = append(content.Children, renderChatMarkdown(message.Content)...)
 	}
 	if chat.Streaming != "" {
-		content.Children = append(content.Children, ui.Text{Text: "Assistant:\n" + chat.Streaming})
+		content.Children = append(content.Children, ui.Text{Spans: []ui.Span{{T: "Assistant:", S: "muted"}}})
+		content.Children = append(content.Children, renderChatMarkdown(chat.Streaming)...)
 	}
 	if chat.ToolActivity != "" {
 		content.Children = append(content.Children, ui.Text{Text: "Tool: " + chat.ToolActivity})
@@ -125,7 +143,8 @@ func (v *viewer) chatContent() el.Div {
 	content.Children = append(content.Children,
 		ui.Editor{Common: ui.Common{Key: "input", Aria: "Assistant message"}, Field: ui.Field{Text: string(v.chatDraft), Cursor: &cursor, Placeholder: ui.T("Message assistant")}, MaxLines: 6},
 		ui.Button{Common: ui.Common{Key: "send"}, Text: label("send", "Send message (Ctrl+Enter)")},
-		ui.Text{Text: "Ctrl+Enter: send · Ctrl+C: cancel assistant · Tab: controls · arrows: select · Enter: activate · Esc: return to query"})
+		ui.Text{Text: "Ctrl+Enter: send · Ctrl+C: cancel assistant · Ctrl+A: apply SQL · Ctrl+L/Ctrl+D: clear/delete chat · Tab: controls · Esc: return to query"},
+		ui.Text{Spans: []ui.Span{{T: "Slash commands: /new · /history · /yolo-on|/yolo-off · /share-results|/unshare-results", S: "muted"}}})
 	return content
 }
 
@@ -153,6 +172,18 @@ func (v *viewer) chatAction(ctx context.Context, id string) bool {
 			return false
 		}
 		v.snapshot.ChatRequest(ctx, ChatRequest{Action: "cancel", ConversationID: v.snapshot.Chat.ActiveID, RunID: v.snapshot.Chat.RunID})
+		return true
+	case "main.chat.apply-sql":
+		v.snapshot.ChatRequest(ctx, ChatRequest{Action: "apply-sql", ConversationID: v.snapshot.Chat.ActiveID, RunID: v.snapshot.Chat.RunID})
+		return true
+	case "main.chat.configure":
+		v.openChatConfig()
+		return true
+	case "main.chat.clear":
+		v.snapshot.ChatRequest(ctx, ChatRequest{Action: "clear", ConversationID: v.snapshot.Chat.ActiveID, RunID: v.snapshot.Chat.RunID})
+		return true
+	case "main.chat.delete":
+		v.snapshot.ChatRequest(ctx, ChatRequest{Action: "delete", ID: v.snapshot.Chat.ActiveID, ConversationID: v.snapshot.Chat.ActiveID, RunID: v.snapshot.Chat.RunID})
 		return true
 	case "main.chat.new":
 		if v.chatSwitchPending != 0 || v.snapshot.Chat.Selecting {
@@ -284,6 +315,14 @@ func (v *viewer) chatKey(ctx context.Context, key tern.Key) bool {
 		}
 		return false
 	}
+	switch {
+	case key.Is("ctrl+a"):
+		return v.chatAction(ctx, "main.chat.apply-sql")
+	case key.Is("ctrl+l"):
+		return v.chatAction(ctx, "main.chat.clear")
+	case key.Is("ctrl+d"):
+		return v.chatAction(ctx, "main.chat.delete")
+	}
 	if v.focus == 11 {
 		controls := v.chatControls()
 		index := slices.Index(controls, v.chatControl)
@@ -356,7 +395,7 @@ func (v *viewer) chatKey(ctx context.Context, key tern.Key) bool {
 			end++
 		}
 		v.chatCursor = min(start+column, end)
-	case key.Is("home"), key.Is("ctrl+a"):
+	case key.Is("home"):
 		v.chatCursor = 0
 	case key.Is("end"), key.Is("ctrl+e"):
 		v.chatCursor = len(v.chatDraft)

@@ -151,6 +151,10 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m.ternBrowseWrite(historyMessage)
 	case ternBrowseWriteDoneMsg:
 		return m.ternBrowseWriteFinished(historyMessage)
+	case ternSchemaChangeMsg:
+		return m.ternSchemaChange(historyMessage)
+	case ternSchemaChangeDoneMsg:
+		return m.ternSchemaChangeFinished(historyMessage)
 	case ternChatRequestMsg:
 		return m.ternChatRequest(historyMessage)
 	case ternChatHistoryMsg:
@@ -693,7 +697,10 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 				return m, command
 			}
 		}
-		if uikit.MatchPrepared(keys, prepared, "app.palette", []uikit.Scope{uikit.ScopeGlobal}) && !m.hasOverlay() {
+		// The completion popups own Ctrl+K/Ctrl+J for list navigation; the
+		// global palette must not steal them while a list is visible.
+		completionVisible := m.queryLog.editor.completionVisible() || m.chat.component.Completion.Visible()
+		if uikit.MatchPrepared(keys, prepared, "app.palette", []uikit.Scope{uikit.ScopeGlobal}) && !m.hasOverlay() && !completionVisible {
 			m.overlay.commandPalette = newCommandPalette(m)
 			m.overlay.commandPalette.visible = true
 			return m, nil

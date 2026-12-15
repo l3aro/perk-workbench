@@ -560,10 +560,10 @@ func TestModelCommandPalette_opensThemePicker(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // keep theme commit off the real config dir
 
 	model := New("", context.Background(), testOpen, false)
-	updated, _ := model.Update(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl, Text: "p"})
+	updated, _ := model.Update(tea.KeyPressMsg{Code: 'k', Mod: tea.ModCtrl, Text: "k"})
 	model = updated.(Model)
 	if !model.overlay.commandPalette.visible {
-		t.Fatal("ctrl+p did not open the palette")
+		t.Fatal("ctrl+k did not open the palette")
 	}
 
 	for _, test := range []struct {

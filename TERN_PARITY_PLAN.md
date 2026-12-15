@@ -6,6 +6,42 @@ Perk Workbench trên Tern có chức năng và quy tắc an toàn tương ứng 
 
 Tern hiện dùng dispatcher gửi request vào model chính; snapshot chỉ phục vụ hiển thị, không thay thế model. Giao diện native vẫn chưa có đầy đủ chức năng Workbench.
 
+## Quyết định phạm vi (2026-12-15)
+
+Chốt qua interview; các mục dưới đây bổ sung phạm vi cho từng phase tương ứng.
+
+- **DDL native: parity đầy đủ.** Thêm create/rename/delete database và schema, sửa column, create/edit/delete foreign key, edit index (kể cả unique/type theo driver), bên cạnh table/add-drop column/create-drop index hiện có. Giữ confirm cho thao tác phá hủy và kiểm tra khả năng driver như TUI.
+- **Browse row limit:** thêm limit chỉnh được trong filter panel, truyền qua `BrowseOptions.Limit`; bỏ hằng số 100 cố định. Giữ paging và sort khi đổi limit.
+- **Completion:** popup danh sách do app vẽ, mở bằng Ctrl+Space, điều hướng j/k/↑/↓, Enter/Tab chấp nhận, Esc đóng. Không dựa vào selection của Tern; chèn theo caret hiện tại, đúng giới hạn protocol đã ghi ở phase 5. Ghost inline có thể giữ làm preview.
+- **Chat:** thêm render Markdown, apply SQL vào editor (Ctrl+A), slash commands (`/new`, `/history`, `/yolo-on|off`, `/share-results`, `/unshare-results`), clear/delete conversation (Ctrl+L/Ctrl+D) và provider/AI setup wizard. Giữ approval và prompt history hiện có.
+- **Palette:** sinh từ toàn bộ command registry như CLI, kèm availability theo state/focus; bỏ shortlist. CLI đổi mặc định `app.palette` sang Ctrl+K để khớp TSP (đã sửa trong `keybindings_defaults.go`).
+- **Results grid:** scroll liên tục cả dòng và cột, selection reveal như TUI, dùng `Surface.Scroll`/`Reveal`; bỏ phân trang 18×3. Đo lại hiệu năng render 500 hàng và giữ giới hạn 500 dòng/300 rune mỗi ô.
+- **Settings:** giữ Tern-owned: theme/appearance thuộc Tern; không map `config.json` keybindings và không persist toggle vim native. Native vẫn nhận `VimMode` từ snapshot và toggle bằng badge.
+- **Tiện ích TUI port:** phím yank/copy `y` cho cell và query log; focus pane 1/2/3/4; fullscreen pane `f`. Không làm context menu `,` (native dùng nút trên toolbar/modal).
+- **Release gate:** kiểm chứng ghi native trên SQLite, MySQL, PostgreSQL và MongoDB document write (insert/replace/delete), kèm read-only, `--pin`, cancel, reconnect, Unicode và dữ liệu dài.
+
+## Trạng thái triển khai (2026-12-15)
+
+Đã triển khai theo quyết định trên:
+
+- **DDL native:** thêm form + host `SchemaChange`; create/rename/drop table, database, schema; add/alter/drop column; create/replace/drop index (normal/unique/primary); create/edit/drop foreign key. Edit/drop chọn entity từ structure đã tải (tải section khi cần). Read-only ẩn/ chặn thao tác. Sau DDL, structure tự tải lại section liên quan thay vì báo "Schema changed" (invalidation theo section: Columns không bị bump bởi revision index/FK).
+- **Browse row limit:** control 25/50/100/250 trong filter panel, reset về trang 1 và dùng cho loader + pager.
+- **Completion:** popup Ctrl+Space (list, mũi tên/j/k, Enter/Tab, Esc, click), giữ ghost inline.
+- **Chat:** render Markdown cơ bản (heading, bold, inline code, code fence, list, quote), Apply SQL `Ctrl+A`, Clear/Delete `Ctrl+L`/`Ctrl+D`, slash commands hiện có qua `StartChat` kèm hint, form AI setup lưu provider + assistant vào user AI config và reload client.
+- **Palette:** mở rộng theo toàn bộ action native khả dụng (focus pane, fullscreen, tabs, completion, history, browse, query log, chat, DDL), vẫn lọc theo state.
+- **Results/browse grid:** cửa sổ cuộn liên tục 18 dòng × 6 cột bám selection thay vì nhảy trang 18×3; browse vẫn giữ nút chuyển trang dữ liệu.
+- **Shell:** focus pane `1/2/3/4`, fullscreen `f` (chỉ ở navigation focus để không chặn gõ text), help overlay cập nhật.
+- **CLI:** `app.palette` mặc định Ctrl+K; palette không chiếm Ctrl+K khi completion popup đang mở.
+
+Chưa làm được / còn giới hạn:
+
+- **Scroll API:** `Surface.Scroll`/`Reveal` thuộc host surface, viewer không truy cập được; đã dùng cửa sổ cuộn thay vì render 500 hàng. Chưa đo lại hiệu năng render trên Tern thật với cửa sổ mới.
+- **Yank `y`:** SDK chỉ copy qua field button (`Act: "copy"`), không có clipboard programmatic; cell/query-log vẫn copy bằng nút Copy trong detail.
+- **Chat nâng cao:** chưa có popup completion cho slash commands (gõ tay vẫn chạy), form AI setup chưa prefill provider hiện có và chưa quản lý nhiều provider/agent như wizard TUI; Markdown chưa render bảng GFM.
+- **Kiểm chứng driver:** SQLite đã chạy native UI (add column, ghi row trước đó); MySQL/PostgreSQL/MongoDB mới kiểm chứng ở tầng service method (PostgreSQL FK integration test, Mongo live suite gồm document write, MySQL live add/alter/drop column, index replace/drop, FK create/drop), chưa click-through native UI cho từng driver.
+- **Context menu `,`:** không port theo quyết định.
+- **PTY smoke:** `go test -race ./cmd/...` pass `perk-workbench-site`; `TestBuiltHostSQLitePTYReachesReady` không thoát sau Ctrl+C trong môi trường này. Đã kiểm tra checkout baseline không có thay đổi (ovnfs) và cũng fail, nên không phải regression của đợt này.
+
 ## Lộ trình
 
 - [ ] **1. Runtime và state chung.** Khảo sát cách giữ một chủ sở hữu state/event và một chủ sở hữu TTY; thay vòng đời `tea.Exec`/copy model bằng dispatcher có kiểu, routing async, session/connection/request ID và TSP lifecycle. Giữ handshake, fallback, cleanup, query cancellation, draft và dữ liệu. Nghiệm thu: async events tiếp tục cập nhật khi native mở; close/reconnect/query trễ không làm mất hay ghi đè state.

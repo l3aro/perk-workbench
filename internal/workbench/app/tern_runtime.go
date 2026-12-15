@@ -221,6 +221,26 @@ type ternBrowseWriteDoneMsg struct {
 	err       error
 }
 
+// ternSchemaChangeMsg asks the model to execute one confirmed native schema
+// mutation. The viewer blocks on reply; the model runs the DDL off the update
+// goroutine and reports completion through ternSchemaChangeDoneMsg.
+type ternSchemaChangeMsg struct {
+	session uint64
+	ctx     context.Context
+	request ternview.SchemaChangeRequest
+	reply   chan ternview.SchemaChangeResult
+}
+
+type ternSchemaChangeDoneMsg struct {
+	session   uint64
+	request   ternview.SchemaChangeRequest
+	target    string
+	statement string
+	metadata  *sharedsql.StatementMetadata
+	startedAt time.Time
+	err       error
+}
+
 type ternChatDispatch struct {
 	message ternChatRequestMsg
 	barrier chan struct{}
@@ -279,6 +299,22 @@ func (m *Model) ternPublish() ternview.Snapshot {
 	}
 	snapshot.ConnectionRequest = func(ctx context.Context, request ternview.ConnectionRequest) {
 		go runtimeSendConnection(runtime, s, ctx, request)
+	}
+	snapshot.Database = m.connectedDatabase()
+	if m.ternRuntime != nil && m.ternRuntime.program != nil && m.Database != nil {
+		program := m.ternRuntime.program
+		snapshot.SchemaChange = func(ctx context.Context, request ternview.SchemaChangeRequest) ternview.SchemaChangeResult {
+			reply := make(chan ternview.SchemaChangeResult, 1)
+			program.Send(ternSchemaChangeMsg{session: s.id, ctx: ctx, request: request, reply: reply})
+			select {
+			case result := <-reply:
+				return result
+			case <-ctx.Done():
+				return ternview.SchemaChangeResult{Err: ctx.Err()}
+			case <-s.ctx.Done():
+				return ternview.SchemaChangeResult{Err: context.Canceled}
+			}
+		}
 	}
 	if capabilities := m.writeCapabilities(); capabilities.RowWriter && !m.ReadOnly && m.ternRuntime != nil && m.ternRuntime.program != nil {
 		program := m.ternRuntime.program
@@ -410,6 +446,68 @@ func (m *Model) ternLoadChatHistory() tea.Cmd {
 		conversations, err := history.Conversations(ctx, scope)
 		return ternChatHistoryMsg{session: session, seq: seq, conversations: conversations, err: err}
 	}
+}
+
+// saveNativeAIProvider merges one provider and the assistant agent into the
+// user AI configuration, then activates the reloaded client.
+func (m *Model) saveNativeAIProvider(settings *ternview.AIProviderConfig) error {
+	if settings == nil {
+		return errors.New("AI configuration is missing")
+	}
+	path := m.userAIPath()
+	if path == "" {
+		return errors.New("unable to determine user AI configuration path")
+	}
+	config, err := ai.LoadFile(path)
+	if err != nil {
+		return err
+	}
+	if config.Providers == nil {
+		config.Providers = map[string]ai.Provider{}
+	}
+	if config.Agents == nil {
+		config.Agents = map[string]ai.Agent{}
+	}
+	models := parseModels(settings.Models)
+	if len(models) == 0 {
+		return errors.New("at least one model is required")
+	}
+	id := strings.TrimSpace(settings.ID)
+	if id == "" {
+		return errors.New("provider ID is required")
+	}
+	config.Providers[id] = ai.Provider{
+		Name:    strings.TrimSpace(settings.Name),
+		API:     ai.API(strings.TrimSpace(settings.API)),
+		BaseURL: strings.TrimSpace(settings.BaseURL),
+		APIKey:  strings.TrimSpace(settings.APIKey),
+		Models:  models,
+	}
+	assistant := config.Agents["assistant"]
+	assistant.Provider = id
+	if model := strings.TrimSpace(settings.Model); model != "" {
+		assistant.Model = model
+	} else if assistant.Model == "" {
+		assistant.Model = models[0]
+	}
+	if strings.TrimSpace(assistant.Name) == "" {
+		assistant.Name = "Assistant"
+	}
+	if strings.TrimSpace(assistant.SystemPrompt) == "" {
+		assistant.SystemPrompt = defaultAgentSystemPrompt
+	}
+	config.Agents["assistant"] = assistant
+	if err := ai.Save(path, config); err != nil {
+		return err
+	}
+	if m.aiConfigLoader != nil {
+		client, err := m.aiConfigLoader()
+		if err != nil {
+			return fmt.Errorf("saved configuration but could not activate it: %w", err)
+		}
+		m.SetAI(client, m.chat.component.History)
+	}
+	return nil
 }
 
 func (m Model) ternChatSnapshot() ternview.ChatSnapshot {
@@ -639,6 +737,20 @@ func (m Model) ternChatRequest(message ternChatRequestMsg) (tea.Model, tea.Cmd) 
 		run.PendingWrite = nil
 		m.chatTakePendingWrite(run.Gen)
 		return m.updateChat(chat.StreamMsg{ConversationID: run.ConversationID, Gen: run.Gen, Err: context.Canceled}, m.keybindings)
+	case "apply-sql":
+		s.chatError = ""
+		return m, m.applyChatSQL()
+	case "clear", "delete":
+		s.chatError = ""
+		return m, m.chat.component.DeleteHistory(m.chatLayout(), request.Action == "clear")
+	case "configure-ai":
+		s.chatError = ""
+		if err := m.saveNativeAIProvider(request.AI); err != nil {
+			s.chatError = "AI configuration: " + err.Error()
+		} else {
+			m.setStatus("AI configured")
+		}
+		return m, nil
 	case "new":
 		s.switchRequestID, s.switchError = request.RequestID, ""
 		if request.ConversationID != component.ActiveID || request.RunID != runID {
@@ -869,6 +981,201 @@ func (m Model) ternBrowseWriteFinished(done ternBrowseWriteDoneMsg) (tea.Model, 
 	}
 	m.ternPublish()
 	return m, appendCmd
+}
+
+// ternSchemaChange validates one native schema mutation and runs it off the
+// update goroutine. Statement actions execute their DDL; the remaining
+// actions call the driver's typed schema methods.
+func (m Model) ternSchemaChange(message ternSchemaChangeMsg) (tea.Model, tea.Cmd) {
+	fail := func(err error) (tea.Model, tea.Cmd) {
+		message.reply <- ternview.SchemaChangeResult{Err: err}
+		return m, nil
+	}
+	s := m.ternActive
+	if s == nil || message.session != s.id || s.openTag != m.openTag || s.connectionID != m.connectionID {
+		return fail(context.Canceled)
+	}
+	if m.ReadOnly {
+		return fail(errors.New("connection is read-only"))
+	}
+	service := m.Database
+	if service == nil {
+		return fail(errors.New("no database is open"))
+	}
+	request := message.request
+	if strings.TrimSpace(request.Action) == "" {
+		return fail(errors.New("schema action is missing"))
+	}
+	naming := schema.Model{}
+	target := naming.TableName(schema.Item{Name: request.Item.Name, Database: request.Item.Database}, schema.Snapshot{Database: m.databaseInfo})
+	if request.Statement == "" && target == "" {
+		return fail(errors.New("schema target is missing"))
+	}
+	if request.Action != "create-database" && request.Action != "rename-database" && request.Action != "drop-database" &&
+		request.Action != "create-schema" && request.Action != "rename-schema" && request.Action != "drop-schema" &&
+		request.Action != "create-table" && target == "" {
+		return fail(errors.New("schema target is missing"))
+	}
+	ctx := m.appContext
+	m.ternRuntime.queries.Add(1)
+	return m, func() tea.Msg {
+		defer m.ternRuntime.queries.Done()
+		startedAt := time.Now()
+		var statement string
+		var metadata *sharedsql.StatementMetadata
+		var err error
+		switch request.Action {
+		case "create-table", "rename-table", "drop-table", "create-database", "rename-database", "drop-database", "create-schema", "rename-schema", "drop-schema":
+			statement = request.Statement
+			if strings.TrimSpace(statement) == "" {
+				err = errors.New("schema statement is missing")
+				break
+			}
+			var result sharedsql.Result
+			result, err = service.Execute(ctx, statement)
+			metadata = result.StatementMetadata
+		case "add-column":
+			if request.ColumnDef == nil {
+				err = errors.New("column definition is missing")
+				break
+			}
+			statement = m.columnAddStatement(target, *request.ColumnDef)
+			err = service.AddColumn(ctx, target, *request.ColumnDef)
+		case "alter-column":
+			if request.Column == nil {
+				err = errors.New("column change is missing")
+				break
+			}
+			statement = nativeColumnChangeStatement(m.actionIdentifier(target), *request.Column)
+			err = service.AlterColumn(ctx, target, *request.Column)
+		case "drop-column":
+			statement = m.dropColumnStatement(target, request.Previous)
+			err = service.DropColumn(ctx, target, request.Previous)
+		case "create-index", "replace-index":
+			if request.Index == nil {
+				err = errors.New("index definition is missing")
+				break
+			}
+			statement = m.indexChangeStatement(target, request.Previous, *request.Index)
+			if request.Action == "create-index" {
+				err = service.CreateIndex(ctx, target, *request.Index)
+			} else {
+				err = service.ReplaceIndex(ctx, target, request.Previous, *request.Index)
+			}
+		case "drop-index":
+			statement = m.dropIndexStatement(target, request.Previous)
+			err = service.DropIndex(ctx, target, request.Previous)
+		case "create-fk", "replace-fk":
+			if request.ForeignKey == nil {
+				err = errors.New("foreign-key definition is missing")
+				break
+			}
+			statement = m.foreignKeyChangeStatement(target, request.Previous, *request.ForeignKey)
+			if request.Action == "create-fk" {
+				err = service.CreateForeignKey(ctx, target, *request.ForeignKey)
+			} else {
+				err = service.ReplaceForeignKey(ctx, target, request.Previous, *request.ForeignKey)
+			}
+		case "drop-fk":
+			statement = m.dropForeignKeyStatement(target, request.Previous)
+			err = service.DropForeignKey(ctx, target, request.Previous)
+		default:
+			err = fmt.Errorf("unknown schema action %q", request.Action)
+		}
+		status := schemaChangeStatus(request.Action)
+		if err != nil {
+			message.reply <- ternview.SchemaChangeResult{Err: err}
+		} else {
+			message.reply <- ternview.SchemaChangeResult{Statement: statement, Status: status}
+		}
+		return ternSchemaChangeDoneMsg{
+			session:   message.session,
+			request:   request,
+			target:    target,
+			statement: statement,
+			metadata:  metadata,
+			startedAt: startedAt,
+			err:       err,
+		}
+	}
+}
+
+// ternSchemaChangeFinished records the mutation in the query log and
+// refreshes the schema surfaces the native viewer and the TUI share.
+func (m Model) ternSchemaChangeFinished(done ternSchemaChangeDoneMsg) (tea.Model, tea.Cmd) {
+	s := m.ternActive
+	if s == nil || done.session != s.id || s.openTag != m.openTag || s.connectionID != m.connectionID {
+		return m, nil
+	}
+	status := schemaChangeStatus(done.request.Action)
+	var appendCmd tea.Cmd
+	if done.statement != "" {
+		appendCmd = m.appendQueryLog(actionLogEntry(done.statement, done.metadata, done.startedAt, done.err, status))
+	}
+	if done.err != nil {
+		m.setStatus(safeText(pluginFailureStatus(done.err, "schema change: "+done.err.Error())))
+	} else {
+		m.setStatus(status)
+	}
+	m.ternPublish()
+	return m, tea.Batch(appendCmd, m.loadSchema(), m.loadSchemaForeignKeysAll(), m.loadSchemaIndexesAll())
+}
+
+func schemaChangeStatus(action string) string {
+	switch action {
+	case "create-table":
+		return "table created"
+	case "rename-table":
+		return "table renamed"
+	case "drop-table":
+		return "table dropped"
+	case "create-database":
+		return "database created"
+	case "rename-database":
+		return "database renamed"
+	case "drop-database":
+		return "database dropped"
+	case "create-schema":
+		return "schema created"
+	case "rename-schema":
+		return "schema renamed"
+	case "drop-schema":
+		return "schema dropped"
+	case "add-column":
+		return "column added"
+	case "alter-column":
+		return "column updated"
+	case "drop-column":
+		return "column deleted"
+	case "create-index":
+		return "index created"
+	case "replace-index":
+		return "index updated"
+	case "drop-index":
+		return "index deleted"
+	case "create-fk":
+		return "foreign key created"
+	case "replace-fk":
+		return "foreign key updated"
+	case "drop-fk":
+		return "foreign key deleted"
+	}
+	return "schema updated"
+}
+
+// nativeColumnChangeStatement is the display-only preview for a native
+// column change; the driver owns the real statement.
+func nativeColumnChangeStatement(table string, change sharedsql.ColumnChange) string {
+	statement := "ALTER TABLE " + table + " ALTER COLUMN " + change.PreviousName + " TYPE " + strings.TrimSpace(change.Type)
+	if change.Nullable {
+		statement += " NULL"
+	} else {
+		statement += " NOT NULL"
+	}
+	if change.DefaultValue != nil {
+		statement += " DEFAULT " + *change.DefaultValue
+	}
+	return statement
 }
 
 // browseWritePreview is the display-only statement for a native row write;

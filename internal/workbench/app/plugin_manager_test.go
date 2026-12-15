@@ -107,10 +107,10 @@ func openPluginManager(t *testing.T) Model {
 	t.Helper()
 	model := New("", context.Background(), testOpen, false)
 	model = resizeModel(model, 100, 24)
-	updated, _ := model.Update(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl, Text: "p"})
+	updated, _ := model.Update(tea.KeyPressMsg{Code: 'k', Mod: tea.ModCtrl, Text: "k"})
 	model = updated.(Model)
 	if !model.overlay.commandPalette.visible {
-		t.Fatal("ctrl+p did not open the command palette")
+		t.Fatal("ctrl+k did not open the command palette")
 	}
 	for _, character := range "/plugins" {
 		updated, _ = model.Update(tea.KeyPressMsg{Code: character, Text: string(character)})

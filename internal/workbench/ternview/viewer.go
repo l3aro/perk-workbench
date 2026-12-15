@@ -93,6 +93,12 @@ type Snapshot struct {
 	Browse BrowseFunc
 	// BrowseWrite executes a confirmed row write; nil leaves browse read-only.
 	BrowseWrite BrowseWriteFunc
+	// SchemaChange executes one confirmed native schema mutation. A nil
+	// function leaves schema editing unavailable.
+	SchemaChange SchemaChangeFunc
+	// Database is the connected database name, used to keep the database
+	// actions safe (no rename or drop of the connected database).
+	Database string
 	// Document describes the browse object's whole-document write surface.
 	Document      *sharedsql.DocumentWriteCapability
 	DocumentIDs   []sharedsql.DocumentPayload
@@ -276,7 +282,15 @@ type schemaForm struct {
 	cursor     int
 	confirming bool
 	err        string
-	unique     bool
+	// previous is the entity the form edits: a column name, index name,
+	// foreign-key id, or the original database/schema name.
+	previous string
+	// nullable and indexKind back the non-text controls.
+	nullable  bool
+	indexKind string
+	// preview is the confirmation line for service-backed mutations, which
+	// have no single SQL statement.
+	preview string
 }
 
 type documentEditorState struct {
@@ -376,13 +390,22 @@ type viewer struct {
 	logDetail                *QueryLogEntry
 	externalEditor           chan externalEditResult
 	paletteOpen              bool
+	completionOpen           bool
+	completionItems          []string
+	completionIndex          int
+	completionPrefixStart    int
 	paletteQuery             []rune
 	paletteCursor            int
 	paletteIndex             int
 	helpOpen                 bool
 	settingsOpen             bool
+	fullscreen               int
 	quitDialog               bool
 	schemaForm               *schemaForm
+	schemaChoice             *schemaChoiceState
+	pendingSchemaChoice      string
+	chatConfig               *chatConfigState
+	configDraft              []string
 	document                 *documentEditorState
 	documentReadDone         chan documentReadResult
 	documentWriteDone        chan documentWriteResult
@@ -400,6 +423,8 @@ type viewer struct {
 	inspectErr           error
 	inspectCancel        context.CancelFunc
 	inspectDone          chan inspectResult
+	inspectReload        SchemaSection
+	inspectReloadPending SchemaSection
 	inspectWorkers       sync.WaitGroup
 	scopeOpen            bool
 	scopeItem            SchemaItem
@@ -424,6 +449,7 @@ type viewer struct {
 	browseFilterOpen     bool
 	suppressAutoInspect  bool
 	browseOffset         int
+	browseLimit          int
 	browseMore           bool
 	browseErr            error
 	browseCancel         context.CancelFunc
@@ -512,17 +538,36 @@ func (v *viewer) updateSnapshot(snapshot Snapshot) {
 		v.inspectItem = slices.Index(snapshot.Schema, inspected)
 		if v.inspectItem < 0 {
 			v.closeInspect()
-		} else if snapshot.SchemaForeignKeysRevision != oldForeignKeysRevision || snapshot.SchemaIndexesRevision != oldIndexesRevision {
+		} else if inspectSectionChanged(v.inspectSection, oldForeignKeysRevision, snapshot.SchemaForeignKeysRevision, oldIndexesRevision, snapshot.SchemaIndexesRevision) {
 			if v.inspectCancel != nil {
 				v.inspectCancel()
 			}
 			v.inspectCancel, v.inspectDone = nil, nil
 			v.inspection = SchemaInspection{}
-			v.inspectErr = errors.New("Schema changed; retry structure")
+			if v.inspectReload != "" {
+				v.inspectReloadPending, v.inspectReload, v.inspectErr = v.inspectReload, "", nil
+			} else {
+				v.inspectErr = errors.New("Schema changed; retry structure")
+			}
 		}
 	}
 	v.resultRow = min(v.resultRow, max(0, len(snapshot.Rows)-1))
 	v.resultCol = min(v.resultCol, max(0, len(snapshot.Columns)-1))
+}
+
+// inspectSectionChanged reports whether a revision bump invalidates the
+// section on screen. Columns have no revision; index and foreign-key changes
+// only invalidate their own tab.
+func inspectSectionChanged(section SchemaSection, oldFK, newFK, oldIndexes, newIndexes uint64) bool {
+	switch section {
+	case SchemaColumns:
+		return false
+	case SchemaIndexes:
+		return newIndexes != oldIndexes
+	case SchemaForeignKeys:
+		return newFK != oldFK
+	}
+	return newFK != oldFK || newIndexes != oldIndexes
 }
 
 func chatFocusReturned(oldFocus, newFocus int) bool {
@@ -702,6 +747,15 @@ func (v *viewer) view() tern.View {
 	if v.chatView {
 		var content tern.Element = v.chatContent()
 		return tern.View{Main: tern.Nodes{v.headerRow(), tabs, content}, Dock: v.statusDock(), Layer: v.workspaceLayer()}
+	}
+	if v.fullscreen == 1 {
+		return tern.View{Main: tern.Nodes{v.headerRow(), v.sidebarPane()}, Dock: v.statusDock(), Layer: v.workspaceLayer()}
+	}
+	if v.fullscreen == 2 {
+		return tern.View{Main: tern.Nodes{v.headerRow(), v.workspacePane(tabs)}, Dock: v.statusDock(), Layer: v.workspaceLayer()}
+	}
+	if v.fullscreen == 3 {
+		return tern.View{Main: tern.Nodes{v.headerRow(), v.queryLogPane()}, Dock: v.statusDock(), Layer: v.workspaceLayer()}
 	}
 	right := ui.Split{
 		Common:  ui.Common{Key: "right", Grow: 1},
@@ -1002,8 +1056,26 @@ func (v *viewer) schemaActions() []tern.Element {
 		if v.snapshot.ScopeDiagram != nil {
 			actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "open-scope-diagram"}, Text: "Diagram", Keys: []string{"D"}}))
 		}
-		if v.snapshot.QuoteIdentifier != nil {
+		if v.schemaEditing() {
 			actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "new-table"}, Text: "New table", Keys: []string{"a"}}))
+			if v.supportsCreateDatabase() {
+				actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "create-database"}, Text: "New database", Keys: []string{"A"}}))
+			}
+			if v.supportsSchemas() {
+				actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "create-schema"}, Text: "New schema"}))
+			}
+			switch {
+			case kind == "database" && v.snapshot.Product == "MySQL":
+				actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "drop-database"}, Text: "Drop database"}))
+			case kind == "database" && v.supportsSchemas() && item.Name != v.snapshot.Database:
+				actions = append(actions,
+					compactButton(ui.Button{Common: ui.Common{Key: "rename-database"}, Text: "Rename database"}),
+					compactButton(ui.Button{Common: ui.Common{Key: "drop-database"}, Text: "Drop database"}))
+			case kind == "schema":
+				actions = append(actions,
+					compactButton(ui.Button{Common: ui.Common{Key: "rename-schema"}, Text: "Rename schema"}),
+					compactButton(ui.Button{Common: ui.Common{Key: "drop-schema"}, Text: "Drop schema"}))
+			}
 		}
 		if len(v.filter) > 0 {
 			actions = append(actions, ui.Text{Spans: []ui.Span{{T: "Clear the filter to expand or collapse groups", S: "muted"}}})
@@ -1021,9 +1093,11 @@ func (v *viewer) schemaActions() []tern.Element {
 		if v.browse != nil {
 			actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "browse-schema"}, Text: "Browse", Keys: []string{"B"}}))
 		}
-		if v.snapshot.QuoteIdentifier != nil {
+		if v.schemaEditing() && strings.EqualFold(item.Kind, "table") {
 			actions = append(actions,
 				compactButton(ui.Button{Common: ui.Common{Key: "add-column"}, Text: "Add column", Keys: []string{"a"}}),
+				compactButton(ui.Button{Common: ui.Common{Key: "create-index"}, Text: "Index", Keys: []string{"n"}}),
+				compactButton(ui.Button{Common: ui.Common{Key: "create-fk"}, Text: "Foreign key", Keys: []string{"N"}}),
 				compactButton(ui.Button{Common: ui.Common{Key: "rename-table"}, Text: "Rename", Keys: []string{"m"}}),
 				compactButton(ui.Button{Common: ui.Common{Key: "drop-table"}, Text: "Drop", Keys: []string{"d"}}))
 		}
@@ -1116,11 +1190,18 @@ func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 		Children: actions,
 	})
 	if len(v.snapshot.Columns) > 0 || v.results {
-		first, last := v.resultWindow()
+		topRow, _ := scrollWindow(v.resultRow, len(v.snapshot.Rows), resultPageRows)
+		topCol, _ := scrollWindow(v.resultCol, len(v.snapshot.Columns), resultPageCols)
+		position := 0
+		if len(v.snapshot.Rows) > 0 {
+			position = min(v.resultRow+1, len(v.snapshot.Rows))
+		}
 		pane.Children = append(pane.Children, resultGrid(v.snapshot, v.resultRow, v.resultCol, 0, gridOptions{
-			PagePrev: first > 0,
-			PageNext: last < len(v.snapshot.Rows),
-			Pager:    len(v.snapshot.Rows) > resultPageRows,
+			Scroll: true,
+			TopRow: topRow,
+			TopCol: topCol,
+			Hint:   "Enter: detail · arrows: move · PgUp/PgDn",
+			Status: fmt.Sprintf("%d/%d rows · %d/%d cols", position, len(v.snapshot.Rows), min(v.resultCol+1, len(v.snapshot.Columns)), len(v.snapshot.Columns)),
 		}))
 	} else {
 		pane.Children = append(pane.Children, ui.Table{
@@ -1144,17 +1225,6 @@ func (v *viewer) editorTone() ui.Tone {
 		return ui.ToneError
 	}
 	return ui.ToneSuccess
-}
-
-// resultWindow returns the inclusive first and exclusive last row of the
-// visible result page, one-based for display.
-func (v *viewer) resultWindow() (int, int) {
-	if len(v.snapshot.Rows) == 0 {
-		return 0, 0
-	}
-	first := v.resultRow / resultPageRows * resultPageRows
-	last := min(first+resultPageRows, len(v.snapshot.Rows))
-	return first + 1, last
 }
 
 // completionSpan returns the word before the caret that an inline completion
@@ -1559,6 +1629,12 @@ func (v *viewer) workspaceLayer() tern.Element {
 		overlay = v.documentConfirmOverlay()
 	case v.document != nil:
 		overlay = v.documentOverlay()
+	case v.chatConfig != nil:
+		overlay = v.chatConfigOverlay()
+	case v.completionOpen:
+		overlay = v.completionOverlay()
+	case v.schemaChoice != nil:
+		overlay = v.schemaChoiceOverlay()
 	case v.schemaForm != nil && v.schemaForm.confirming:
 		overlay = v.schemaConfirmOverlay()
 	case v.schemaForm != nil:
@@ -1600,22 +1676,52 @@ func (v *viewer) paletteCommands() []paletteCommand {
 		{"Query log", "3", "query-log"},
 		{"Notifications", "", "notifications"},
 		{"Session & settings", "", "settings"},
+		{"AI setup", "provider", "ai-setup"},
+		{"Focus schema", "1", "focus-schema"},
+		{"Focus workspace", "2", "focus-workspace"},
+		{"Focus query log", "3", "focus-log"},
+		{"Toggle fullscreen", "f", "fullscreen"},
+		{"View cell", "Enter on results", "view-cell"},
+		{"Query log detail", "Enter on log", "log-detail"},
 		{"Commands & help", "F1", "help"},
 	}
 	if v.inspect != nil {
 		commands = append(commands, paletteCommand{"Inspect structure", "selected object", "inspect"})
 	}
-	if item, ok := v.selectedSchemaItem(); ok && v.snapshot.QuoteIdentifier != nil && v.snapshot.QuoteTable != nil {
+	if item, ok := v.selectedSchemaItem(); ok && v.schemaEditing() {
 		kind := strings.ToLower(item.Kind)
-		if kind == "database" || kind == "schema" {
+		switch {
+		case kind == "database" || kind == "schema":
 			commands = append(commands, paletteCommand{"New table", "CREATE TABLE", "new-table"})
-		}
-		if kind == "table" {
+			if v.supportsCreateDatabase() {
+				commands = append(commands, paletteCommand{"New database", "CREATE DATABASE", "create-database"})
+			}
+			if v.supportsSchemas() {
+				commands = append(commands, paletteCommand{"New schema", "CREATE SCHEMA", "create-schema"})
+			}
+			if kind == "database" && v.supportsSchemas() && item.Name != v.snapshot.Database {
+				commands = append(commands,
+					paletteCommand{"Rename database", "ALTER DATABASE", "rename-database"},
+					paletteCommand{"Drop database", "DROP DATABASE", "drop-database"})
+			} else if kind == "database" && v.snapshot.Product == "MySQL" {
+				commands = append(commands, paletteCommand{"Drop database", "DROP DATABASE", "drop-database"})
+			}
+			if kind == "schema" && v.supportsSchemas() {
+				commands = append(commands,
+					paletteCommand{"Rename schema", "ALTER SCHEMA", "rename-schema"},
+					paletteCommand{"Drop schema", "DROP SCHEMA", "drop-schema"})
+			}
+		case kind == "table":
 			commands = append(commands,
 				paletteCommand{"Add column", "ALTER TABLE", "add-column"},
-				paletteCommand{"Drop column", "selected table", "drop-column"},
+				paletteCommand{"Edit column", "select a column", "edit-column"},
+				paletteCommand{"Drop column", "select a column", "drop-column"},
 				paletteCommand{"Create index", "selected table", "create-index"},
-				paletteCommand{"Drop index", "selected table", "drop-index"},
+				paletteCommand{"Edit index", "select an index", "edit-index"},
+				paletteCommand{"Drop index", "select an index", "drop-index"},
+				paletteCommand{"Create foreign key", "selected table", "create-fk"},
+				paletteCommand{"Edit foreign key", "select a key", "edit-fk"},
+				paletteCommand{"Drop foreign key", "select a key", "drop-fk"},
 				paletteCommand{"Rename table", "selected table", "rename-table"},
 				paletteCommand{"Drop table", "selected table", "drop-table"})
 		}
@@ -1644,6 +1750,48 @@ func (v *viewer) paletteCommands() []paletteCommand {
 	if v.snapshot.Quit != nil {
 		commands = append(commands, paletteCommand{"Quit Perk Workbench", "app.quit", "quit"})
 	}
+	commands = append(commands,
+		paletteCommand{"Cancel query", "Ctrl+C", "cancel"},
+		paletteCommand{"Complete at caret", "Ctrl+Space", "complete"},
+		paletteCommand{"Previous query", "Ctrl+P", "history-prev"},
+		paletteCommand{"Next query", "Ctrl+N", "history-next"},
+		paletteCommand{"Next tab", "H", "tab-next"},
+		paletteCommand{"Previous tab", "L", "tab-prev"})
+	if len(v.snapshot.Rows) > 0 {
+		commands = append(commands, paletteCommand{"View cell", "Enter on results", "view-cell"})
+	}
+	if v.browseView {
+		commands = append(commands, paletteCommand{"Browse filter", "/", "browse-filter"})
+		commands = append(commands, paletteCommand{"Sort column", "s", "browse-sort"})
+		commands = append(commands, paletteCommand{"Next page", "Ctrl+PageDown", "browse-next"})
+		commands = append(commands, paletteCommand{"Previous page", "Ctrl+PageUp", "browse-prev"})
+		if v.snapshot.BrowseWrite != nil && !v.snapshot.ReadOnly && v.browseWrite == nil {
+			commands = append(commands,
+				paletteCommand{"Insert row", "a", "browse-insert"},
+				paletteCommand{"Edit cell", "i", "browse-edit-cell"},
+				paletteCommand{"Edit row", "e", "browse-edit-row"},
+				paletteCommand{"Delete row", "d", "browse-delete"})
+		}
+		if v.documentCapability() != nil && v.documentCapability().Text && !v.snapshot.ReadOnly {
+			commands = append(commands,
+				paletteCommand{"Insert document", "whole document", "browse-document-insert"},
+				paletteCommand{"Edit document", "whole document", "browse-document-edit"})
+		}
+	}
+	if len(v.snapshot.QueryLog) > 0 {
+		commands = append(commands,
+			paletteCommand{"Query log detail", "Enter", "log-detail"},
+			paletteCommand{"Load statement", "l", "log-load"},
+			paletteCommand{"Explain statement", "e", "log-explain"})
+	}
+	if v.snapshot.Chat.Enabled {
+		commands = append(commands,
+			paletteCommand{"New conversation", "", "chat-new"},
+			paletteCommand{"Apply AI SQL", "Ctrl+A", "chat-apply"},
+			paletteCommand{"Cancel assistant", "Ctrl+C", "chat-cancel"},
+			paletteCommand{"Clear chats", "Ctrl+L", "chat-clear"},
+			paletteCommand{"Delete chat", "Ctrl+D", "chat-delete"})
+	}
 	return commands
 }
 
@@ -1660,6 +1808,55 @@ func (v *viewer) filteredPaletteCommands() []paletteCommand {
 		}
 	}
 	return matches
+}
+
+// navigationFocus reports whether the focused pane is a navigation surface
+// (not a text field), where single-letter shortcuts are safe.
+func (v *viewer) navigationFocus() bool {
+	switch v.focus {
+	case 1, 2, 3, 9:
+		return true
+	}
+	return false
+}
+
+func (v *viewer) paneFocus(pane int) {
+	if pane < 1 || pane > 3 {
+		return
+	}
+	v.focus = pane
+	if pane == 3 {
+		v.logView = true
+	}
+}
+
+func (v *viewer) toggleFullscreen() {
+	current := 2
+	switch v.focus {
+	case 1:
+		current = 1
+	case 3:
+		current = 3
+	}
+	if v.fullscreen == current {
+		v.fullscreen = 0
+	} else {
+		v.fullscreen = current
+	}
+}
+
+// cycleTab moves to the next or previous workspace tab.
+func (v *viewer) cycleTab(ctx context.Context, delta int) bool {
+	tabs := v.viewTabs()
+	if len(tabs.Items) == 0 {
+		return false
+	}
+	index := slices.IndexFunc(tabs.Items, func(tab ui.Tab) bool { return tab.ID == tabs.Active })
+	if index < 0 {
+		index = 0
+	}
+	next := (index + delta + len(tabs.Items)) % len(tabs.Items)
+	return v.selectWorkspaceTab(ctx, tabs.Items[next].ID)
 }
 
 func (v *viewer) openPalette() bool {
@@ -1723,7 +1920,7 @@ func (v *viewer) openSchemaForm(kind string) bool {
 		v.message = "Select a schema object first"
 		return false
 	}
-	form := &schemaForm{kind: kind, table: item}
+	form := &schemaForm{kind: kind, table: item, previous: item.Name}
 	switch kind {
 	case "create-table":
 		form.title, form.fields = "New table", []schemaField{{"name", "Table name", "name"}}
@@ -1731,18 +1928,55 @@ func (v *viewer) openSchemaForm(kind string) bool {
 		form.title, form.fields = "Rename table", []schemaField{{"name", "New name", "new_name"}}
 	case "drop-table":
 		form.title = "Drop table"
+	case "create-database":
+		form.title, form.fields, form.previous = "New database", []schemaField{{"name", "Database name", "database"}}, ""
+	case "rename-database":
+		if !v.supportsSchemas() || strings.EqualFold(item.Kind, "database") && item.Name == v.snapshot.Database {
+			return false
+		}
+		form.title, form.fields = "Rename database", []schemaField{{"name", "New name", "new_name"}}
+	case "drop-database":
+		if strings.EqualFold(item.Kind, "database") && item.Name == v.snapshot.Database {
+			return false
+		}
+		form.title = "Drop database"
+	case "create-schema":
+		if !v.supportsSchemas() {
+			return false
+		}
+		form.title, form.fields = "New schema", []schemaField{{"name", "Schema name", "schema"}}
+	case "rename-schema":
+		if !v.supportsSchemas() {
+			return false
+		}
+		form.title, form.fields = "Rename schema", []schemaField{{"name", "New name", "new_name"}}
+	case "drop-schema":
+		if !v.supportsSchemas() {
+			return false
+		}
+		form.title = "Drop schema"
 	case "add-column":
-		form.title, form.fields = "Add column", []schemaField{{"name", "Column", "name"}, {"type", "Type", "TEXT"}, {"default", "Default", "NULL"}}
-	case "drop-column":
-		form.title, form.fields = "Drop column", []schemaField{{"name", "Column", "name"}}
+		form.title, form.fields = "Add column", []schemaField{{"name", "Column", "name"}, {"type", "Type", "TEXT"}, {"default", "Default", "NULL"}, {"attributes", "Attributes", ""}}
+		form.values = []string{"", "TEXT", "", ""}
+		form.nullable = true
 	case "create-index":
 		form.title, form.fields = "Create index", []schemaField{{"name", "Index name", "idx_name"}, {"columns", "Columns (comma separated)", "column"}}
-	case "drop-index":
-		form.title, form.fields = "Drop index", []schemaField{{"name", "Index name", "idx_name"}}
+		form.indexKind = "normal"
+	case "create-fk":
+		form.title, form.fields = "Create foreign key", []schemaField{
+			{"columns", "Columns (comma separated)", "column"},
+			{"reference", "Referenced table", "table"},
+			{"reference_columns", "Referenced columns (comma separated)", "column"},
+			{"on_delete", "On delete", "NO ACTION"},
+			{"on_update", "On update", "NO ACTION"},
+		}
+		form.values = []string{"", "", "", "NO ACTION", "NO ACTION"}
 	default:
 		return false
 	}
-	form.values = make([]string, len(form.fields))
+	if len(form.values) != len(form.fields) {
+		form.values = make([]string, len(form.fields))
+	}
 	v.schemaForm, v.paletteOpen = form, false
 	return true
 }
@@ -1754,83 +1988,6 @@ func quoteQualified(quote func(string) string, name string) string {
 		parts[i] = quote(strings.TrimSpace(part))
 	}
 	return strings.Join(parts, ".")
-}
-
-// schemaStatement builds the DDL for the open form and reports whether the
-// action destroys data.
-func (v *viewer) schemaStatement() (string, bool, error) {
-	form := v.schemaForm
-	if form == nil || v.snapshot.QuoteIdentifier == nil || v.snapshot.QuoteTable == nil {
-		return "", false, errors.New("schema editing is unavailable")
-	}
-	quote := v.snapshot.QuoteIdentifier
-	table := v.snapshot.QuoteTable(form.table)
-	value := func(index int) string {
-		if index < 0 || index >= len(form.values) {
-			return ""
-		}
-		return strings.TrimSpace(form.values[index])
-	}
-	switch form.kind {
-	case "create-table":
-		name := value(0)
-		if name == "" {
-			return "", false, errors.New("table name is required")
-		}
-		target := name
-		if kind := strings.ToLower(form.table.Kind); (kind == "database" || kind == "schema") && form.table.Name != "" {
-			target = form.table.Name + "." + name
-		}
-		return "CREATE TABLE " + quoteQualified(quote, target) + " (id INTEGER PRIMARY KEY)", false, nil
-	case "rename-table":
-		name := value(0)
-		if name == "" {
-			return "", false, errors.New("new table name is required")
-		}
-		return "ALTER TABLE " + table + " RENAME TO " + quote(name), false, nil
-	case "drop-table":
-		return "DROP TABLE " + table, true, nil
-	case "add-column":
-		name, columnType := value(0), value(1)
-		if name == "" || columnType == "" {
-			return "", false, errors.New("column name and type are required")
-		}
-		statement := "ALTER TABLE " + table + " ADD COLUMN " + quote(name) + " " + columnType
-		if def := value(2); def != "" {
-			statement += " DEFAULT " + def
-		}
-		return statement, false, nil
-	case "drop-column":
-		name := value(0)
-		if name == "" {
-			return "", false, errors.New("column name is required")
-		}
-		return "ALTER TABLE " + table + " DROP COLUMN " + quote(name), true, nil
-	case "create-index":
-		name, columns := value(0), value(1)
-		if name == "" || columns == "" {
-			return "", false, errors.New("index name and columns are required")
-		}
-		parts := strings.Split(columns, ",")
-		for i, part := range parts {
-			parts[i] = quote(strings.TrimSpace(part))
-		}
-		unique := ""
-		if form.unique {
-			unique = "UNIQUE "
-		}
-		return "CREATE " + unique + "INDEX " + quote(name) + " ON " + table + " (" + strings.Join(parts, ", ") + ")", false, nil
-	case "drop-index":
-		name := value(0)
-		if name == "" {
-			return "", false, errors.New("index name is required")
-		}
-		if v.snapshot.Product == "MySQL" {
-			return "DROP INDEX " + quote(name) + " ON " + table, true, nil
-		}
-		return "DROP INDEX " + quote(name), true, nil
-	}
-	return "", false, errors.New("unsupported schema action")
 }
 
 // documentCapability returns the browse object's whole-document surface.
@@ -2123,10 +2280,11 @@ func boolTone(on bool, tone ui.Tone) ui.Tone {
 func (v *viewer) schemaFormOverlay() tern.Element {
 	form := v.schemaForm
 	body := tern.Nodes{}
-	if kind := strings.ToLower(form.table.Kind); form.kind != "create-table" {
+	if kind := strings.ToLower(form.table.Kind); form.kind != "create-table" && form.kind != "create-database" {
 		body = append(body, ui.Text{Spans: []ui.Span{{T: kind + " ", S: "muted"}, {T: form.table.Name, S: "strong"}}})
 	}
-	if form.kind == "drop-table" || form.kind == "drop-column" || form.kind == "drop-index" {
+	destructive := schemaFormDestructive(form.kind)
+	if destructive {
 		body = append(body, ui.Text{Spans: []ui.Span{{T: "This action cannot be undone.", S: "warning"}}})
 	}
 	for i, field := range form.fields {
@@ -2136,14 +2294,17 @@ func (v *viewer) schemaFormOverlay() tern.Element {
 			Field:  ui.Field{Text: form.values[i], Cursor: &cursor, Placeholder: ui.T(field.placeholder), Variant: ui.InputField},
 		})
 	}
-	if form.kind == "create-index" {
-		body = append(body, ui.Switch{Common: ui.Common{Key: "unique"}, On: form.unique, Label: "Unique index", Variant: ui.SwitchCompact})
+	if form.kind == "add-column" || form.kind == "alter-column" {
+		body = append(body, ui.Switch{Common: ui.Common{Key: "nullable"}, On: form.nullable, Label: "Nullable", Variant: ui.SwitchCompact})
+	}
+	if form.kind == "create-index" || form.kind == "replace-index" {
+		body = append(body, ui.Tabs{Common: ui.Common{Key: "index-kind"}, Variant: ui.TabsSegmented, Active: form.indexKind, Items: []ui.Tab{{ID: "normal", Label: ui.T("Normal")}, {ID: "unique", Label: ui.T("Unique")}, {ID: "primary", Label: ui.T("Primary")}}})
 	}
 	if form.err != "" {
 		body = append(body, ui.Text{Spans: []ui.Span{{T: form.err, S: "error"}}})
 	}
 	label, variant := "Run", ui.ButtonPrimary
-	if form.kind == "drop-table" || form.kind == "drop-column" || form.kind == "drop-index" {
+	if destructive {
 		label, variant = "Drop…", ui.ButtonDanger
 	}
 	foot := ui.Row{Common: ui.Common{Key: "foot"}, Gap: ui.GapSM, Justify: ui.JustifyEnd, Children: tern.Nodes{
@@ -2162,9 +2323,9 @@ func (v *viewer) schemaFormOverlay() tern.Element {
 	}
 }
 
-// schemaConfirmOverlay asks before a destructive schema statement.
+// schemaConfirmOverlay asks before a destructive schema change.
 func (v *viewer) schemaConfirmOverlay() tern.Element {
-	statement, _, err := v.schemaStatement()
+	plan, err := v.schemaFormPlan()
 	if err != nil {
 		return nil
 	}
@@ -2173,7 +2334,7 @@ func (v *viewer) schemaConfirmOverlay() tern.Element {
 		Title:       "Run destructive schema change?",
 		Meta:        v.schemaForm.table.Name,
 		Icon:        ui.IconWarn,
-		Body:        []tern.Element{confirmCode(statement)},
+		Body:        []tern.Element{confirmCode(plan.display)},
 		AcceptLabel: "Run",
 		Danger:      true,
 		AcceptKey:   "enter",
@@ -2282,40 +2443,6 @@ func (v *viewer) schemaFormEdit(e *tern.Edit) bool {
 	return true
 }
 
-// requestSchemaRun validates the form and routes destructive changes through
-// the confirmation sheet.
-func (v *viewer) requestSchemaRun(ctx context.Context, query queryFunc) {
-	if v.schemaForm == nil {
-		return
-	}
-	_, destructive, err := v.schemaStatement()
-	if err != nil {
-		v.schemaForm.err = err.Error()
-		return
-	}
-	if destructive {
-		v.schemaForm.confirming = true
-		return
-	}
-	v.runSchemaStatement(ctx, query)
-}
-
-// runSchemaStatement closes the form and executes the generated DDL.
-func (v *viewer) runSchemaStatement(ctx context.Context, query queryFunc) {
-	statement, _, err := v.schemaStatement()
-	if err != nil {
-		if v.schemaForm != nil {
-			v.schemaForm.err = err.Error()
-			v.schemaForm.confirming = false
-		}
-		return
-	}
-	v.schemaForm = nil
-	v.focus = 0
-	v.draft, v.cursor = []rune(statement), len([]rune(statement))
-	v.startStatement(ctx, query, statement, true)
-}
-
 // quitDialogOverlay asks whether to disconnect, quit, or stay. The dialog
 // takes focus while it is open, so its single-key answers never reach a text
 // field behind it.
@@ -2390,6 +2517,9 @@ func (v *viewer) helpOverlay() tern.Element {
 		"/                 filter schema",
 		"Enter             inspect object, open cell or log detail",
 		"Ctrl+K            command palette",
+		"Ctrl+Space        complete at caret",
+		"1 / 2 / 3 / 4     focus schema / workspace / log / assistant",
+		"f                 fullscreen pane",
 		"Ctrl+Q            quit or disconnect",
 		"F1                this help",
 	}
@@ -2444,6 +2574,74 @@ func (v *viewer) runPaletteAction(ctx context.Context, query queryFunc, action s
 		v.helpOpen = true
 	case "settings":
 		v.settingsOpen = true
+	case "ai-setup":
+		v.openChatConfig()
+	case "focus-schema":
+		v.paneFocus(1)
+	case "focus-workspace":
+		v.paneFocus(2)
+	case "focus-log":
+		v.paneFocus(3)
+	case "fullscreen":
+		v.toggleFullscreen()
+	case "view-cell":
+		v.openCellDetail()
+	case "log-detail":
+		v.openLogDetail()
+	case "log-load":
+		v.loadLogQuery()
+	case "log-explain":
+		if v.logRow >= 0 && v.logRow < len(v.snapshot.QueryLog) && v.snapshot.QueryLog[v.logRow].Replayable {
+			v.openExplain(v.snapshot.QueryLog[v.logRow].Statement)
+		}
+	case "cancel":
+		if v.cancel != nil {
+			v.cancel()
+			v.cancelling = true
+			v.message = "Cancelling query…"
+		}
+	case "complete":
+		v.openCompletion()
+	case "history-prev":
+		v.historyMove(true)
+	case "history-next":
+		v.historyMove(false)
+	case "tab-next":
+		v.cycleTab(ctx, 1)
+	case "tab-prev":
+		v.cycleTab(ctx, -1)
+	case "browse-filter":
+		if v.browseView && len(v.browseColumns) > 0 {
+			v.browseFilterOpen, v.focus = true, 5
+		}
+	case "browse-sort":
+		v.sortBrowse(ctx)
+	case "browse-next":
+		v.moveBrowsePage(ctx, true)
+	case "browse-prev":
+		v.moveBrowsePage(ctx, false)
+	case "browse-insert":
+		v.openBrowseInsert()
+	case "browse-edit-cell":
+		v.openBrowseEdit()
+	case "browse-edit-row":
+		v.openBrowseRowEdit()
+	case "browse-delete":
+		v.openBrowseDelete()
+	case "browse-document-insert":
+		v.openDocumentInsert()
+	case "browse-document-edit":
+		v.openDocumentEdit(ctx)
+	case "chat-new":
+		v.chatAction(ctx, "main.chat.new")
+	case "chat-apply":
+		v.chatAction(ctx, "main.chat.apply-sql")
+	case "chat-cancel":
+		v.chatAction(ctx, "main.chat.cancel")
+	case "chat-clear":
+		v.chatAction(ctx, "main.chat.clear")
+	case "chat-delete":
+		v.chatAction(ctx, "main.chat.delete")
 	case "inspect":
 		if before >= 0 {
 			v.startInspect(ctx)
@@ -2466,12 +2664,34 @@ func (v *viewer) runPaletteAction(ctx context.Context, query queryFunc, action s
 		v.openSchemaForm("drop-table")
 	case "add-column":
 		v.openSchemaForm("add-column")
+	case "edit-column":
+		v.openSchemaChoice(ctx, choiceEditColumn)
 	case "drop-column":
-		v.openSchemaForm("drop-column")
+		v.openSchemaChoice(ctx, choiceDropColumn)
 	case "create-index":
 		v.openSchemaForm("create-index")
+	case "edit-index":
+		v.openSchemaChoice(ctx, choiceEditIndex)
 	case "drop-index":
-		v.openSchemaForm("drop-index")
+		v.openSchemaChoice(ctx, choiceDropIndex)
+	case "create-fk":
+		v.openSchemaForm("create-fk")
+	case "edit-fk":
+		v.openSchemaChoice(ctx, choiceEditFK)
+	case "drop-fk":
+		v.openSchemaChoice(ctx, choiceDropFK)
+	case "create-database":
+		v.openSchemaForm("create-database")
+	case "rename-database":
+		v.openSchemaForm("rename-database")
+	case "drop-database":
+		v.openSchemaForm("drop-database")
+	case "create-schema":
+		v.openSchemaForm("create-schema")
+	case "rename-schema":
+		v.openSchemaForm("rename-schema")
+	case "drop-schema":
+		v.openSchemaForm("drop-schema")
 	case "document-insert":
 		v.openDocumentInsert()
 	case "document-edit":
@@ -2937,6 +3157,14 @@ func (v *viewer) selectedSchema() int {
 
 const browsePageSize = 100
 
+// browseLimitValue is the page size the browse loader and pager use.
+func (v *viewer) browseLimitValue() int {
+	if v.browseLimit <= 0 {
+		return browsePageSize
+	}
+	return min(v.browseLimit, sharedsql.MaxRows)
+}
+
 var browseFilterOperators = []sharedsql.BrowseFilterOperator{
 	sharedsql.BrowseFilterLike, sharedsql.BrowseFilterNotLike,
 	sharedsql.BrowseFilterPattern, sharedsql.BrowseFilterNotPattern,
@@ -2976,6 +3204,9 @@ func (v *viewer) startBrowseItem(ctx context.Context, item SchemaItem) bool {
 	v.browseFilters, v.browseFilterValue = nil, nil
 	v.browseFilterOperator, v.browseFilterCursor = sharedsql.BrowseFilterLike, 0
 	v.browseCol = 0
+	if v.browseLimit <= 0 {
+		v.browseLimit = browsePageSize
+	}
 	v.browseFilterOpen = false
 	v.browseOpen, v.browseView = true, true
 	v.results, v.logView, v.focus = false, false, 2
@@ -2999,7 +3230,7 @@ func (v *viewer) loadBrowse(ctx context.Context, offset int) {
 	v.browseOffset, v.browseErr = offset, nil
 	v.browseSnapshot, v.browseMore = Snapshot{}, false
 	v.browseRow = 0
-	options := sharedsql.BrowseOptions{Offset: offset, Limit: browsePageSize, Columns: slices.Clone(v.browseColumns)}
+	options := sharedsql.BrowseOptions{Offset: offset, Limit: v.browseLimitValue(), Columns: slices.Clone(v.browseColumns)}
 	if v.browseSort != nil {
 		options.Sorts = []sharedsql.BrowseSort{*v.browseSort}
 	}
@@ -3495,12 +3726,12 @@ func (v *viewer) moveBrowsePage(ctx context.Context, next bool) bool {
 		if !v.browseMore {
 			return false
 		}
-		v.loadBrowse(ctx, v.browseOffset+browsePageSize)
+		v.loadBrowse(ctx, v.browseOffset+v.browseLimitValue())
 	} else {
 		if v.browseOffset == 0 {
 			return false
 		}
-		v.loadBrowse(ctx, max(0, v.browseOffset-browsePageSize))
+		v.loadBrowse(ctx, max(0, v.browseOffset-v.browseLimitValue()))
 	}
 	v.focus = 2
 	return true
@@ -3623,15 +3854,20 @@ func (v *viewer) browseContent() el.Div {
 			if rows == 0 {
 				first, last, position = 0, 0, 0
 			}
+			topRow, _ := scrollWindow(v.browseRow, rows, resultPageRows)
+			topCol, _ := scrollWindow(v.browseCol, len(gridSnapshot.Columns), resultPageCols)
 			content.Children = append(content.Children, resultGrid(gridSnapshot, v.browseRow, v.browseCol, v.browseOffset,
 				gridOptions{
+					Scroll:   true,
+					TopRow:   topRow,
+					TopCol:   topCol,
 					Sortable: true,
 					Sort:     v.browseSort,
 					PagePrev: v.browseOffset > 0,
 					PageNext: v.browseMore,
 					Pager:    true,
 					Hint:     "/ filter | r reset | s sort column",
-					Status:   fmt.Sprintf("%s | %d-%d | %d/%d | page %d", v.browseItem.Name, first, last, position, rows, v.browseOffset/browsePageSize+1),
+					Status:   fmt.Sprintf("%s | %d-%d | %d/%d | page %d", v.browseItem.Name, first, last, position, rows, v.browseOffset/v.browseLimitValue()+1),
 				}))
 		} else {
 			content.Children = append(content.Children, ui.Text{Text: "No rows"})
@@ -3668,6 +3904,14 @@ func (v *viewer) browseFilterPanel() tern.Nodes {
 	} else {
 		nodes = append(nodes, compactButton(ui.Button{Common: ui.Common{Key: "filter-apply"}, Text: "Apply filter"}))
 	}
+	limit := ui.Tabs{Common: ui.Common{Key: "filter-limit"}, Variant: ui.TabsSegmented, Active: strconv.Itoa(v.browseLimitValue())}
+	for _, size := range []int{25, 50, 100, 250} {
+		limit.Items = append(limit.Items, ui.Tab{ID: strconv.Itoa(size), Label: ui.T(strconv.Itoa(size))})
+	}
+	nodes = append(nodes, ui.Row{Gap: ui.GapSM, Wrap: true, Align: ui.AlignCenter, Children: tern.Nodes{
+		ui.Text{Spans: []ui.Span{{T: "Rows per page", S: "muted"}}},
+		limit,
+	}})
 	return nodes
 }
 
@@ -3881,6 +4125,9 @@ func (v *viewer) startInspectItem(ctx context.Context, item SchemaItem, section 
 }
 
 func (v *viewer) loadInspectSection(ctx context.Context, section SchemaSection) {
+	if v.inspect == nil || v.inspectItem < 0 || v.inspectItem >= len(v.snapshot.Schema) {
+		return
+	}
 	if v.inspectCancel != nil {
 		v.inspectCancel()
 	}
@@ -3902,6 +4149,9 @@ func (v *viewer) finishInspect(result inspectResult) {
 	v.inspectCancel()
 	v.inspectCancel, v.inspectDone = nil, nil
 	v.inspection, v.inspectErr = result.inspection, result.err
+	if v.inspectErr == nil {
+		v.finishPendingSchemaChoice()
+	}
 }
 
 func (v *viewer) structureView() el.Div {
@@ -4085,8 +4335,20 @@ func logActionKey(action string, generation uint64, row int) string {
 
 const (
 	resultPageRows = 18
-	resultPageCols = 3
+	resultPageCols = 6
 )
+
+// scrollWindow centers a bounded visible window on index: the selection
+// stays visible while single steps move one cell, so rows and columns never
+// jump by a whole page.
+func scrollWindow(index, total, visible int) (int, int) {
+	if total <= visible {
+		return 0, max(0, total)
+	}
+	index = min(max(index, 0), total-1)
+	start := min(max(index-visible/2, 0), total-visible)
+	return start, start + visible
+}
 
 // resultGrid keeps both dimensions bounded while navigation exposes every cell.
 // gridOptions carries the browse-only behavior of a result grid: sortable
@@ -4094,6 +4356,11 @@ const (
 type gridOptions struct {
 	Sortable bool
 	Sort     *sharedsql.BrowseSort
+	// Scroll renders a continuously moving window centered on the selected
+	// cell instead of a page-aligned slice. TopRow and TopCol are the
+	// requested window origins; the grid clamps them.
+	Scroll         bool
+	TopRow, TopCol int
 	// PagePrev and PageNext enable the database page buttons; Status is the
 	// footer summary the database block draws on the right, Hint the mute
 	// key legend on its left.
@@ -4119,8 +4386,12 @@ func resultGrid(snapshot Snapshot, row, col, rowOffset int, options ...gridOptio
 		return grid
 	}
 	col = min(max(col, 0), len(snapshot.Columns)-1)
-	colStart := col / resultPageCols * resultPageCols
-	colEnd := min(colStart+resultPageCols, len(snapshot.Columns))
+	colStart, colEnd := col/resultPageCols*resultPageCols, 0
+	if opts.Scroll {
+		colStart, colEnd = scrollWindow(opts.TopCol, len(snapshot.Columns), resultPageCols)
+	} else {
+		colEnd = min(colStart+resultPageCols, len(snapshot.Columns))
+	}
 
 	head := el.Tr{Children: ui.Nodes(el.Th{Class: "perk-rownum", Text: "#"})}
 	for j := colStart; j < colEnd; j++ {
@@ -4141,8 +4412,12 @@ func resultGrid(snapshot Snapshot, row, col, rowOffset int, options ...gridOptio
 	body := el.Tbody{Common: ui.Common{Key: "body"}}
 	if len(snapshot.Rows) > 0 {
 		row = min(max(row, 0), len(snapshot.Rows)-1)
-		start := row / resultPageRows * resultPageRows
-		end := min(start+resultPageRows, len(snapshot.Rows))
+		start, end := row/resultPageRows*resultPageRows, 0
+		if opts.Scroll {
+			start, end = scrollWindow(opts.TopRow, len(snapshot.Rows), resultPageRows)
+		} else {
+			end = min(start+resultPageRows, len(snapshot.Rows))
+		}
 		for i := start; i < end; i++ {
 			line := el.Tr{Common: ui.Common{Key: "row-" + strconv.Itoa(i)}, Children: ui.Nodes(el.Td{Class: "perk-rownum", Text: strconv.Itoa(rowOffset + i + 1)})}
 			for j := colStart; j < colEnd; j++ {
@@ -5574,6 +5849,14 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		}
 		return false, false
 	}
+	if v.chatConfig != nil {
+		if v.chatConfigInput(ctx, input) {
+			return true, false
+		}
+	}
+	if v.schemaChoice != nil {
+		return v.schemaChoiceInput(input), false
+	}
 	if v.schemaForm != nil {
 		switch e := input.(type) {
 		case tern.Key:
@@ -5589,9 +5872,18 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				}
 			}
 		case *tern.Change:
-			if e.ID == "layer.schema-form.unique" {
+			switch e.ID {
+			case "layer.schema-form.nullable":
 				if on, ok := e.Value.(bool); ok {
-					v.schemaForm.unique = on
+					v.schemaForm.nullable = on
+					return true, false
+				}
+			}
+		case *tern.Select:
+			if e.ID == "layer.schema-form.index-kind" {
+				switch e.Item {
+				case "normal", "unique", "primary":
+					v.schemaForm.indexKind = e.Item
 					return true, false
 				}
 			}
@@ -5752,6 +6044,11 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 	}()
 	switch e := input.(type) {
 	case tern.Key:
+		if v.completionOpen {
+			if handled, stop := v.completionKey(e); handled || stop {
+				return handled, stop
+			}
+		}
 		if v.confirm != "" {
 			switch {
 			case e.Is("escape"), e.Is("ctrl+c"):
@@ -5792,6 +6089,28 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				v.chooseExplain(int(e.Text[0] - '1'))
 			}
 			return true, false
+		}
+		if v.navigationFocus() {
+			switch {
+			case e.Is("1"):
+				v.paneFocus(1)
+				return true, false
+			case e.Is("2"):
+				v.paneFocus(2)
+				return true, false
+			case e.Is("3"):
+				v.paneFocus(3)
+				return true, false
+			case e.Is("4") && v.snapshot.Chat.Enabled:
+				v.openChat()
+				return true, false
+			case e.Is("f"):
+				v.toggleFullscreen()
+				return true, false
+			}
+		}
+		if e.Is("ctrl+space") && v.focus == 0 && (!v.vimMode || v.vimInsert) {
+			return v.openCompletion(), false
 		}
 		if e.Is("tab") && v.focus == 0 && (!v.vimMode || v.vimInsert) && v.acceptCompletion() {
 			return true, false
@@ -5944,6 +6263,18 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				case "table":
 					return v.openSchemaForm("add-column"), false
 				}
+			}
+			return false, false
+		case e.Is("A") && v.focus == 1 && !v.results && !v.logView && !v.browseView && v.supportsCreateDatabase():
+			return v.openSchemaForm("create-database"), false
+		case e.Is("n") && v.focus == 1 && !v.results && !v.logView && !v.browseView:
+			if item, ok := v.selectedSchemaItem(); ok && strings.EqualFold(item.Kind, "table") {
+				return v.openSchemaForm("create-index"), false
+			}
+			return false, false
+		case e.Is("N") && v.focus == 1 && !v.results && !v.logView && !v.browseView:
+			if item, ok := v.selectedSchemaItem(); ok && strings.EqualFold(item.Kind, "table") {
+				return v.openSchemaForm("create-fk"), false
 			}
 			return false, false
 		case e.Is("m") || e.Is("r") && v.focus == 1 && !v.results && !v.logView && !v.browseView:
@@ -6174,6 +6505,14 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 					return true, false
 				}
 			}
+		case "main.browse.filter-limit":
+			if v.browseView {
+				if size, err := strconv.Atoi(e.Item); err == nil && size > 0 && size <= sharedsql.MaxRows {
+					v.browseLimit, v.browseOffset = size, 0
+					v.loadBrowse(ctx, 0)
+				}
+				return true, false
+			}
 
 		case "main.tabs":
 			return v.selectWorkspaceTab(ctx, e.Item), false
@@ -6223,6 +6562,16 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		}
 		if strings.HasPrefix(e.ID, "layer.chat-confirm-") {
 			return v.chatAction(ctx, e.ID), false
+		}
+		if v.completionOpen {
+			if index, ok := strings.CutPrefix(e.ID, "layer.completion.option-"); ok {
+				if i, err := strconv.Atoi(index); err == nil && i >= 0 && i < len(v.completionItems) {
+					v.completionIndex = i
+					v.acceptCompletionChoice()
+				}
+				return true, false
+			}
+			v.closeCompletion()
 		}
 		if v.confirm != "" {
 			switch e.ID {
@@ -6377,8 +6726,38 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		switch e.ID {
 		case "main.new-table":
 			return v.openSchemaForm("create-table"), false
+		case "main.create-database":
+			return v.openSchemaForm("create-database"), false
+		case "main.rename-database":
+			return v.openSchemaForm("rename-database"), false
+		case "main.drop-database":
+			return v.openSchemaForm("drop-database"), false
+		case "main.create-schema":
+			return v.openSchemaForm("create-schema"), false
+		case "main.rename-schema":
+			return v.openSchemaForm("rename-schema"), false
+		case "main.drop-schema":
+			return v.openSchemaForm("drop-schema"), false
 		case "main.add-column":
 			return v.openSchemaForm("add-column"), false
+		case "main.add-column-edit":
+			return v.openSchemaChoice(ctx, choiceEditColumn), false
+		case "main.edit-column":
+			return v.openSchemaChoice(ctx, choiceEditColumn), false
+		case "main.drop-column":
+			return v.openSchemaChoice(ctx, choiceDropColumn), false
+		case "main.create-index":
+			return v.openSchemaForm("create-index"), false
+		case "main.edit-index":
+			return v.openSchemaChoice(ctx, choiceEditIndex), false
+		case "main.drop-index":
+			return v.openSchemaChoice(ctx, choiceDropIndex), false
+		case "main.create-fk":
+			return v.openSchemaForm("create-fk"), false
+		case "main.edit-fk":
+			return v.openSchemaChoice(ctx, choiceEditFK), false
+		case "main.drop-fk":
+			return v.openSchemaChoice(ctx, choiceDropFK), false
 		case "main.rename-table":
 			return v.openSchemaForm("rename-table"), false
 		case "main.drop-table":
@@ -6726,6 +7105,10 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 			}
 			oldFocus := v.focus
 			v.updateSnapshot(snapshot)
+			if section := v.inspectReloadPending; section != "" {
+				v.inspectReloadPending = ""
+				v.loadInspectSection(ctx, section)
+			}
 			if oldFocus == 8 && v.focus != 8 {
 				if err := surface.Focus(""); err != nil {
 					return draft, fmt.Errorf("focus Tern viewer: %w", err)

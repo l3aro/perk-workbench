@@ -80,7 +80,7 @@ func unwrapFirstBatchCommand(t *testing.T, command tea.Cmd) tea.Cmd {
 // openPluginManagerOn drives the command palette of an existing model to
 // the plugins overlay.
 func openPluginManagerOn(model Model) Model {
-	updated, _ := model.Update(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl, Text: "p"})
+	updated, _ := model.Update(tea.KeyPressMsg{Code: 'k', Mod: tea.ModCtrl, Text: "k"})
 	model = updated.(Model)
 	for _, character := range "/plugins" {
 		updated, _ = model.Update(tea.KeyPressMsg{Code: character, Text: string(character)})

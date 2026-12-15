@@ -668,7 +668,10 @@ func (m Model) footer() string {
 		if m.databaseInfo.Product != "" && m.databaseInfo.Version != "" {
 			parts = append(parts, m.databaseInfo.Product+" "+m.databaseInfo.Version)
 		}
-		parts = append(parts, "f fullscreen", "^p palette")
+		parts = append(parts, "f fullscreen")
+		if paletteKey := m.keybindings.DisplayKey("app.palette"); paletteKey != "" {
+			parts = append(parts, chrome.FormatFooterKey(paletteKey)+" palette")
+		}
 		if !m.noQuit {
 			quitKey := m.keybindings.DisplayKey("app.quit_dialog")
 			parts = append(parts, chrome.FormatFooterKey(quitKey)+" quit")
