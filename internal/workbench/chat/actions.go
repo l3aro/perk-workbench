@@ -20,22 +20,27 @@ func (cm *Model) StartChat(ctx Context) (Model, Event, tea.Cmd) {
 	if prompt == "" {
 		return *cm, nil, nil
 	}
+	fields := strings.Fields(strings.ToLower(prompt))
+	if len(fields) == 2 && fields[0] == "/yolo" {
+		switch fields[1] {
+		case "on":
+			cm.YoloWrites = true
+			cm.Input.Reset()
+			cm.Completion = Completion{}
+			return *cm, StatusChanged{Text: "AI writes: on"}, nil
+		case "off":
+			cm.YoloWrites = false
+			cm.Input.Reset()
+			cm.Completion = Completion{}
+			return *cm, StatusChanged{Text: "AI writes: off"}, nil
+		}
+	}
 	switch strings.ToLower(prompt) {
 	case "/new":
 		cm.NewConversation()
 		return *cm, StatusChanged{Text: "new conversation"}, nil
 	case "/history":
 		return *cm, nil, cm.LoadHistory(ctx)
-	case "/yolo-on":
-		cm.YoloWrites = true
-		cm.Input.Reset()
-		cm.Completion = Completion{}
-		return *cm, StatusChanged{Text: "AI writes: on"}, nil
-	case "/yolo-off":
-		cm.YoloWrites = false
-		cm.Input.Reset()
-		cm.Completion = Completion{}
-		return *cm, StatusChanged{Text: "AI writes: off"}, nil
 	case "/share-results":
 		cm.ShareResults = true
 		cm.Input.Reset()
@@ -618,21 +623,26 @@ func (cm *Model) AcceptChatCompletion() {
 		return
 	}
 	cm.Input.SetValue(item.InsertText)
+	if len(item.Args) > 0 {
+		cm.UpdateChatCompletion()
+	}
 }
 
-// Commands returns the slash-command completion candidates. The YOLO and
-// result-sharing suggestions are state-aware: they offer the action that
-// makes sense now.
+// Commands returns the slash-command completion candidates. Commands with
+// arguments expose their argument completions as Args; the result-sharing
+// suggestion stays state-aware.
 func (cm Model) Commands() []CompletionItem {
 	commands := []CompletionItem{
 		{Label: "/new", InsertText: "/new", Kind: "command", Detail: "start a fresh conversation"},
 		{Label: "/history", InsertText: "/history", Kind: "command", Detail: "pick a saved conversation"},
+		{
+			Label: "/yolo", InsertText: "/yolo ", Kind: "command", Detail: "set assistant writes: on or off",
+			Args: []CompletionItem{
+				{Label: "/yolo on", InsertText: "/yolo on", Kind: "command", Detail: "execute assistant writes without confirmation"},
+				{Label: "/yolo off", InsertText: "/yolo off", Kind: "command", Detail: "require confirmation for assistant writes"},
+			},
+		},
 	}
-	yolo := "/yolo-off"
-	if !cm.YoloWrites {
-		yolo = "/yolo-on"
-	}
-	commands = append(commands, CompletionItem{Label: yolo, InsertText: yolo, Kind: "command", Detail: "execute assistant writes without confirmation"})
 	share := "/unshare-results"
 	if !cm.ShareResults {
 		share = "/share-results"

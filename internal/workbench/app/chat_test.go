@@ -635,9 +635,9 @@ func TestChat_historySlashCommand(t *testing.T) {
 	}
 }
 
-// TestChat_yoloCommandsToggleWrites guards the YOLO commands: the suggestion
-// is state-aware (only the action for the current state), Tab accepts it, and
-// Enter runs it without sending a request.
+// TestChat_yoloCommandsToggleWrites guards the parameterized /yolo command:
+// /yolo completes to its on/off arguments, Tab accepts each level, and Enter
+// runs the selected argument without sending a request.
 func TestChat_yoloCommandsToggleWrites(t *testing.T) {
 	model := New(":memory:", context.Background(), nil, false)
 	model.State = stateReady
@@ -649,21 +649,30 @@ func TestChat_yoloCommandsToggleWrites(t *testing.T) {
 	updated, _ = model.Update(tea.KeyPressMsg{Code: 'i'}) // enter insert
 	model = updated.(Model)
 
-	// Off state suggests only "/yolo-on".
+	// Typing /y completes the parameterized /yolo command.
 	updated, _ = model.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	model = updated.(Model)
 	updated, _ = model.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	model = updated.(Model)
 	matches := model.chat.component.Completion.Matches
-	if len(matches) != 1 || matches[0].Label != "/yolo-on" || matches[0].Kind != "command" {
-		t.Fatalf("matches = %#v, want only /yolo-on command", matches)
+	if len(matches) != 1 || matches[0].Label != "/yolo" || matches[0].Kind != "command" {
+		t.Fatalf("matches = %#v, want only /yolo command", matches)
 	}
 
-	// Tab accepts; Enter runs it without sending a request.
+	// Tab accepts the command and opens its on/off arguments.
 	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	model = updated.(Model)
-	if got := model.chat.component.Input.Value(); got != "/yolo-on" {
-		t.Fatalf("input = %q, want /yolo-on", got)
+	if got := model.chat.component.Input.Value(); got != "/yolo " {
+		t.Fatalf("input = %q, want /yolo ", got)
+	}
+	matches = model.chat.component.Completion.Matches
+	if len(matches) != 2 || matches[0].Label != "/yolo on" || matches[1].Label != "/yolo off" {
+		t.Fatalf("yolo arguments = %#v, want on and off", matches)
+	}
+	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	model = updated.(Model)
+	if got := model.chat.component.Input.Value(); got != "/yolo on" {
+		t.Fatalf("input = %q, want /yolo on", got)
 	}
 	updated, command := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = updated.(Model)
@@ -672,17 +681,20 @@ func TestChat_yoloCommandsToggleWrites(t *testing.T) {
 		t.Fatal("yoloWrites = false, want true")
 	}
 
-	// On state suggests only "/yolo-off".
+	// The off argument is selected explicitly from the same command.
 	updated, _ = model.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	model = updated.(Model)
 	updated, _ = model.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	model = updated.(Model)
-	matches = model.chat.component.Completion.Matches
-	if len(matches) != 1 || matches[0].Label != "/yolo-off" {
-		t.Fatalf("matches = %#v, want only /yolo-off", matches)
-	}
 	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	model = updated.(Model)
+	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	model = updated.(Model)
+	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	model = updated.(Model)
+	if got := model.chat.component.Input.Value(); got != "/yolo off" {
+		t.Fatalf("input = %q, want /yolo off", got)
+	}
 	updated, command = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = updated.(Model)
 	assertOnlyNotificationTick(t, command)

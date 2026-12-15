@@ -410,7 +410,7 @@ actions are gated by the driver's serializable `WriteCapabilities` descriptor.
 Streaming chat pane with markdown rendering (glamour), multi-turn runs that
 stay independent per conversation, slash-command completions, prompt recall,
 conversation rename/delete/clear, and tool rounds (see §12). Write calls
-(`sql_write`) raise a root-owned confirmation dialog unless `/yolo-on`.
+(`sql_write`) raise a root-owned confirmation dialog unless `/yolo on`.
 
 ### querylog — query history
 Query-log pane with paging, detail overlay, copy, explain, and scoped
@@ -490,12 +490,12 @@ flowchart LR
 | `sql_read` | always | Read-only query (SELECT/EXPLAIN/SHOW/PRAGMA/DESCRIBE); returns ≤500 rows, ≤40 chars/cell |
 | `get_connection_info` | always | Product/version/user/database/session/host per backend |
 | `get_visible_results` | `/share-results` | Current SQL results table |
-| `sql_write` | not read-only | Exactly one write/DDL statement; requires user confirmation (unless `/yolo-on`) |
+| `sql_write` | not read-only | Exactly one write/DDL statement; requires user confirmation (unless `/yolo on`) |
 
 ### 11.4 Slash commands
 
 `/new` (fresh conversation), `/history` (pick a saved conversation),
-`/yolo-on` / `/yolo-off` (skip write confirmations), `/share-results` /
+`/yolo on` / `/yolo off` (skip write confirmations), `/share-results` /
 `/unshare-results` (expose visible results to the assistant).
 
 ### 11.5 Conversation history

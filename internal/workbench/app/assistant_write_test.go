@@ -530,7 +530,7 @@ func TestChat_assistantWrite_yolo(t *testing.T) {
 	model.applyLayout(140, 32)
 
 	// Enable YOLO via the AI slash command.
-	model.chat.component.Input.SetValue("/yolo-on")
+	model.chat.component.Input.SetValue("/yolo on")
 	updated2, _ := model.Update(tea.KeyPressMsg{Code: 'i'})
 	model = updated2.(Model)
 	updated2, cmd := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})

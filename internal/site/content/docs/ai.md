@@ -132,7 +132,7 @@ For tool-capable agents, use `/share-results` when the visible result set is rel
 | Results shared | Visible results are available in addition to the always-available tools | Sharing is controlled by `/share-results` and `/unshare-results` |
 | Read-only connection | Read tools only | `sql_write` is not exposed |
 | Writable connection | Read tools, plus `sql_write` for one write or DDL operation | A write normally requires explicit confirmation |
-| `/yolo-on` | The same eligible tools | Skips write confirmation and visibly marks YOLO |
+| `/yolo on` | The same eligible tools | Skips write confirmation and visibly marks YOLO |
 
 Tool-capable agents are OpenAI and OpenAI-compatible agents. Anthropic and Gemini agents use the context snapshot instead. Provider choice does not make every agent tool-capable.
 
@@ -183,4 +183,4 @@ Routing selects an agent; it does not bypass connection permissions or write con
 | Open chat history | `/history` | Opens chat history |
 | Share visible results | `/share-results` | Enables visible result sharing |
 | Stop sharing results | `/unshare-results` | Disables visible result sharing |
-| Toggle confirmation bypass | `/yolo-on`, `/yolo-off` | Enables or disables YOLO mode |
+| Toggle confirmation bypass | `/yolo on`, `/yolo off` | Enables or disables YOLO mode |

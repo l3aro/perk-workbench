@@ -614,7 +614,13 @@ func (m Model) ternAISettingsSave(message ternAISettingsSaveMsg) (tea.Model, tea
 
 func (m Model) ternChatSnapshot() ternview.ChatSnapshot {
 	component := m.chat.component
-	snapshot := ternview.ChatSnapshot{Enabled: component.Enabled, ActiveID: component.ActiveID, PromptHistory: append([]string(nil), component.PromptHistory...)}
+	snapshot := ternview.ChatSnapshot{
+		Enabled:       component.Enabled,
+		ActiveID:      component.ActiveID,
+		PromptHistory: append([]string(nil), component.PromptHistory...),
+		YoloWrites:    component.YoloWrites,
+		ShareResults:  component.ShareResults,
+	}
 	if m.chat.nativeDrafts != nil {
 		snapshot.Drafts = make(map[string]string, len(m.chat.nativeDrafts))
 		for id, draft := range m.chat.nativeDrafts {

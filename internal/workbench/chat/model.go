@@ -83,6 +83,7 @@ type CompletionItem struct {
 	InsertText string
 	Detail     string
 	Kind       string // display category, e.g. "command"
+	Args       []CompletionItem
 }
 
 // Completion is the slash-command suggestion dropdown while typing.
@@ -104,10 +105,32 @@ func NewCompletion(items []CompletionItem) Completion {
 }
 
 // Filter narrows matches to those with a case-insensitive prefix match.
+// Once the input contains a space, matching moves to the argument
+// completions of the command before the space.
 func (c *Completion) Filter(prefix string) {
 	c.Prefix = prefix
 	lower := strings.ToLower(prefix)
 	c.Matches = c.Matches[:0]
+	if index := strings.IndexAny(lower, " \t\r\n"); index >= 0 {
+		command := lower[:index]
+		argPrefix := strings.TrimLeft(lower[index:], " \t")
+		if strings.ContainsAny(argPrefix, " \t\r\n") {
+			c.Selected = 0
+			return
+		}
+		for _, item := range c.Items {
+			if strings.ToLower(item.Label) != command {
+				continue
+			}
+			for _, arg := range item.Args {
+				if strings.HasPrefix(strings.ToLower(arg.Label), lower) {
+					c.Matches = append(c.Matches, arg)
+				}
+			}
+		}
+		c.Selected = 0
+		return
+	}
 	for _, item := range c.Items {
 		if strings.HasPrefix(strings.ToLower(item.Label), lower) {
 			c.Matches = append(c.Matches, item)

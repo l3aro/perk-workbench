@@ -361,7 +361,8 @@ type viewer struct {
 	notificationsOpen        bool
 	notificationRow          int
 	notificationGeneration   uint64
-	chatView                 bool
+	chatView                 bool // fullscreen chat; default is the right dock
+	chatHidden               bool
 	chatDraft                []rune
 	chatCursor               int
 	chatDrafts               map[string]string
@@ -371,6 +372,8 @@ type viewer struct {
 	chatSwitchPending        uint64
 	chatHistoryIndex         int
 	chatHistoryDraft         string
+	chatSlashIndex           int
+	chatSlashDismissed       string
 	chatControl              string
 	chatGeneration           uint64
 	chatApprovalGeneration   uint64
@@ -512,8 +515,11 @@ func (v *viewer) updateSnapshot(snapshot Snapshot) {
 	if v.vimMode != snapshot.VimMode {
 		v.vimMode, v.vimInsert = snapshot.VimMode, false
 	}
-	if !snapshot.Chat.Enabled && v.chatView {
-		v.chatView, v.focus = false, 0
+	if !snapshot.Chat.Enabled && (v.chatView || v.chatHidden || v.focus == 10 || v.focus == 11) {
+		v.chatView, v.chatHidden = false, false
+		if v.focus == 10 || v.focus == 11 {
+			v.focus = 0
+		}
 	}
 	if v.targetOpen {
 		if index := slices.Index(snapshot.Schema, v.targetItem); index < 0 {
@@ -577,6 +583,7 @@ func chatFocusReturned(oldFocus, newFocus int) bool {
 
 func (v *viewer) remapChatSnapshot(snapshot Snapshot) {
 	oldID, newID := v.snapshot.Chat.ActiveID, snapshot.Chat.ActiveID
+	draftBefore := string(v.chatDraft)
 	if v.chatPendingID != 0 && snapshot.Chat.SendRequestID == v.chatPendingID {
 		if snapshot.Chat.SendAccepted {
 			text := v.chatDrafts[v.chatPendingConversation]
@@ -630,6 +637,9 @@ func (v *viewer) remapChatSnapshot(snapshot Snapshot) {
 	if !slices.Equal(snapshot.Chat.Conversations, v.snapshot.Chat.Conversations) {
 		v.chatGeneration++
 	}
+	if string(v.chatDraft) != draftBefore {
+		v.chatSlashEdited()
+	}
 }
 
 // Layout paths of the native workbench controls. Canonical view ids keep the
@@ -666,6 +676,13 @@ const nativeGridCSS = `
 .sf-overlay[data-role="ai.settings-overlay"] .sf-ov-card,
 .sf-overlay:has(.sf-table[data-role="ai.settings-table"]) .sf-ov-card { width: 920px !important; max-width: calc(100% - 32px) !important; }
 /* The dock badge reports the mode; hide Tern's per-input chip. */
+[data-role="chat"] { flex: 1 1 auto; min-height: 0; }
+[data-role="chat-messages"] { flex: 1 1 auto; min-height: 0; }
+[data-role="chat-head"], [data-role="chat-conversations"], [data-role="chat-composer"], [data-role="chat-list"], [data-role="chat-empty"], [data-role="chat-slash-menu"] { width: 100%; max-width: 940px; margin-left: auto; margin-right: auto; box-sizing: border-box; }
+[data-role="chat-messages"] > .sf-scroll-view:has([data-role="chat-empty"]) { display: flex; flex-direction: column; height: 100%; min-height: 0; box-sizing: border-box; }
+[data-role="chat-empty"] { flex: 1 1 auto; justify-content: center; padding: 24px 0; }
+[data-role="chat-empty"] .sf-suggestions { width: 100%; max-width: 720px; }
+[data-role="chat-composer"] { padding: 12px !important; }
 .sf-ed-mode { display: none !important; }
 /* The query editor fills the pane in every mode. */
 [data-role="perk-editor"] { width: 100%; }
@@ -700,8 +717,23 @@ func canonicalViewID(id string) string {
 	case strings.HasPrefix(id, "main.body.sidebar."):
 		rest := strings.TrimPrefix(id, "main.body.sidebar.")
 		return "main." + flattenAnonymous(strings.TrimPrefix(rest, "actions."))
+	case strings.HasPrefix(id, "main.body.chat."):
+		return canonicalChatID(strings.TrimPrefix(id, "main.body.chat."))
+	case strings.HasPrefix(id, "main.chat."):
+		return canonicalChatID(strings.TrimPrefix(id, "main.chat."))
 	}
 	return id
+}
+
+// canonicalChatID flattens the chat subtree path to the flat control id,
+// keeping the slash-list subtree intact.
+func canonicalChatID(rest string) string {
+	if index := strings.Index(rest, "slash."); index >= 0 {
+		rest = rest[index:]
+	} else if index := strings.LastIndex(rest, "."); index >= 0 {
+		rest = rest[index+1:]
+	}
+	return "main.chat." + rest
 }
 
 // flattenAnonymous drops the positional path segments of unkeyed layout
@@ -761,8 +793,7 @@ func (v *viewer) view() tern.View {
 	}
 	tabs := v.viewTabs()
 	if v.chatView {
-		var content tern.Element = v.chatContent()
-		return tern.View{Main: tern.Nodes{v.headerRow(), tabs, content}, Dock: v.statusDock(), Layer: v.workspaceLayer()}
+		return tern.View{Main: tern.Nodes{v.headerRow(), v.chatContent()}, Dock: v.statusDock(), Layer: v.workspaceLayer()}
 	}
 	if v.fullscreen == 1 {
 		return tern.View{Main: tern.Nodes{v.headerRow(), v.sidebarPane()}, Dock: v.statusDock(), Layer: v.workspaceLayer()}
@@ -794,6 +825,11 @@ func (v *viewer) view() tern.View {
 		Min:      []ui.Extent{ui.Ch(28), ui.Ch(40)},
 		Children: tern.Nodes{v.sidebarPane(), right},
 	}
+	if v.chatDockVisible() {
+		body.Sizes = []float64{0.23, 0.54, 0.23}
+		body.Min = []ui.Extent{ui.Ch(28), ui.Ch(40), ui.Ch(32)}
+		body.Children = append(body.Children, v.chatContent())
+	}
 	return tern.View{Main: tern.Nodes{v.headerRow(), body}, Dock: v.statusDock(), Layer: v.workspaceLayer()}
 }
 
@@ -824,13 +860,8 @@ func (v *viewer) viewTabs() ui.Tabs {
 			tabs.Items = append(tabs.Items, ui.Tab{ID: "diagram", Label: ui.T("Diagram")})
 		}
 	}
-	if v.snapshot.Chat.Enabled {
-		tabs.Items = append(tabs.Items, ui.Tab{ID: "chat", Label: ui.T("Assistant")})
-	}
 	active := "query"
 	switch {
-	case v.chatView:
-		active = "chat"
 	case v.browseView:
 		active = "browse"
 	case v.scopeOpen:
@@ -845,11 +876,6 @@ func (v *viewer) viewTabs() ui.Tabs {
 // selectWorkspaceTab switches to one workspace tab, as clicking it does.
 func (v *viewer) selectWorkspaceTab(ctx context.Context, id string) bool {
 	switch id {
-	case "chat":
-		if v.snapshot.Chat.Enabled {
-			v.openChat()
-			return true
-		}
 	case "browse":
 		item, open := v.openSchemaItem()
 		if !open {
@@ -994,7 +1020,7 @@ func (v *viewer) inSidebar() bool { return v.focus == 1 || v.focus == 4 }
 
 // inWorkspace reports whether the keys are driving the workspace pane.
 func (v *viewer) inWorkspace() bool {
-	return v.focus != 3 && !v.inSidebar()
+	return v.focus != 3 && !v.inSidebar() && !v.chatFocused()
 }
 
 // inQueryLog reports whether the keys are driving the pinned query log.
@@ -1759,7 +1785,9 @@ func (v *viewer) paletteCommands() []paletteCommand {
 		}
 	}
 	if v.snapshot.Chat.Enabled {
-		commands = append(commands, paletteCommand{"Assistant", "Ctrl+G", "assistant"})
+		commands = append(commands,
+			paletteCommand{"Assistant", "4", "assistant"},
+			paletteCommand{"Fullscreen assistant", "f when focused", "chat-fullscreen"})
 	}
 	if v.snapshot.Quit != nil {
 		commands = append(commands, paletteCommand{"Quit Perk Workbench", "app.quit", "quit"})
@@ -1835,16 +1863,24 @@ func (v *viewer) navigationFocus() bool {
 }
 
 func (v *viewer) paneFocus(pane int) {
-	if pane < 1 || pane > 3 {
-		return
-	}
-	v.focus = pane
-	if pane == 3 {
-		v.logView = true
+	switch pane {
+	case 1, 2, 3:
+		v.focus = pane
+		if pane == 3 {
+			v.logView = true
+		}
+	case 4:
+		if v.chatDockVisible() {
+			v.openChat()
+		}
 	}
 }
 
 func (v *viewer) toggleFullscreen() {
+	if v.chatFocused() {
+		v.toggleChatFullscreen()
+		return
+	}
 	current := 2
 	switch v.focus {
 	case 1:
@@ -2588,6 +2624,8 @@ func (v *viewer) runPaletteAction(ctx context.Context, query queryFunc, action s
 		v.openNotifications(false)
 	case "assistant":
 		v.openChat()
+	case "chat-fullscreen":
+		v.toggleChatFullscreen()
 	case "help":
 		v.helpOpen = true
 	case "settings":
@@ -4625,8 +4663,11 @@ func (v *viewer) finish(result queryResult) {
 		if fresh {
 			v.remapChatSnapshot(result.snapshot)
 			v.snapshot = result.snapshot
-			if !v.snapshot.Chat.Enabled && v.chatView {
-				v.chatView, v.focus = false, 0
+			if !v.snapshot.Chat.Enabled && (v.chatView || v.chatHidden || v.focus == 10 || v.focus == 11) {
+				v.chatView, v.chatHidden = false, false
+				if v.focus == 10 || v.focus == 11 {
+					v.focus = 0
+				}
 			}
 		}
 		v.resultRow = 0
@@ -5241,6 +5282,19 @@ func (v *viewer) key(key tern.Key) bool {
 	}
 	if key.Is("tab") || key.Is("shift+tab") {
 		back := key.Is("shift+tab")
+		if v.chatFocused() {
+			// Chat is pane 4; leave it to the next or previous numbered pane.
+			if back {
+				v.paneFocus(3)
+			} else {
+				v.paneFocus(1)
+			}
+			v.browseView = false
+			v.results = v.focus == 2
+			v.logView = v.focus == 3
+			v.vimInsert = false
+			return true
+		}
 		switch {
 		case v.scopeOpen && v.focus == 1 && !back:
 			v.focus = 9
@@ -5251,10 +5305,15 @@ func (v *viewer) key(key tern.Key) bool {
 		case v.focus == 9:
 			v.focus = 2
 		case back:
-			// The panes run 1, 2, 3; the editor and the results grid are
-			// the workspace pane's two states, never extra stops.
+			// The panes run 1, 2, 3, 4 when chat is docked; the editor and
+			// the results grid are the workspace pane's two states, never
+			// extra stops.
 			switch v.focus {
 			case 1:
+				if v.chatDockVisible() {
+					v.openChat()
+					return true
+				}
 				v.focus = 3
 			case 3:
 				v.focus = 2
@@ -5266,6 +5325,10 @@ func (v *viewer) key(key tern.Key) bool {
 			case 1:
 				v.focus = 2
 			case 3:
+				if v.chatDockVisible() {
+					v.openChat()
+					return true
+				}
 				v.focus = 1
 			default:
 				v.focus = 3
@@ -6144,10 +6207,10 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			return true, false
 		}
 		if v.snapshot.Chat.Enabled && e.Is("ctrl+g") {
-			v.openChat()
+			v.toggleChat()
 			return true, false
 		}
-		if v.chatView && (v.focus == 10 || v.focus == 11) {
+		if v.chatVisible() && (v.focus == 10 || v.focus == 11) {
 			before := string(v.chatDraft)
 			changed := v.chatKey(ctx, e)
 			if before != string(v.chatDraft) {
@@ -6409,6 +6472,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		if e.ID == "main.chat.input" {
 			changed := v.editChat(e)
 			if changed {
+				v.chatSlashEdited()
 				v.chatHistoryIndex = -1
 				v.saveChatDraft(ctx)
 			}
@@ -6435,7 +6499,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				return true, false
 			}
 		}
-		if e.ID == "main.chat.input" && v.chatView {
+		if e.ID == "main.chat.input" && v.chatVisible() {
 			v.focus = 10
 			return true, false
 		}
@@ -6548,6 +6612,22 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				v.logRow, v.focus, v.logView = i, 3, true
 				return true, false
 			}
+		case "main.chat.slash.list":
+			if v.chatVisible() {
+				if i, ok := chatSlashItemIndex(e.Item); ok {
+					matches := v.chatSlashMatches()
+					if i < len(matches) {
+						v.chatSlashIndex = i
+						v.acceptChatSlash(matches[i])
+						v.focus = 10
+						v.saveChatDraft(ctx)
+						if id := v.focusTarget(); id != "" {
+							v.focusRequest = &id
+						}
+						return true, false
+					}
+				}
+			}
 		case "main.schema":
 			item := e.Item
 			if index := strings.LastIndex(item, ".item"); index >= 0 {
@@ -6569,6 +6649,37 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				}
 			}
 		}
+	case *tern.Activate:
+		if v.chatVisible() && e.ID == "main.chat.slash.list" {
+			if i, ok := chatSlashItemIndex(e.Item); ok {
+				matches := v.chatSlashMatches()
+				if i < len(matches) {
+					v.chatSlashIndex = i
+					v.acceptChatSlash(matches[i])
+					v.focus = 10
+					v.saveChatDraft(ctx)
+					if id := v.focusTarget(); id != "" {
+						v.focusRequest = &id
+					}
+					return true, false
+				}
+			}
+		}
+		if v.chatVisible() && e.ID == "main.chat.suggestions" && !v.snapshot.Chat.Busy && !v.snapshot.Chat.Selecting {
+			if prompt, ok := chatSuggestionPrompt(e.Item); ok {
+				v.chatDraft = []rune(prompt)
+				v.chatCursor = len(v.chatDraft)
+				v.chatHistoryIndex = -1
+				v.chatSlashEdited()
+				v.focus = 10
+				v.saveChatDraft(ctx)
+				if id := v.focusTarget(); id != "" {
+					v.focusRequest = &id
+				}
+				return true, false
+			}
+		}
+		return false, false
 	case *tern.Action:
 		if e.Act == "toggle-vim" {
 			v.toggleVimMode()
@@ -6620,7 +6731,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			v.explainStatement, v.explainChoices = "", nil
 			return true, false
 		}
-		if v.chatView && strings.HasPrefix(e.ID, "main.chat.") {
+		if v.chatVisible() && strings.HasPrefix(e.ID, "main.chat.") {
 			return v.chatAction(ctx, e.ID), false
 		}
 		if v.snapshot.NotificationPopup != nil && e.ID == fmt.Sprintf("dock.notification-%d", v.snapshot.NotificationPopupGeneration) {
@@ -7003,7 +7114,10 @@ func (v *viewer) focusTarget() string {
 	case 5:
 		return "main.browse.filter-value"
 	case 10:
-		return "main.chat.input"
+		if v.chatVisible() {
+			return v.chatInputID()
+		}
+		return ""
 	}
 	if v.writeFocused && v.browseWrite != nil && !v.browseWrite.Saving && !v.browseWrite.Confirming {
 		if v.browseWrite.Mode == "edit" {

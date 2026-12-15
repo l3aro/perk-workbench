@@ -391,6 +391,9 @@ func (cm *Model) Update(msg tea.Msg, layout uikit.Layout, keys uikit.KeyMatcher,
 				return cm.StartChat(ctx)
 			}
 			cm.Input.SetValue(item.InsertText)
+			if len(item.Args) > 0 {
+				cm.UpdateChatCompletion()
+			}
 			return *cm, nil, nil
 		}
 	}

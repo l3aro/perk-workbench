@@ -13,10 +13,10 @@ func TestNativeChatDraftAndRequests(t *testing.T) {
 	var requests []ChatRequest
 	callback := func(_ context.Context, request ChatRequest) { requests = append(requests, request) }
 	v := newViewer(Snapshot{Revision: 1, Statement: "select 1", Chat: ChatSnapshot{Enabled: true}, ChatRequest: callback})
-	v.input(ctx, nil, &tern.Select{ID: "main.tabs", Item: "chat"})
+	v.openChat()
 	v.input(ctx, nil, tern.Key{Name: "paste", Text: "hello"})
 	v.updateSnapshot(Snapshot{Revision: 2, Statement: "other", Chat: ChatSnapshot{Enabled: true, Streaming: "thinking"}, ChatRequest: callback})
-	if string(v.draft) != "select 1" || string(v.chatDraft) != "hello" || v.focus != 10 || !v.chatView {
+	if string(v.draft) != "select 1" || string(v.chatDraft) != "hello" || v.focus != 10 || v.chatView || !v.chatDockVisible() {
 		t.Fatal("live update interrupted a draft or focus")
 	}
 	v.input(ctx, nil, tern.Key{Name: "enter", Ctrl: true})

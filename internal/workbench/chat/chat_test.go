@@ -87,16 +87,27 @@ func TestCommands_stateAware(t *testing.T) {
 	cm.YoloWrites = true
 	cm.ShareResults = true
 	labels := make([]string, 0, 4)
+	var yoloArgs []string
 	for _, item := range cm.Commands() {
 		labels = append(labels, item.Label)
+		if item.Label == "/yolo" {
+			for _, arg := range item.Args {
+				yoloArgs = append(yoloArgs, arg.Label)
+			}
+		}
 	}
-	for _, want := range []string{"/new", "/history", "/yolo-off", "/unshare-results"} {
+	for _, want := range []string{"/new", "/history", "/yolo", "/unshare-results"} {
 		if !contains(labels, want) {
 			t.Fatalf("commands = %v, want %q", labels, want)
 		}
 	}
-	if contains(labels, "/yolo-on") || contains(labels, "/share-results") {
-		t.Fatalf("commands = %v, want no on-toggles when already on", labels)
+	for _, want := range []string{"/yolo on", "/yolo off"} {
+		if !contains(yoloArgs, want) {
+			t.Fatalf("yolo args = %v, want %q", yoloArgs, want)
+		}
+	}
+	if contains(labels, "/yolo-on") || contains(labels, "/yolo-off") || contains(labels, "/share-results") {
+		t.Fatalf("commands = %v, want no stale toggle commands", labels)
 	}
 }
 
@@ -110,14 +121,36 @@ func contains(list []string, want string) bool {
 }
 
 func TestCompletion_filterMoveAccept(t *testing.T) {
-	c := NewCompletion([]CompletionItem{{Label: "/new"}, {Label: "/history"}, {Label: "/yolo-on"}})
+	c := NewCompletion([]CompletionItem{
+		{Label: "/new"},
+		{Label: "/history"},
+		{
+			Label: "/yolo", InsertText: "/yolo ",
+			Args: []CompletionItem{
+				{Label: "/yolo on"},
+				{Label: "/yolo off"},
+			},
+		},
+	})
 	c.Filter("/")
 	if !c.Visible() || len(c.Matches) != 3 {
 		t.Fatalf("filtered = %#v, want all three", c.Matches)
 	}
 	c.Filter("/y")
-	if len(c.Matches) != 1 || c.Accept().Label != "/yolo-on" {
+	if len(c.Matches) != 1 || c.Accept().Label != "/yolo" {
 		t.Fatalf("filtered = %#v, want only the yolo command", c.Matches)
+	}
+	c.Filter("/yolo ")
+	if len(c.Matches) != 2 {
+		t.Fatalf("argument completions = %#v, want on and off", c.Matches)
+	}
+	c.Filter("/yolo o")
+	if len(c.Matches) != 2 {
+		t.Fatalf("partial argument filter = %#v, want on and off", c.Matches)
+	}
+	c.Filter("/yolo off")
+	if len(c.Matches) != 1 || c.Accept().Label != "/yolo off" {
+		t.Fatalf("argument filter = %#v, want only /yolo off", c.Matches)
 	}
 	c.Dismiss()
 	if c.Visible() {

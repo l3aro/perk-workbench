@@ -29,6 +29,11 @@ func TestCanonicalActionIDs(t *testing.T) {
 		"main.body.right.query-log.2.1.prevpage":       "main.query-log.prevpage",
 		"main.body.right.query-log.list.item-3-0":      "main.query-log.list.item-3-0",
 		"main.body.right.query-log.list.item-3-0.copy": "main.query-log.list.item-3-0.copy",
+		"main.body.chat.actions.new":                   "main.chat.new",
+		"main.body.chat.composer.body.input":           "main.chat.input",
+		"main.body.chat.messages.suggestions":          "main.chat.suggestions",
+		"main.body.chat.slash.list":                    "main.chat.slash.list",
+		"main.chat.slash.list":                         "main.chat.slash.list",
 	} {
 		if got := canonicalViewID(raw); got != want {
 			t.Errorf("canonicalViewID(%q) = %q, want %q", raw, got, want)
