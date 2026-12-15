@@ -319,7 +319,7 @@ func (h *history) statusText() string {
 	}
 	start := h.page*h.pageSize + 1
 	end := min(start+h.pageSize-1, total)
-	return fmt.Sprintf("%d-%d of %d | page %d/%d", start, end, total, h.page+1, h.pageCount())
+	return fmt.Sprintf("%d-%d of %d · page %d/%d", start, end, total, h.page+1, h.pageCount())
 }
 
 // pager describes the modal's Prev/Next button row: Prev and Next pinned

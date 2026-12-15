@@ -644,9 +644,9 @@ func (p *commandPalette) paletteDraw(canvas uv.ScreenBuffer, width, height int) 
 	}
 
 	// Help line.
-	helpLine := mutedStyle.Render(" / filter | j/k or arrows navigate | enter select | esc close")
+	helpLine := mutedStyle.Render(" / filter · j/k or arrows navigate · enter select · esc close")
 	if p.filtering {
-		helpLine = mutedStyle.Render(" enter/esc stop filtering | backspace erase")
+		helpLine = mutedStyle.Render(" enter/esc stop filtering · backspace erase")
 	}
 	for cy := boxY + 1; cy < boxY+palH-1; cy++ {
 		canvas.SetCell(boxX, cy, &uv.Cell{Content: "│", Width: 1, Style: borderStyle})

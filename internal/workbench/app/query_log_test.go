@@ -482,7 +482,7 @@ func TestQueryLog_summary_reports_session_extrema(t *testing.T) {
 	summary := model.queryLog.component.Summary()
 
 	// Then
-	if got, want := summary, "page 1/1 | fastest 2ms | slowest 15ms"; got != want {
+	if got, want := summary, "page 1/1 · fastest 2ms · slowest 15ms"; got != want {
 		t.Fatalf("query log summary = %q, want %q", got, want)
 	}
 }

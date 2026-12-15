@@ -624,7 +624,7 @@ func TestPager(t *testing.T) {
 
 func TestStatusSplitAndFooterRows(t *testing.T) {
 	m := New()
-	m.Status = "orderdetails | 2,996-3,020 | 7/25 | page 9"
+	m.Status = "orderdetails · 2,996-3,020 · 7/25 · page 9"
 	wide := uikit.Layout{ViewportWidth: 120}
 	narrow := uikit.Layout{ViewportWidth: 60}
 	if m.StatusSplit(wide) {

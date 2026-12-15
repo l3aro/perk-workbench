@@ -70,7 +70,7 @@ func (cv *CellViewer) Update(msg tea.Msg) tea.Cmd {
 func (cv *CellViewer) Content() string {
 	vPct := int(cv.Viewport.ScrollPercent() * 100)
 	hPct := int(cv.Viewport.HorizontalScrollPercent() * 100)
-	return fmt.Sprintf("View %s \u2014 V:%d%% H:%d%% | w wrap | Esc close\n%s",
+	return fmt.Sprintf("View %s \u2014 V:%d%% H:%d%% · w wrap · Esc close\n%s",
 		cv.Column, vPct, hPct, cv.Viewport.View())
 }
 
@@ -174,7 +174,7 @@ func DrawCellViewerBox(canvas uv.ScreenBuffer, cv *CellViewer) {
 	// Last row: footer with bindings left, V%/H% right
 	footerY := cy0 + innerH - 1
 
-	bindings := "w wrap | Esc close"
+	bindings := "w wrap · Esc close"
 	drawConfirmationText(canvas, bindings, cx0+padX, footerY, muted)
 
 	vPct := int(cv.Viewport.ScrollPercent() * 100)

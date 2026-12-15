@@ -267,7 +267,7 @@ func (m Model) Summary() string {
 		fastest = min(fastest, entry.Duration)
 		slowest = max(slowest, entry.Duration)
 	}
-	return fmt.Sprintf("page %d/%d | fastest %s | slowest %s", m.Page+1, m.PageCount(), fastest.Round(time.Microsecond), slowest.Round(time.Microsecond))
+	return fmt.Sprintf("page %d/%d · fastest %s · slowest %s", m.Page+1, m.PageCount(), fastest.Round(time.Microsecond), slowest.Round(time.Microsecond))
 }
 
 // queryLogCell returns the raw value of one table cell.

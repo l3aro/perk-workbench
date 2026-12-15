@@ -1547,7 +1547,7 @@ func (v *viewer) logSummary(pages int) string {
 			slowest = duration
 		}
 	}
-	return fmt.Sprintf("%s | fastest %s | slowest %s", summary, fastest.Round(time.Microsecond), slowest.Round(time.Microsecond))
+	return fmt.Sprintf("%s · fastest %s · slowest %s", summary, fastest.Round(time.Microsecond), slowest.Round(time.Microsecond))
 }
 
 // queryLogTable renders the current log page as the TUI's table: time,
@@ -2898,7 +2898,7 @@ func (v *viewer) statusDock() tern.Nodes {
 	}
 	if v.snapshot.Product != "" {
 		if len(left) > 0 {
-			left = append(left, ui.Span{T: "  |  ", S: "muted"})
+			left = append(left, ui.Span{T: "  ·  ", S: "muted"})
 		}
 		left = append(left, ui.Span{T: strings.TrimSpace(v.snapshot.Product + " " + v.snapshot.Version), S: "muted"})
 	}
@@ -3866,8 +3866,8 @@ func (v *viewer) browseContent() el.Div {
 					PagePrev: v.browseOffset > 0,
 					PageNext: v.browseMore,
 					Pager:    true,
-					Hint:     "/ filter | r reset | s sort column",
-					Status:   fmt.Sprintf("%s | %d-%d | %d/%d | page %d", v.browseItem.Name, first, last, position, rows, v.browseOffset/v.browseLimitValue()+1),
+					Hint:     "/ filter · r reset · s sort column",
+					Status:   fmt.Sprintf("%s · %d-%d · %d/%d · page %d", v.browseItem.Name, first, last, position, rows, v.browseOffset/v.browseLimitValue()+1),
 				}))
 		} else {
 			content.Children = append(content.Children, ui.Text{Text: "No rows"})

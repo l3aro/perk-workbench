@@ -42,7 +42,7 @@ func (m Model) objectsView(layout uikit.Layout) string {
 
 // ObjectsStatusHints is the keyboard-hint segment of the object-list
 // status line; the object count is the other segment.
-const ObjectsStatusHints = "enter open | , context menu"
+const ObjectsStatusHints = "enter open · , context menu"
 
 // ObjectsStatusLine renders the object-list status line: the keyboard
 // hints on the left, the object count on the right. Both segments are
@@ -97,7 +97,7 @@ func viewportSlice(view string, offset int, layout uikit.Layout) string {
 
 // StatusHints is the keyboard-hint segment of the browse status line; the
 // row-range summary (Status) is the other segment.
-const StatusHints = "/ filter | r reset | s sort column"
+const StatusHints = "/ filter · r reset · s sort column"
 
 // StatusSplit reports whether the browse status line renders on two
 // lines: the keyboard hints on the first, the row-range summary

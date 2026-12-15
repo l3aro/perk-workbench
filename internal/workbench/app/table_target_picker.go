@@ -72,6 +72,6 @@ func (p *tableTargetPicker) content(m Model) string {
 		content.WriteString(prefix + label + "\n")
 	}
 	content.WriteString("\n")
-	content.WriteString(mutedStyle.Render(" j/k or arrows select | enter set | esc cancel"))
+	content.WriteString(mutedStyle.Render(" j/k or arrows select · enter set · esc cancel"))
 	return content.String()
 }

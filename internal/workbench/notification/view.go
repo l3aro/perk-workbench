@@ -203,7 +203,7 @@ func drawHistory(canvas uv.ScreenBuffer, h *history, layout uikit.Layout) {
 	b.WriteString(lipgloss.NewStyle().
 		Foreground(lipgloss.Color(uikit.ColorMuted)).
 		Background(lipgloss.Color(uikit.ColorPanel)).
-		Render(ansi.Truncate("h/j/k/l move | s sort | / filter | y copy | v view | n/p page | esc close", max(innerW-2, 1), "…")))
+		Render(ansi.Truncate("h/j/k/l move · s sort · / filter · y copy · v view · n/p page · esc close", max(innerW-2, 1), "…")))
 	// Width is the physical box width in lipgloss v2 (content is wrapped
 	// at Width-frame), so Width(boxW) leaves exactly innerW cells for the
 	// content lines.

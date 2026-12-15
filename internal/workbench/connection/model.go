@@ -166,5 +166,5 @@ func (m Model) RecentPaneView(filterRow string, width int) string {
 	if filterRow != "" {
 		body = filterRow + "\n" + body
 	}
-	return body + "\n" + chrome.PaneStatus("a add | e edit | d delete | / filter", "", max(width-6, 0))
+	return body + "\n" + chrome.PaneStatus("a add · e edit · d delete · / filter", "", max(width-6, 0))
 }

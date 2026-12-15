@@ -604,7 +604,7 @@ func ColsHint(columns []table.Column, viewportWidth int) string {
 	if totalWidth <= viewportWidth {
 		return ""
 	}
-	return fmt.Sprintf(" | %d cols", len(columns))
+	return fmt.Sprintf(" · %d cols", len(columns))
 }
 
 // Clamp bounds v to [lo, hi].

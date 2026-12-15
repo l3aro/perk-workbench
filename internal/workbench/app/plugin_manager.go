@@ -565,7 +565,7 @@ func pluginManagerMenuContent(manager *pluginManager) string {
 		content.WriteString(prefix + label + "\n")
 	}
 	content.WriteString("\n")
-	content.WriteString(mutedStyle.Render(" j/k or arrows navigate | enter select | esc close"))
+	content.WriteString(mutedStyle.Render(" j/k or arrows navigate · enter select · esc close"))
 	return content.String()
 }
 

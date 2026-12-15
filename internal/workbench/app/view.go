@@ -658,7 +658,7 @@ func (m Model) footer() string {
 			quitKey := m.keybindings.DisplayKey("app.quit")
 			parts = append(parts, chrome.FormatFooterKey(quitKey)+" quit")
 		}
-		return safeText(strings.Join(parts, " | "))
+		return safeText(strings.Join(parts, " · "))
 	}
 	if m.State == stateReady {
 		parts := []string{}
@@ -676,7 +676,7 @@ func (m Model) footer() string {
 			quitKey := m.keybindings.DisplayKey("app.quit_dialog")
 			parts = append(parts, chrome.FormatFooterKey(quitKey)+" quit")
 		}
-		return safeText(strings.Join(parts, " | "))
+		return safeText(strings.Join(parts, " · "))
 	}
 	if !m.noQuit {
 		quitKey := m.keybindings.DisplayKey("app.quit")

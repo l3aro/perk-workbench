@@ -365,7 +365,7 @@ func TestHistory_paginationAndButtons(t *testing.T) {
 	if h.pageSize != 12 {
 		t.Fatalf("page size = %d, want 12 at height 24", h.pageSize)
 	}
-	if got := h.statusText(); got != "1-12 of 25 | page 1/3" {
+	if got := h.statusText(); got != "1-12 of 25 · page 1/3" {
 		t.Fatalf("status = %q, want the first page summary", got)
 	}
 	if pager := h.pager(); pager.PrevEnabled || !pager.NextEnabled {
@@ -374,7 +374,7 @@ func TestHistory_paginationAndButtons(t *testing.T) {
 
 	// n pages forward, p back, both keeping the cursor row.
 	h.handleKey(tea.KeyPressMsg{Code: 'n', Text: "n"})
-	if h.page != 1 || h.statusText() != "13-24 of 25 | page 2/3" {
+	if h.page != 1 || h.statusText() != "13-24 of 25 · page 2/3" {
 		t.Fatalf("after n: page = %d, status = %q", h.page, h.statusText())
 	}
 	h.handleKey(tea.KeyPressMsg{Code: 'p', Text: "p"})
@@ -397,7 +397,7 @@ func TestHistory_paginationAndButtons(t *testing.T) {
 	// The last page shows the remainder and disables Next.
 	h.handleKey(tea.KeyPressMsg{Code: 'n', Text: "n"})
 	h.handleKey(tea.KeyPressMsg{Code: 'n', Text: "n"})
-	if h.page != 2 || h.statusText() != "25-25 of 25 | page 3/3" {
+	if h.page != 2 || h.statusText() != "25-25 of 25 · page 3/3" {
 		t.Fatalf("on last page: page = %d, status = %q", h.page, h.statusText())
 	}
 	if pager := h.pager(); !pager.PrevEnabled || pager.NextEnabled {

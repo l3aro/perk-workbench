@@ -106,10 +106,10 @@ func (m *Model) setResults(result sharedsql.Result) {
 	if result.RowsAffected == 1 {
 		affectedLabel = "row"
 	}
-	m.queryLog.resultsStatus = fmt.Sprintf("%d %s | %d %s affected | %s", len(rows), rowLabel, result.RowsAffected, affectedLabel, result.Duration)
+	m.queryLog.resultsStatus = fmt.Sprintf("%d %s · %d %s affected · %s", len(rows), rowLabel, result.RowsAffected, affectedLabel, result.Duration)
 	m.queryLog.resultsStatus += colsHint(m.queryLog.results.Columns(), m.layout.tableViewportWidth)
 	if result.Truncated {
-		m.queryLog.resultsStatus += " | truncated"
+		m.queryLog.resultsStatus += " · truncated"
 	}
 	m.setStatus("")
 }
@@ -545,7 +545,7 @@ func (m Model) updateBrowse(message browseTableMsg) (tea.Model, tea.Cmd) {
 // record range shown on the page, the selected row's position within the
 // page, and the page number.
 func browseStatusText(table string, start, end, position, rows, page int) string {
-	return fmt.Sprintf("%s | %s-%s | %s/%s | page %s",
+	return fmt.Sprintf("%s · %s-%s · %s/%s · page %s",
 		safeText(table),
 		humanize.Comma(int64(start)),
 		humanize.Comma(int64(end)),
@@ -567,7 +567,7 @@ func browsePosition(cursor, rows int) int {
 
 // refreshBrowseStatus recomputes the browse status from the current
 // cursor, page, and loaded rows. Every browse cursor move must call it so
-// the "index/total | page N" position stays accurate.
+// the "index/total · page N" position stays accurate.
 func (m *Model) refreshBrowseStatus() {
 	rows := len(m.browse.component.Result.Rows)
 	pageSize := m.browse.component.Settings.PageSize(m.browse.component.PageSize)

@@ -408,10 +408,10 @@ func (f FilterForm) View() string {
 			operator = f.OperatorOptions()[f.OperatorIndex]
 		}
 		if operator == sharedsql.BrowseFilterPattern || operator == sharedsql.BrowseFilterNotPattern {
-			hint = " | PATTERN: * any, ? one char"
+			hint = " · PATTERN: * any, ? one char"
 		}
 	}
-	lines = append(lines, uikit.CropTableLine(fmt.Sprintf("%s | i edit | r reset | F5/Ctrl+S apply | Esc cancel%s", mode, hint), 0, f.Width))
+	lines = append(lines, uikit.CropTableLine(fmt.Sprintf("%s · i edit · r reset · F5/Ctrl+S apply · Esc cancel%s", mode, hint), 0, f.Width))
 	return strings.Join(lines, "\n")
 }
 

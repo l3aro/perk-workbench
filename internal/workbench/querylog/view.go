@@ -54,7 +54,7 @@ func (m Model) Draw(canvas uv.ScreenBuffer, layout uikit.Layout) {
 	b.WriteString("  Message:  ")
 	b.WriteString(ansi.Wordwrap(uikit.SafeText(chrome.DetailValue(d.Message)), innerW-14, " "))
 	b.WriteString(advisoryBlock(*d, innerW))
-	b.WriteString("\n  y copy | e explain | enter/esc close")
+	b.WriteString("\n  y copy · e explain · enter/esc close")
 
 	dialogBg := uv.Cell{Content: " ", Width: 1, Style: uv.Style{Bg: chrome.ParseHex(uikit.ColorPanel)}}
 	canvas.FillArea(&dialogBg, image.Rect(1, 1, layout.Width-1, layout.Height-1))

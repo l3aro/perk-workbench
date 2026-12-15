@@ -230,7 +230,7 @@ func TestBrowse_status_shows_position_within_page(t *testing.T) {
 	model = updated.(Model)
 
 	// Then
-	if got, want := model.browse.component.Status, "projects | 26-50 | 7/25 | page 2"; got != want {
+	if got, want := model.browse.component.Status, "projects · 26-50 · 7/25 · page 2"; got != want {
 		t.Fatalf("browse status = %q, want %q", got, want)
 	}
 }
@@ -247,7 +247,7 @@ func TestBrowse_status_fresh_load_reports_first_position(t *testing.T) {
 	model = updated.(Model)
 
 	// Then — the position never reads 0 of N on a nonempty page.
-	if got, want := model.browse.component.Status, "projects | 1-25 | 1/25 | page 1"; got != want {
+	if got, want := model.browse.component.Status, "projects · 1-25 · 1/25 · page 1"; got != want {
 		t.Fatalf("browse status = %q, want %q", got, want)
 	}
 }
@@ -262,7 +262,7 @@ func TestBrowse_status_empty_page_reports_zero_position(t *testing.T) {
 	model = updated.(Model)
 
 	// Then
-	if got, want := model.browse.component.Status, "projects | 0-50 | 0/0 | page 3"; got != want {
+	if got, want := model.browse.component.Status, "projects · 0-50 · 0/0 · page 3"; got != want {
 		t.Fatalf("browse status = %q, want %q", got, want)
 	}
 }

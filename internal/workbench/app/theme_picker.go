@@ -45,6 +45,6 @@ func (p *themePicker) content() string {
 		content.WriteString(prefix + label + "\n")
 	}
 	content.WriteString("\n")
-	content.WriteString(mutedStyle.Render(" j/k or arrows preview | enter select | esc cancel"))
+	content.WriteString(mutedStyle.Render(" j/k or arrows preview · enter select · esc cancel"))
 	return content.String()
 }

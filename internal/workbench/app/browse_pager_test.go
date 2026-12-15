@@ -381,21 +381,21 @@ func TestQueryLog_horizontalWheelTravelsCells(t *testing.T) {
 func TestBrowse_status_followsCursorMoves(t *testing.T) {
 	model := readyBrowseModel(t)
 	model = resizeModel(model, 140, 24) // wheel handling needs a sized model
-	if got, want := model.browse.component.Status, "items | 1-2 | 1/2 | page 1"; got != want {
+	if got, want := model.browse.component.Status, "items · 1-2 · 1/2 · page 1"; got != want {
 		t.Fatalf("browse status = %q, want %q", got, want)
 	}
 
 	// j moves down: the position in the status follows the cursor.
 	updated, _ := model.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 	model = updated.(Model)
-	if got, want := model.browse.component.Status, "items | 1-2 | 2/2 | page 1"; got != want {
+	if got, want := model.browse.component.Status, "items · 1-2 · 2/2 · page 1"; got != want {
 		t.Fatalf("browse status after j = %q, want %q", got, want)
 	}
 
 	// Mouse wheel up moves back.
 	updated, _ = model.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
 	model = updated.(Model)
-	if got, want := model.browse.component.Status, "items | 1-2 | 1/2 | page 1"; got != want {
+	if got, want := model.browse.component.Status, "items · 1-2 · 1/2 · page 1"; got != want {
 		t.Fatalf("browse status after wheel = %q, want %q", got, want)
 	}
 }
@@ -404,7 +404,7 @@ func TestBrowsePager_longSummarySplitsUntilWideEnough(t *testing.T) {
 	model := readyBrowseModel(t)
 	model.BrowsePage = 1
 	model.browse.component.Result.HasMore = true
-	model.browse.component.Status = "orderdetails | 2,996-3,020 | 7/25 | page 9"
+	model.browse.component.Status = "orderdetails · 2,996-3,020 · 7/25 · page 9"
 
 	// A long summary never fits beside the hints until the viewport is
 	// wide enough for both in full.
@@ -417,7 +417,7 @@ func TestBrowsePager_longSummarySplitsUntilWideEnough(t *testing.T) {
 		if len(lines) != 2 {
 			t.Fatalf("status at width %d = %q, want two lines", width, model.browseStatusLine())
 		}
-		if stripped := ansi.Strip(lines[1]); !strings.Contains(stripped, "orderdetails | 2,996-3,020 | 7/25 | page 9") {
+		if stripped := ansi.Strip(lines[1]); !strings.Contains(stripped, "orderdetails · 2,996-3,020 · 7/25 · page 9") {
 			t.Fatalf("second line at width %d = %q, want the full summary", width, stripped)
 		}
 	}
@@ -433,7 +433,7 @@ func TestBrowsePager_longSummarySplitsUntilWideEnough(t *testing.T) {
 		if strings.Contains(status, "\n") {
 			t.Fatalf("status at width %d = %q, want a single line", width, status)
 		}
-		if !strings.Contains(ansi.Strip(status), "orderdetails | 2,996-3,020 | 7/25 | page 9") {
+		if !strings.Contains(ansi.Strip(status), "orderdetails · 2,996-3,020 · 7/25 · page 9") {
 			t.Fatalf("status at width %d = %q, want the full summary", width, status)
 		}
 	}

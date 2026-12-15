@@ -742,12 +742,12 @@ func (m *Model) ApplyTableFilter(tab core.Tab) {
 // TableFilterStatus renders the tab's table filter status line.
 func (m Model) TableFilterStatus(tab core.Tab) string {
 	if m.Structure.TableFiltering && m.Structure.TableFilterTab == tab {
-		return m.Structure.TableFilterInput.View() + " | enter/esc done"
+		return m.Structure.TableFilterInput.View() + " · enter/esc done"
 	}
 	if query := m.TableFilterValue(tab); query != "" {
-		return "/ filter | r reset | " + query
+		return "/ filter · r reset · " + query
 	}
-	return "/ filter | r reset"
+	return "/ filter · r reset"
 }
 
 // SelectedColumn returns the structure column at the table cursor.

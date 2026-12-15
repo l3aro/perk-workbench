@@ -328,7 +328,7 @@ func indexIcons(indexes []sharedsql.IndexKind) string {
 			icons = append(icons, regularIndexStyle.Render(iconRegular+" IX"))
 		}
 	}
-	return strings.Join(icons, " | ")
+	return strings.Join(icons, " · ")
 }
 
 // commitTheme applies a theme and persists the choice to config.json so it

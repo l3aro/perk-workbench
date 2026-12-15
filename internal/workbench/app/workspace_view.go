@@ -254,9 +254,9 @@ func (m *Model) setWorkspaceViewResult(result sharedsql.Result) {
 	m.workspace.table.SetCursor(0)
 	m.workspace.table.Focus()
 	m.workspace.selectedColumn, m.workspace.offset = 0, 0
-	m.workspace.status = fmt.Sprintf("%d rows | %s", len(rows), result.Duration)
+	m.workspace.status = fmt.Sprintf("%d rows · %s", len(rows), result.Duration)
 	if result.Truncated {
-		m.workspace.status += " | truncated"
+		m.workspace.status += " · truncated"
 	}
 	m.workspace.status += colsHint(m.workspace.table.Columns(), m.layout.tableViewportWidth)
 }
