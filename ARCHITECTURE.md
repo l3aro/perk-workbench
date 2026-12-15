@@ -489,14 +489,14 @@ flowchart LR
 |---|---|---|
 | `sql_read` | always | Read-only query (SELECT/EXPLAIN/SHOW/PRAGMA/DESCRIBE); returns ≤500 rows, ≤40 chars/cell |
 | `get_connection_info` | always | Product/version/user/database/session/host per backend |
-| `get_visible_results` | `/share-results` | Current SQL results table |
+| `get_visible_results` | `/share on` | Current SQL results table |
 | `sql_write` | not read-only | Exactly one write/DDL statement; requires user confirmation (unless `/yolo on`) |
 
 ### 11.4 Slash commands
 
 `/new` (fresh conversation), `/history` (pick a saved conversation),
-`/yolo on` / `/yolo off` (skip write confirmations), `/share-results` /
-`/unshare-results` (expose visible results to the assistant).
+`/yolo on` / `/yolo off` (skip write confirmations), `/share on` / `/share off`
+(expose visible results to the assistant).
 
 ### 11.5 Conversation history
 

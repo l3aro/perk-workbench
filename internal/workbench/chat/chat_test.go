@@ -82,32 +82,35 @@ func TestResultsContext_rendersRowsWithNulls(t *testing.T) {
 	}
 }
 
-func TestCommands_stateAware(t *testing.T) {
+func TestCommands_parameterizedToggles(t *testing.T) {
 	cm := New()
-	cm.YoloWrites = true
-	cm.ShareResults = true
 	labels := make([]string, 0, 4)
-	var yoloArgs []string
+	argsByCommand := map[string][]string{}
 	for _, item := range cm.Commands() {
 		labels = append(labels, item.Label)
-		if item.Label == "/yolo" {
-			for _, arg := range item.Args {
-				yoloArgs = append(yoloArgs, arg.Label)
-			}
+		for _, arg := range item.Args {
+			argsByCommand[item.Label] = append(argsByCommand[item.Label], arg.Label)
 		}
 	}
-	for _, want := range []string{"/new", "/history", "/yolo", "/unshare-results"} {
+	for _, want := range []string{"/new", "/history", "/yolo", "/share"} {
 		if !contains(labels, want) {
 			t.Fatalf("commands = %v, want %q", labels, want)
 		}
 	}
-	for _, want := range []string{"/yolo on", "/yolo off"} {
-		if !contains(yoloArgs, want) {
-			t.Fatalf("yolo args = %v, want %q", yoloArgs, want)
+	for command, wantArgs := range map[string][]string{
+		"/yolo":  {"/yolo on", "/yolo off"},
+		"/share": {"/share on", "/share off"},
+	} {
+		for _, want := range wantArgs {
+			if !contains(argsByCommand[command], want) {
+				t.Fatalf("%s args = %v, want %q", command, argsByCommand[command], want)
+			}
 		}
 	}
-	if contains(labels, "/yolo-on") || contains(labels, "/yolo-off") || contains(labels, "/share-results") {
-		t.Fatalf("commands = %v, want no stale toggle commands", labels)
+	for _, stale := range []string{"/yolo-on", "/yolo-off", "/share-results", "/unshare-results"} {
+		if contains(labels, stale) {
+			t.Fatalf("commands = %v, want no stale command %q", labels, stale)
+		}
 	}
 }
 

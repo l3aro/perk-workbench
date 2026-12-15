@@ -15,6 +15,7 @@ RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY protocol/ ./protocol/
+COPY third_party/ ./third_party/
 # The frontend bundles are generated (not committed); produce them in a Node
 # stage and hand the dist into the Go build so go:embed sees them.
 COPY --from=frontend-build /src/internal/site/assets/dist ./internal/site/assets/dist

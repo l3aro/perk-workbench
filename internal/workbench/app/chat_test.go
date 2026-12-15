@@ -590,7 +590,7 @@ func TestChat_completionArrowNavigation(t *testing.T) {
 	// Tab accepts the selected item, not the first one.
 	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	model = updated.(Model)
-	want := "/share-results"
+	want := "/share "
 	if got := model.chat.component.Input.Value(); got != want {
 		t.Fatalf("input = %q, want %q", got, want)
 	}
@@ -1001,7 +1001,7 @@ func TestChat_shareResultsTool(t *testing.T) {
 	}
 
 	// Sharing on via the AI slash command: the tool appears and returns the rows.
-	model.chat.component.Input.SetValue("/share-results")
+	model.chat.component.Input.SetValue("/share on")
 	updated, _ := model.Update(tea.KeyPressMsg{Code: 'i'})
 	model = updated.(Model)
 	updated, command := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -1019,7 +1019,7 @@ func TestChat_shareResultsTool(t *testing.T) {
 	}
 
 	// Sharing off again: the tool disappears.
-	model.chat.component.Input.SetValue("/unshare-results")
+	model.chat.component.Input.SetValue("/share off")
 	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = updated.(Model)
 	if model.chat.component.ShareResults {
@@ -1082,7 +1082,7 @@ func TestChat_shareResultsToollessProvider(t *testing.T) {
 	model.queryLog.results.SetRows([]table.Row{{"1", "alice"}})
 
 	// Enable sharing via the AI slash command.
-	model.chat.component.Input.SetValue("/share-results")
+	model.chat.component.Input.SetValue("/share on")
 	updated, _ := model.Update(tea.KeyPressMsg{Code: 'i'})
 	model = updated.(Model)
 	updated, command := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})

@@ -618,8 +618,6 @@ func (m Model) ternChatSnapshot() ternview.ChatSnapshot {
 		Enabled:       component.Enabled,
 		ActiveID:      component.ActiveID,
 		PromptHistory: append([]string(nil), component.PromptHistory...),
-		YoloWrites:    component.YoloWrites,
-		ShareResults:  component.ShareResults,
 	}
 	if m.chat.nativeDrafts != nil {
 		snapshot.Drafts = make(map[string]string, len(m.chat.nativeDrafts))

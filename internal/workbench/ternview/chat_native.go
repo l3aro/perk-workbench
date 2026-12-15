@@ -36,8 +36,6 @@ type ChatSnapshot struct {
 	Selecting               bool
 	Approval                *ChatApproval
 	Error                   string
-	YoloWrites              bool
-	ShareResults            bool
 }
 
 type ChatMessage struct{ Role, Content string }
@@ -88,11 +86,6 @@ type nativeChatSlashCommand struct {
 }
 
 func (v *viewer) chatSlashSpecs() []nativeChatSlashSpec {
-	chat := v.snapshot.Chat
-	share, shareDetail := "/share-results", "Share visible results with the assistant"
-	if chat.ShareResults {
-		share, shareDetail = "/unshare-results", "Stop sharing visible results"
-	}
 	return []nativeChatSlashSpec{
 		{Label: "/new", Detail: "Start a fresh conversation", Icon: ui.IconPlus},
 		{Label: "/history", Detail: "Pick a saved conversation", Icon: ui.IconHistory},
@@ -103,7 +96,13 @@ func (v *viewer) chatSlashSpecs() []nativeChatSlashSpec {
 				{Value: "off", Detail: "Require confirmation for assistant writes"},
 			},
 		},
-		{Label: share, Detail: shareDetail, Icon: ui.IconShare},
+		{
+			Label: "/share", Detail: "Set visible result sharing: on or off", Icon: ui.IconShare,
+			Args: []nativeChatSlashArg{
+				{Value: "on", Detail: "Share visible results with the assistant"},
+				{Value: "off", Detail: "Stop sharing visible results"},
+			},
+		},
 	}
 }
 

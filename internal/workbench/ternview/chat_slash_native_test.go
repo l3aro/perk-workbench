@@ -29,7 +29,7 @@ func TestNativeChatSlashMenuShowsFiltersSelectsAndAccepts(t *testing.T) {
 	if len(list.Children) != 4 {
 		t.Fatalf("slash commands = %d, want 4", len(list.Children))
 	}
-	for i, want := range []string{"/new", "/history", "/yolo", "/share-results"} {
+	for i, want := range []string{"/new", "/history", "/yolo", "/share"} {
 		item, ok := list.Children[i].(ui.Item)
 		if !ok {
 			t.Fatalf("item %d type = %T", i, list.Children[i])
@@ -127,17 +127,6 @@ func TestNativeChatSlashMenuShowsFiltersSelectsAndAccepts(t *testing.T) {
 		t.Fatal("slash menu stayed visible after pointer select")
 	}
 
-	// State-aware commands come from the snapshot.
-	chat.YoloWrites, chat.ShareResults = true, true
-	v.updateSnapshot(Snapshot{Chat: chat, ChatRequest: callback})
-	v.input(ctx, nil, &tern.Edit{ID: "main.chat.input", Len: len("/history"), From: 0, To: len("/history"), Text: "/", Cursor: 1})
-	list = slashMenuList(t, mustSlashMenu(t, v))
-	if got := list.Children[2].(ui.Item).Label.String(); got != "/yolo" {
-		t.Fatalf("yolo command = %q, want /yolo", got)
-	}
-	if got := list.Children[3].(ui.Item).Label.String(); got != "/unshare-results" {
-		t.Fatalf("share command = %q, want /unshare-results", got)
-	}
 }
 
 func TestNativeChatSlashYoloArguments(t *testing.T) {
@@ -192,6 +181,46 @@ func TestNativeChatSlashYoloArguments(t *testing.T) {
 	list = slashMenuList(t, mustSlashMenu(t, v))
 	if len(list.Children) != 1 || list.Children[0].(ui.Item).Label.String() != "/yolo on" {
 		t.Fatalf("exact argument filter = %#v, want /yolo on", list.Children)
+	}
+}
+
+func TestNativeChatSlashShareArguments(t *testing.T) {
+	ctx := context.Background()
+	var requests []ChatRequest
+	callback := func(_ context.Context, request ChatRequest) { requests = append(requests, request) }
+	v := newViewer(Snapshot{Chat: ChatSnapshot{Enabled: true, ActiveID: "conv"}, ChatRequest: callback})
+	v.openChat()
+	v.input(ctx, nil, &tern.Edit{ID: "main.chat.input", Len: 0, Text: "/", Cursor: 1})
+	v.input(ctx, nil, &tern.Edit{ID: "main.chat.input", Len: 1, From: 1, To: 1, Text: "share", Cursor: 6})
+	list := slashMenuList(t, mustSlashMenu(t, v))
+	if len(list.Children) != 1 || list.Children[0].(ui.Item).Label.String() != "/share" {
+		t.Fatalf("filtered share command = %#v", list.Children)
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "enter"}); !changed || string(v.chatDraft) != "/share " {
+		t.Fatalf("Enter on /share draft = %q, changed=%t", string(v.chatDraft), changed)
+	}
+	list = slashMenuList(t, mustSlashMenu(t, v))
+	if len(list.Children) != 2 || list.Children[0].(ui.Item).Label.String() != "/share on" || list.Children[1].(ui.Item).Label.String() != "/share off" {
+		t.Fatalf("share arguments = %#v", list.Children)
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "tab"}); !changed || string(v.chatDraft) != "/share on" {
+		t.Fatalf("Tab selected share argument draft = %q, changed=%t", string(v.chatDraft), changed)
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "enter"}); !changed {
+		t.Fatal("Enter on accepted /share on was ignored")
+	}
+	sentOn := false
+	for _, request := range requests {
+		if request.Action != "send" {
+			continue
+		}
+		sentOn = true
+		if request.Text != "/share on" {
+			t.Fatalf("sent text = %q, want /share on", request.Text)
+		}
+	}
+	if !sentOn {
+		t.Fatal("Enter on /share on sent no request")
 	}
 }
 

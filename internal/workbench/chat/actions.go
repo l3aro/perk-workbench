@@ -35,22 +35,26 @@ func (cm *Model) StartChat(ctx Context) (Model, Event, tea.Cmd) {
 			return *cm, StatusChanged{Text: "AI writes: off"}, nil
 		}
 	}
+	if len(fields) == 2 && fields[0] == "/share" {
+		switch fields[1] {
+		case "on":
+			cm.ShareResults = true
+			cm.Input.Reset()
+			cm.Completion = Completion{}
+			return *cm, StatusChanged{Text: "AI result sharing: on"}, nil
+		case "off":
+			cm.ShareResults = false
+			cm.Input.Reset()
+			cm.Completion = Completion{}
+			return *cm, StatusChanged{Text: "AI result sharing: off"}, nil
+		}
+	}
 	switch strings.ToLower(prompt) {
 	case "/new":
 		cm.NewConversation()
 		return *cm, StatusChanged{Text: "new conversation"}, nil
 	case "/history":
 		return *cm, nil, cm.LoadHistory(ctx)
-	case "/share-results":
-		cm.ShareResults = true
-		cm.Input.Reset()
-		cm.Completion = Completion{}
-		return *cm, StatusChanged{Text: "AI result sharing: on"}, nil
-	case "/unshare-results":
-		cm.ShareResults = false
-		cm.Input.Reset()
-		cm.Completion = Completion{}
-		return *cm, StatusChanged{Text: "AI result sharing: off"}, nil
 	}
 	if cm.Client == nil {
 		return *cm, StatusChanged{Text: "AI is not configured"}, nil
@@ -629,10 +633,9 @@ func (cm *Model) AcceptChatCompletion() {
 }
 
 // Commands returns the slash-command completion candidates. Commands with
-// arguments expose their argument completions as Args; the result-sharing
-// suggestion stays state-aware.
+// arguments expose their argument completions as Args.
 func (cm Model) Commands() []CompletionItem {
-	commands := []CompletionItem{
+	return []CompletionItem{
 		{Label: "/new", InsertText: "/new", Kind: "command", Detail: "start a fresh conversation"},
 		{Label: "/history", InsertText: "/history", Kind: "command", Detail: "pick a saved conversation"},
 		{
@@ -642,10 +645,12 @@ func (cm Model) Commands() []CompletionItem {
 				{Label: "/yolo off", InsertText: "/yolo off", Kind: "command", Detail: "require confirmation for assistant writes"},
 			},
 		},
+		{
+			Label: "/share", InsertText: "/share ", Kind: "command", Detail: "set visible result sharing: on or off",
+			Args: []CompletionItem{
+				{Label: "/share on", InsertText: "/share on", Kind: "command", Detail: "share visible results with the assistant"},
+				{Label: "/share off", InsertText: "/share off", Kind: "command", Detail: "stop sharing visible results"},
+			},
+		},
 	}
-	share := "/unshare-results"
-	if !cm.ShareResults {
-		share = "/share-results"
-	}
-	return append(commands, CompletionItem{Label: share, InsertText: share, Kind: "command", Detail: "share the visible results with the assistant"})
 }

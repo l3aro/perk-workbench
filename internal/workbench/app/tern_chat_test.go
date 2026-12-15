@@ -53,16 +53,6 @@ func TestNativeChatStreamAndCancel(t *testing.T) {
 	_ = cmd
 }
 
-func TestNativeChatSnapshotExposesSlashCommandState(t *testing.T) {
-	m := nativeChatModel(t, fakeChatClient{})
-	m.chat.component.YoloWrites = true
-	m.chat.component.ShareResults = true
-	snapshot := m.ternChatSnapshot()
-	if !snapshot.YoloWrites || !snapshot.ShareResults {
-		t.Fatalf("slash state snapshot = %+v", snapshot)
-	}
-}
-
 func TestNativeChatRejectedSendKeepsDraft(t *testing.T) {
 	m := nativeChatModel(t, fakeChatClient{})
 	m, _ = nativeChatAction(m, 7, ternview.ChatRequest{Action: "draft", Text: "keep me"})

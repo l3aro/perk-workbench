@@ -119,17 +119,17 @@ Each context snapshot can include the following:
 | Schema | Schema objects |
 | Editor | Current editor SQL |
 | Failure | Last failed query and its error |
-| Results | Tool-capable agents receive visible results only after `/share-results`; providers without tools receive visible results in request context |
+| Results | Tool-capable agents receive visible results only after `/share on`; providers without tools receive visible results in request context |
 | Snapshot size | Capped at 12,000 runes (an implementation limit) |
 
-For tool-capable agents, use `/share-results` when the visible result set is relevant, then `/unshare-results` to remove the optional results tool. Providers without tool support receive visible results in their request context when rows are present.
+For tool-capable agents, use `/share on` when the visible result set is relevant, then `/share off` to remove the optional results tool. Providers without tool support receive visible results in their request context when rows are present.
 
 ### Tools and safety
 
 | Connection or setting | Available tools | Write behavior |
 | --- | --- | --- |
 | Any connection | `sql_read` and connection information | Read context only |
-| Results shared | Visible results are available in addition to the always-available tools | Sharing is controlled by `/share-results` and `/unshare-results` |
+| Results shared | Visible results are available in addition to the always-available tools | Sharing is controlled by `/share on` and `/share off` |
 | Read-only connection | Read tools only | `sql_write` is not exposed |
 | Writable connection | Read tools, plus `sql_write` for one write or DDL operation | A write normally requires explicit confirmation |
 | `/yolo on` | The same eligible tools | Skips write confirmation and visibly marks YOLO |
@@ -181,6 +181,5 @@ Routing selects an agent; it does not bypass connection permissions or write con
 | Apply generated SQL | <kbd>Ctrl</kbd>+<kbd>A</kbd> | Places the latest generated SQL in the editor; does not execute it |
 | Start a new chat | `/new` | Starts a new chat |
 | Open chat history | `/history` | Opens chat history |
-| Share visible results | `/share-results` | Enables visible result sharing |
-| Stop sharing results | `/unshare-results` | Disables visible result sharing |
+| Toggle result sharing | `/share on`, `/share off` | Enables or disables visible result sharing |
 | Toggle confirmation bypass | `/yolo on`, `/yolo off` | Enables or disables YOLO mode |
