@@ -672,22 +672,29 @@ func TestLoad_queryLanguageNormalization(t *testing.T) {
 // TestProxy_dynamicWrappers: capability-gated wrappers preserve
 // optional-interface discovery exactly as advertised.
 func TestProxy_dynamicWrappers(t *testing.T) {
+	workspace := `{"standard_tabs":["columns"],"custom_views":[{"id":"keys","label":"Keys","scopes":["database","table"]}]}`
 	for _, test := range []struct {
 		name          string
 		rowWriter     string
 		document      string
+		workspace     string
 		wantRowWriter bool
 		wantDocument  bool
+		wantWorkspace bool
 	}{
 		{name: "row writer only", rowWriter: "1", wantRowWriter: true},
 		{name: "document only", document: "1", wantDocument: true},
 		{name: "both", rowWriter: "1", document: "1", wantRowWriter: true, wantDocument: true},
 		{name: "neither"},
+		{name: "document with workspace", document: "1", workspace: workspace, wantDocument: true, wantWorkspace: true},
+		{name: "row writer with workspace", rowWriter: "1", workspace: workspace, wantRowWriter: true, wantWorkspace: true},
+		{name: "both with workspace", rowWriter: "1", document: "1", workspace: workspace, wantRowWriter: true, wantDocument: true, wantWorkspace: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("PERK_PLUGIN_HELPER", "1")
 			t.Setenv("PERK_PLUGIN_ROW_WRITER", test.rowWriter)
 			t.Setenv("PERK_PLUGIN_DOCUMENT", test.document)
+			setEnv(t, "PERK_PLUGIN_WORKSPACE", test.workspace)
 			executable, err := os.Executable()
 			if err != nil {
 				t.Fatal(err)
@@ -718,6 +725,23 @@ func TestProxy_dynamicWrappers(t *testing.T) {
 			}
 			if _, ok := service.(sharedsql.DocumentWriter); ok != test.wantDocument {
 				t.Fatalf("DocumentWriter = %t, want %t", ok, test.wantDocument)
+			}
+
+			workspaceProvider, ok := service.(sharedsql.WorkspaceViewProvider)
+			if ok != test.wantWorkspace {
+				t.Fatalf("WorkspaceViewProvider = %t, want %t", ok, test.wantWorkspace)
+			}
+			if ok {
+				result, err := workspaceProvider.WorkspaceView(context.Background(), sharedsql.WorkspaceViewRequest{
+					ViewID: "keys",
+					Target: sharedsql.WorkspaceViewTarget{Kind: sharedsql.WorkspaceViewDatabase, Database: "pluginkv"},
+				})
+				if err != nil {
+					t.Fatalf("WorkspaceView: %v", err)
+				}
+				if len(result.Rows) != 1 || result.Rows[0][0] == nil || *result.Rows[0][0] != "keys" {
+					t.Fatalf("WorkspaceView rows = %#v, want the view id echoed back", result.Rows)
+				}
 			}
 
 			provider, ok := service.(sharedsql.WriteCapabilitiesProvider)

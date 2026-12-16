@@ -1804,6 +1804,9 @@ func (v *viewer) paletteCommands() []paletteCommand {
 		commands = append(commands, paletteCommand{"New document", "whole document", "document-insert"})
 		if v.browseRow >= 0 && v.browseRow < len(v.browseSnapshot.DocumentIDs) && len(v.browseSnapshot.DocumentIDs[v.browseRow].Data) > 0 {
 			commands = append(commands, paletteCommand{"Edit document", "whole document", "document-edit"})
+			if v.browseSnapshot.DocumentWrite != nil {
+				commands = append(commands, paletteCommand{"Delete document", "whole document", "document-delete"})
+			}
 		}
 	}
 	if v.snapshot.Chat.Enabled {
@@ -1840,6 +1843,9 @@ func (v *viewer) paletteCommands() []paletteCommand {
 			commands = append(commands,
 				paletteCommand{"Insert document", "whole document", "browse-document-insert"},
 				paletteCommand{"Edit document", "whole document", "browse-document-edit"})
+			if v.browseSnapshot.DocumentWrite != nil && v.browseRow >= 0 && v.browseRow < len(v.browseSnapshot.DocumentIDs) && len(v.browseSnapshot.DocumentIDs[v.browseRow].Data) > 0 {
+				commands = append(commands, paletteCommand{"Delete document", "whole document", "browse-document-delete"})
+			}
 		}
 	}
 	if len(v.snapshot.QueryLog) > 0 {
@@ -2087,6 +2093,24 @@ func (v *viewer) openDocumentInsert() bool {
 }
 
 // openDocumentEdit loads the selected row's complete document asynchronously.
+func (v *viewer) openDocumentDelete() bool {
+	capability := v.documentCapability()
+	if capability == nil || v.snapshot.ReadOnly || v.browseSnapshot.DocumentWrite == nil {
+		return false
+	}
+	row := v.browseRow
+	if row < 0 || row >= len(v.browseSnapshot.DocumentIDs) {
+		return false
+	}
+	identity := v.browseSnapshot.DocumentIDs[row]
+	if identity.Format == "" && len(identity.Data) == 0 {
+		return false
+	}
+	v.document = &documentEditorState{mode: "delete", item: v.browseItem, identity: identity, confirming: true}
+	v.focus = 2
+	return true
+}
+
 func (v *viewer) openDocumentEdit(ctx context.Context) bool {
 	capability := v.documentCapability()
 	if capability == nil || !capability.Text || v.snapshot.ReadOnly || v.browseSnapshot.DocumentRead == nil {
@@ -2126,6 +2150,10 @@ func (v *viewer) documentWriteRequest() (sharedsql.DocumentWriteRequest, error) 
 	if v.browseSnapshot.DocumentWrite == nil {
 		return sharedsql.DocumentWriteRequest{}, errors.New("document writing is unavailable")
 	}
+	if state.mode == "delete" {
+		identity := state.identity
+		return sharedsql.DocumentWriteRequest{Operation: sharedsql.DocumentWriteDelete, Collection: state.item.Name, ID: &identity}, nil
+	}
 	payload := sharedsql.DocumentPayload{Format: capability.Format, Data: []byte(string(state.text))}
 	if capability.Format == sharedsql.DocumentFormatMongoExtendedJSON {
 		if !json.Valid(payload.Data) {
@@ -2135,6 +2163,8 @@ func (v *viewer) documentWriteRequest() (sharedsql.DocumentWriteRequest, error) 
 	operation := sharedsql.DocumentWriteInsert
 	if state.mode == "edit" {
 		operation = sharedsql.DocumentWriteReplace
+	} else if state.mode == "delete" {
+		operation = sharedsql.DocumentWriteDelete
 	}
 	return sharedsql.DocumentWriteRequest{Operation: operation, Collection: state.item.Name, ID: &state.identity, Document: &payload}, nil
 }
@@ -2196,9 +2226,14 @@ func (v *viewer) finishDocumentWrite(ctx context.Context, result documentWriteRe
 		state.err = result.err.Error()
 		return
 	}
+	mode := state.mode
 	v.document = nil
 	v.focus = 2
-	v.message = "Document saved"
+	if mode == "delete" {
+		v.message = "Document deleted"
+	} else {
+		v.message = "Document saved"
+	}
 	if v.browseView && v.browse != nil {
 		v.loadBrowse(ctx, v.browseOffset)
 	}
@@ -2240,6 +2275,22 @@ func (v *viewer) documentConfirmOverlay() tern.Element {
 	if err != nil {
 		return nil
 	}
+	if request.Operation == sharedsql.DocumentWriteDelete {
+		preview := ""
+		if request.ID != nil {
+			preview = string(request.ID.Data)
+		}
+		return confirmSpec{
+			Key:         "document-confirm",
+			Title:       "Delete document?",
+			Meta:        v.document.item.Name,
+			Icon:        ui.IconWarn,
+			Body:        []tern.Element{confirmCode(preview)},
+			AcceptLabel: "Delete",
+			Danger:      true,
+			AcceptKey:   "enter",
+		}.overlay()
+	}
 	preview := string(request.Document.Data)
 	if len([]rune(preview)) > 2000 {
 		preview = string([]rune(preview)[:2000]) + "…"
@@ -2264,7 +2315,12 @@ func (v *viewer) documentKey(ctx context.Context, e tern.Key) bool {
 	if state.confirming {
 		switch {
 		case e.Is("escape"), e.Is("n"):
-			state.confirming = false
+			if state.mode == "delete" {
+				v.document = nil
+				v.focus = 2
+			} else {
+				state.confirming = false
+			}
 		case e.Is("enter"), e.Is("ctrl+enter"), e.Is("y"):
 			v.runDocumentSave(ctx)
 		}
@@ -2710,6 +2766,8 @@ func (v *viewer) runPaletteAction(ctx context.Context, query queryFunc, action s
 		v.openDocumentInsert()
 	case "browse-document-edit":
 		v.openDocumentEdit(ctx)
+	case "browse-document-delete":
+		v.openDocumentDelete()
 	case "chat-new":
 		v.chatAction(ctx, "main.chat.new")
 	case "chat-apply":
@@ -2774,6 +2832,8 @@ func (v *viewer) runPaletteAction(ctx context.Context, query queryFunc, action s
 		v.openDocumentInsert()
 	case "document-edit":
 		v.openDocumentEdit(ctx)
+	case "document-delete":
+		v.openDocumentDelete()
 	case "quit":
 		if v.snapshot.Quit != nil {
 			v.quitDialog = true
@@ -3902,6 +3962,9 @@ func (v *viewer) browseContent() el.Div {
 		actions = append(actions,
 			compactButton(ui.Button{Common: ui.Common{Key: "document-insert"}, Text: "New document"}),
 			compactButton(ui.Button{Common: ui.Common{Key: "document-edit"}, Text: "Edit document"}))
+		if v.browseSnapshot.DocumentWrite != nil {
+			actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "document-delete"}, Text: "Delete document"}))
+		}
 	}
 	content.Children = append(content.Children, ui.Row{Gap: ui.GapSM, Wrap: true, Children: actions})
 	if info := v.browseSnapshot.BrowseWriteInfo; info != nil && !info.Enabled && !info.ReadOnly {
@@ -5939,7 +6002,10 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				v.requestDocumentSave()
 				return true, false
 			case "layer.document-editor.foot.cancel":
-				if v.document.confirming {
+				if v.document.mode == "delete" {
+					v.document = nil
+					v.focus = 2
+				} else if v.document.confirming {
 					v.document.confirming = false
 				} else if !v.document.saving {
 					v.document, v.documentReadDone = nil, nil
@@ -5950,7 +6016,12 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				v.runDocumentSave(ctx)
 				return true, false
 			case "layer.document-confirm.foot.cancel":
-				v.document.confirming = false
+				if v.document.mode == "delete" {
+					v.document = nil
+					v.focus = 2
+				} else {
+					v.document.confirming = false
+				}
 				return true, false
 			}
 		}
@@ -6360,8 +6431,11 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			return v.openBrowseRowEdit(), false
 		case e.Is("i") && v.browseView && v.focus == 2 && v.browseWrite == nil:
 			return v.openBrowseEdit(), false
-		case e.Is("d") && v.browseView && v.focus == 2 && v.browseWrite == nil:
-			return v.openBrowseDelete(), false
+		case e.Is("d") && v.browseView && v.focus == 2 && v.browseWrite == nil && v.document == nil:
+			if v.openBrowseDelete() {
+				return true, false
+			}
+			return v.openDocumentDelete(), false
 		case e.Is("a") && v.focus == 1 && !v.results && !v.logView && !v.browseView:
 			if item, ok := v.selectedSchemaItem(); ok {
 				switch kind := strings.ToLower(item.Kind); kind {
@@ -6384,7 +6458,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				return v.openSchemaForm("create-fk"), false
 			}
 			return false, false
-		case e.Is("m") || e.Is("r") && v.focus == 1 && !v.results && !v.logView && !v.browseView:
+		case (e.Is("m") || e.Is("r")) && v.focus == 1 && !v.results && !v.logView && !v.browseView:
 			if item, ok := v.selectedSchemaItem(); ok && strings.EqualFold(item.Kind, "table") {
 				return v.openSchemaForm("rename-table"), false
 			}
@@ -6955,6 +7029,8 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			return v.openDocumentInsert(), false
 		case "main.browse.document-edit":
 			return v.openDocumentEdit(ctx), false
+		case "main.browse.document-delete":
+			return v.openDocumentDelete(), false
 		case "main.browse.write-insert":
 			return v.openBrowseInsert(), false
 		case "main.browse.write-row":

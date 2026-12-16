@@ -75,6 +75,28 @@ func TestDocumentEditLoadsAndReplaces(t *testing.T) {
 	}
 }
 
+func TestDocumentDeleteConfirmsAndDeletes(t *testing.T) {
+	identity := sharedsql.DocumentPayload{Format: sharedsql.DocumentFormatMongoExtendedJSON, Data: []byte(`{"_id":1}`)}
+	var got sharedsql.DocumentWriteRequest
+	v := documentTestViewer(func(_ context.Context, request sharedsql.DocumentWriteRequest) (sharedsql.WriteResult, error) {
+		got = request
+		return sharedsql.WriteResult{RowsAffected: 1}, nil
+	})
+	v.browseSnapshot.DocumentIDs = []sharedsql.DocumentPayload{identity}
+	v.browseRow = 0
+	if !v.openDocumentDelete() || v.document == nil || v.document.mode != "delete" || !v.document.confirming {
+		t.Fatal("document delete did not open confirmation")
+	}
+	v.runDocumentSave(context.Background())
+	v.finishDocumentWrite(context.Background(), <-v.documentWriteDone)
+	if got.Operation != sharedsql.DocumentWriteDelete || got.Collection != "albums" || got.ID == nil || string(got.ID.Data) != `{"_id":1}` {
+		t.Fatalf("request = %+v", got)
+	}
+	if v.document != nil {
+		t.Fatal("document confirm stayed open after delete")
+	}
+}
+
 func TestDocumentWriteRequiresCallback(t *testing.T) {
 	v := documentTestViewer(nil)
 	v.openDocumentInsert()

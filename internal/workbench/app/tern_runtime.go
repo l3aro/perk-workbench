@@ -222,6 +222,30 @@ type ternBrowseWriteDoneMsg struct {
 	err       error
 }
 
+type ternDocumentWriteReply struct {
+	result sharedsql.WriteResult
+	err    error
+}
+
+// ternDocumentWriteMsg asks the model to execute one confirmed native
+// document write. The viewer blocks on reply; the model runs the write off
+// the update goroutine and reports completion through ternDocumentWriteDoneMsg.
+type ternDocumentWriteMsg struct {
+	session uint64
+	ctx     context.Context
+	request sharedsql.DocumentWriteRequest
+	reply   chan ternDocumentWriteReply
+}
+
+type ternDocumentWriteDoneMsg struct {
+	session   uint64
+	request   sharedsql.DocumentWriteRequest
+	statement string
+	metadata  *sharedsql.StatementMetadata
+	startedAt time.Time
+	err       error
+}
+
 // ternSchemaChangeMsg asks the model to execute one confirmed native schema
 // mutation. The viewer blocks on reply; the model runs the DDL off the update
 // goroutine and reports completion through ternSchemaChangeDoneMsg.
@@ -390,12 +414,34 @@ func (m *Model) startTernSession(automatic bool) tea.Cmd {
 	m.ternSession++
 	ctx, cancel := context.WithCancel(m.appContext)
 	s := &ternSessionState{id: m.ternSession, openTag: m.openTag, connectionID: m.connectionID, cancel: cancel, ctx: ctx, updates: make(chan ternview.Snapshot, 1), chatRequests: make(chan ternChatDispatch, 64), browse: ternBrowser(m.Database, m.databaseInfo, m.ReadOnly, m.writeCapabilities()), service: m.Database, connectionOpen: m.Database == nil}
+	runtime := m.ternRuntime
+	if runtime.program != nil && m.writeCapabilities().Document != nil && !m.ReadOnly {
+		program := runtime.program
+		baseBrowse := s.browse
+		s.browse = func(browseCtx context.Context, item ternview.SchemaItem, options sharedsql.BrowseOptions) (ternview.Snapshot, bool, error) {
+			page, more, err := baseBrowse(browseCtx, item, options)
+			if err == nil && page.DocumentWrite != nil {
+				page.DocumentWrite = func(ctx context.Context, request sharedsql.DocumentWriteRequest) (sharedsql.WriteResult, error) {
+					reply := make(chan ternDocumentWriteReply, 1)
+					program.Send(ternDocumentWriteMsg{session: s.id, ctx: ctx, request: request, reply: reply})
+					select {
+					case result := <-reply:
+						return result.result, result.err
+					case <-ctx.Done():
+						return sharedsql.WriteResult{}, ctx.Err()
+					case <-s.ctx.Done():
+						return sharedsql.WriteResult{}, context.Canceled
+					}
+				}
+			}
+			return page, more, err
+		}
+	}
 	if s.connectionOpen {
 		// The connection screen explains why it opened, such as a target that
 		// failed to open, instead of only its neutral hint.
 		s.connectionMessage = m.Status
 	}
-	runtime := m.ternRuntime
 	m.ternActive = s
 	m.ternRuntime.active = s
 	go func() {
@@ -1059,6 +1105,141 @@ func (m Model) ternBrowseWrite(request ternBrowseWriteMsg) (tea.Model, tea.Cmd) 
 			err:       err,
 		}
 	}
+}
+
+// ternDocumentWrite validates and launches one native document write.
+func (m Model) ternDocumentWrite(message ternDocumentWriteMsg) (tea.Model, tea.Cmd) {
+	fail := func(err error) (tea.Model, tea.Cmd) {
+		message.reply <- ternDocumentWriteReply{err: err}
+		return m, nil
+	}
+	s := m.ternActive
+	if s == nil || message.session != s.id || s.openTag != m.openTag || s.connectionID != m.connectionID {
+		return fail(context.Canceled)
+	}
+	if m.ReadOnly {
+		return fail(errors.New("connection is read-only"))
+	}
+	writer := m.documentWriter()
+	if writer == nil {
+		return fail(m.rowWriteUnsupportedError())
+	}
+	request := message.request
+	collection := strings.TrimSpace(request.Collection)
+	if collection == "" {
+		return fail(errors.New("document collection is missing"))
+	}
+	ctx := m.appContext
+	preview := documentWritePreview(collection, request)
+	m.ternRuntime.queries.Add(1)
+	return m, func() tea.Msg {
+		defer m.ternRuntime.queries.Done()
+		startedAt := time.Now()
+		var result sharedsql.Result
+		var err error
+		switch request.Operation {
+		case sharedsql.DocumentWriteInsert:
+			if request.Document == nil {
+				err = errors.New("document payload is missing")
+			} else {
+				result, err = writer.InsertDocument(ctx, collection, *request.Document)
+				if err == nil && result.RowsAffected != 1 {
+					err = fmt.Errorf("inserted %d rows, want 1", result.RowsAffected)
+				}
+			}
+		case sharedsql.DocumentWriteReplace:
+			if request.ID == nil || request.Document == nil {
+				err = errors.New("document identity or payload is missing")
+			} else {
+				result, err = writer.ReplaceDocument(ctx, collection, *request.ID, *request.Document)
+				if err == nil && result.RowsAffected != 1 {
+					err = fmt.Errorf("updated %d rows, want 1", result.RowsAffected)
+				}
+			}
+		case sharedsql.DocumentWriteDelete:
+			if request.ID == nil {
+				err = errors.New("document identity is missing")
+			} else {
+				result, err = writer.DeleteDocument(ctx, collection, *request.ID)
+				if err == nil && result.RowsAffected != 1 {
+					err = fmt.Errorf("deleted %d rows, want 1", result.RowsAffected)
+				}
+			}
+		default:
+			err = fmt.Errorf("unsupported document write operation %q", request.Operation)
+		}
+		if err != nil {
+			message.reply <- ternDocumentWriteReply{err: err}
+		} else {
+			message.reply <- ternDocumentWriteReply{result: sharedsql.WriteResult{
+				RowsAffected:      result.RowsAffected,
+				Statement:         result.Statement,
+				StatementMetadata: result.StatementMetadata,
+			}}
+		}
+		return ternDocumentWriteDoneMsg{
+			session:   message.session,
+			request:   request,
+			statement: writeLogStatement(preview, result),
+			metadata:  result.StatementMetadata,
+			startedAt: startedAt,
+			err:       err,
+		}
+	}
+}
+
+// documentWritePreview renders the structured preview for a native document
+// write when the driver returns no native statement.
+func documentWritePreview(collection string, request sharedsql.DocumentWriteRequest) string {
+	switch request.Operation {
+	case sharedsql.DocumentWriteInsert, sharedsql.DocumentWriteReplace:
+		data := ""
+		if request.Document != nil {
+			data = string(request.Document.Data)
+		}
+		return fmt.Sprintf("Table: %s\nDocument:\n%s", collection, data)
+	case sharedsql.DocumentWriteDelete:
+		id := ""
+		if request.ID != nil {
+			id = string(request.ID.Data)
+		}
+		return fmt.Sprintf("Table: %s\nKey:\n  _id = %s", collection, id)
+	default:
+		return ""
+	}
+}
+
+// ternDocumentWriteFinished records the document write in the query log and status.
+func (m Model) ternDocumentWriteFinished(done ternDocumentWriteDoneMsg) (tea.Model, tea.Cmd) {
+	s := m.ternActive
+	if s == nil || done.session != s.id || s.openTag != m.openTag || s.connectionID != m.connectionID {
+		return m, nil
+	}
+	text := map[sharedsql.DocumentWriteOperation]string{
+		sharedsql.DocumentWriteInsert:  "inserted 1 row",
+		sharedsql.DocumentWriteReplace: "updated 1 row",
+		sharedsql.DocumentWriteDelete:  "deleted 1 row",
+	}[done.request.Operation]
+	var appendCmd tea.Cmd
+	if done.statement != "" {
+		appendCmd = m.appendQueryLog(actionLogEntry(done.statement, done.metadata, done.startedAt, done.err, text))
+	}
+	if done.err != nil {
+		action := map[sharedsql.DocumentWriteOperation]string{
+			sharedsql.DocumentWriteInsert:  "inserting document",
+			sharedsql.DocumentWriteReplace: "saving document",
+			sharedsql.DocumentWriteDelete:  "deleting document",
+		}[done.request.Operation]
+		m.setStatus(rowWriteFailureStatus(action, done.metadata, done.err))
+	} else {
+		m.setStatus(map[sharedsql.DocumentWriteOperation]string{
+			sharedsql.DocumentWriteInsert:  "document inserted",
+			sharedsql.DocumentWriteReplace: "document saved",
+			sharedsql.DocumentWriteDelete:  "document deleted",
+		}[done.request.Operation])
+	}
+	m.ternPublish()
+	return m, appendCmd
 }
 
 // ternBrowseWriteFinished records the write in the query log and status.

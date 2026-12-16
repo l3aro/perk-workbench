@@ -2025,6 +2025,23 @@ func TestNativeEditAndKeyboardPreserveUnicode(t *testing.T) {
 	}
 }
 
+func TestEditorTypesLetterM(t *testing.T) {
+	ctx := context.Background()
+	v := newViewer(Snapshot{Schema: []SchemaItem{{Name: "orders", Kind: "table"}}})
+	v.schemaRow, v.focus = 0, 0
+	for _, r := range "from movies" {
+		if changed, _ := v.input(ctx, nil, tern.Key{Name: string(r), Text: string(r)}); !changed {
+			t.Fatalf("typing %q was not handled", r)
+		}
+	}
+	if got := string(v.draft); got != "from movies" {
+		t.Fatalf("draft = %q, want %q", got, "from movies")
+	}
+	if v.schemaForm != nil {
+		t.Fatal("typing m opened a schema form")
+	}
+}
+
 func TestEditorCtrlHomeEnd(t *testing.T) {
 	v := newViewer(Snapshot{Statement: "one\ntwo"})
 	v.cursor = 4

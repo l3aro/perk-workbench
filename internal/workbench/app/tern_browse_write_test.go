@@ -141,6 +141,49 @@ func TestTernBrowseWriteRunsUpdateAndLogs(t *testing.T) {
 	}
 }
 
+func TestTernDocumentWriteRunsAndLogs(t *testing.T) {
+	service := &fakeDocumentService{
+		capabilities: sharedsql.WriteCapabilities{
+			Document: &sharedsql.DocumentWriteCapability{Format: sharedsql.DocumentFormatMongoExtendedJSON, Text: true},
+		},
+		statement: "db.things.insertOne({name: 'widget'})",
+	}
+	model := readyModel(t)
+	model.Database = service
+	ternTestSession(&model)
+	document := sharedsql.DocumentPayload{Format: sharedsql.DocumentFormatMongoExtendedJSON, Data: []byte(`{"name":"widget"}`)}
+	reply := make(chan ternDocumentWriteReply, 1)
+	updated, cmd := model.Update(ternDocumentWriteMsg{
+		session: model.ternActive.id,
+		ctx:     context.Background(),
+		request: sharedsql.DocumentWriteRequest{Operation: sharedsql.DocumentWriteInsert, Collection: "things", Document: &document},
+		reply:   reply,
+	})
+	model = updated.(Model)
+	if cmd == nil {
+		t.Fatal("document write was not started")
+	}
+	done, ok := cmd().(ternDocumentWriteDoneMsg)
+	if !ok || done.err != nil {
+		t.Fatalf("done = %#v", done)
+	}
+	if result := <-reply; result.err != nil || result.result.RowsAffected != 1 {
+		t.Fatalf("reply = %#v", result)
+	}
+	if len(service.inserted) != 1 || string(service.inserted[0].Data) != `{"name":"widget"}` {
+		t.Fatalf("inserted = %#v", service.inserted)
+	}
+	updated, _ = model.Update(done)
+	model = updated.(Model)
+	entries := model.queryLog.component.Entries
+	if len(entries) != 1 || entries[0].Message != "inserted 1 row" || entries[0].Statement != service.statement {
+		t.Fatalf("query log = %#v", entries)
+	}
+	if model.Status != "document inserted" {
+		t.Fatalf("status = %q", model.Status)
+	}
+}
+
 func TestTernBrowseWriteRejectsReadOnlyBeforeExecution(t *testing.T) {
 	service := writeTestService()
 	service.update = func(context.Context, string, []sharedsql.RowValue, []sharedsql.RowValue) (sharedsql.Result, error) {

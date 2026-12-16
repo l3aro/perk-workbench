@@ -151,6 +151,10 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m.ternBrowseWrite(historyMessage)
 	case ternBrowseWriteDoneMsg:
 		return m.ternBrowseWriteFinished(historyMessage)
+	case ternDocumentWriteMsg:
+		return m.ternDocumentWrite(historyMessage)
+	case ternDocumentWriteDoneMsg:
+		return m.ternDocumentWriteFinished(historyMessage)
 	case ternSchemaChangeMsg:
 		return m.ternSchemaChange(historyMessage)
 	case ternSchemaChangeDoneMsg:

@@ -351,21 +351,27 @@ func resultFromWrite(method string, write sharedsql.WriteResult) (sharedsql.Resu
 func wrapService(proxy *sessionProxy, caps database.Capabilities) sharedsql.Service {
 	row := caps.WriteCapabilities.RowWriter
 	document := caps.WriteCapabilities.Document != nil
-	var service sharedsql.Service
+	workspace := caps.Workspace != nil && len(caps.Workspace.CustomViews) > 0
 	switch {
+	case row && document && workspace:
+		return &workspaceDocumentRowWriter{documentRowWriter: &documentRowWriter{
+			rowWriter: &rowWriter{Service: proxy, proxy: proxy, caps: caps},
+		}}
 	case row && document:
-		service = &documentRowWriter{rowWriter: &rowWriter{Service: proxy, proxy: proxy, caps: caps}}
+		return &documentRowWriter{rowWriter: &rowWriter{Service: proxy, proxy: proxy, caps: caps}}
+	case row && workspace:
+		return &workspaceRowWriter{rowWriter: &rowWriter{Service: proxy, proxy: proxy, caps: caps}}
 	case row:
-		service = &rowWriter{Service: proxy, proxy: proxy, caps: caps}
+		return &rowWriter{Service: proxy, proxy: proxy, caps: caps}
+	case document && workspace:
+		return &workspaceDocumentWriter{documentWriter: &documentWriter{Service: proxy, proxy: proxy, caps: caps}}
 	case document:
-		service = &documentWriter{Service: proxy, proxy: proxy, caps: caps}
+		return &documentWriter{Service: proxy, proxy: proxy, caps: caps}
+	case workspace:
+		return &workspaceViewer{Service: proxy, proxy: proxy}
 	default:
-		service = proxy
+		return proxy
 	}
-	if caps.Workspace != nil && len(caps.Workspace.CustomViews) > 0 {
-		service = &workspaceViewer{Service: service, proxy: proxy}
-	}
-	return service
 }
 
 var (
@@ -383,6 +389,18 @@ var (
 	_ sharedsql.WriteCapabilitiesProvider = (*documentRowWriter)(nil)
 	_ sharedsql.Service                   = (*workspaceViewer)(nil)
 	_ sharedsql.WorkspaceViewProvider     = (*workspaceViewer)(nil)
+	_ sharedsql.RowWriter                 = (*workspaceRowWriter)(nil)
+	_ sharedsql.WriteCapabilitiesProvider = (*workspaceRowWriter)(nil)
+	_ sharedsql.WorkspaceViewProvider     = (*workspaceRowWriter)(nil)
+	_ sharedsql.DocumentReader            = (*workspaceDocumentWriter)(nil)
+	_ sharedsql.DocumentWriter            = (*workspaceDocumentWriter)(nil)
+	_ sharedsql.WriteCapabilitiesProvider = (*workspaceDocumentWriter)(nil)
+	_ sharedsql.WorkspaceViewProvider     = (*workspaceDocumentWriter)(nil)
+	_ sharedsql.RowWriter                 = (*workspaceDocumentRowWriter)(nil)
+	_ sharedsql.DocumentReader            = (*workspaceDocumentRowWriter)(nil)
+	_ sharedsql.DocumentWriter            = (*workspaceDocumentRowWriter)(nil)
+	_ sharedsql.WriteCapabilitiesProvider = (*workspaceDocumentRowWriter)(nil)
+	_ sharedsql.WorkspaceViewProvider     = (*workspaceDocumentRowWriter)(nil)
 )
 
 // workspaceViewer layers sql.WorkspaceViewProvider over a session for
@@ -399,9 +417,13 @@ type workspaceViewer struct {
 }
 
 func (w *workspaceViewer) WorkspaceView(ctx context.Context, request sharedsql.WorkspaceViewRequest) (sharedsql.Result, error) {
+	return callWorkspaceView(w.proxy, ctx, request)
+}
+
+func callWorkspaceView(proxy *sessionProxy, ctx context.Context, request sharedsql.WorkspaceViewRequest) (sharedsql.Result, error) {
 	var result sharedsql.Result
-	err := w.proxy.call(ctx, methodWorkspaceView, workspaceViewParams{
-		SessionID: w.proxy.sessionID,
+	err := proxy.call(ctx, methodWorkspaceView, workspaceViewParams{
+		SessionID: proxy.sessionID,
 		ViewID:    request.ViewID,
 		Target:    request.Target,
 	}, &result)
@@ -409,6 +431,30 @@ func (w *workspaceViewer) WorkspaceView(ctx context.Context, request sharedsql.W
 		return result, err
 	}
 	return result, checkStatementMetadata(methodWorkspaceView, result.Statement, result.StatementMetadata)
+}
+
+type workspaceRowWriter struct {
+	*rowWriter
+}
+
+func (w *workspaceRowWriter) WorkspaceView(ctx context.Context, request sharedsql.WorkspaceViewRequest) (sharedsql.Result, error) {
+	return callWorkspaceView(w.proxy, ctx, request)
+}
+
+type workspaceDocumentWriter struct {
+	*documentWriter
+}
+
+func (w *workspaceDocumentWriter) WorkspaceView(ctx context.Context, request sharedsql.WorkspaceViewRequest) (sharedsql.Result, error) {
+	return callWorkspaceView(w.proxy, ctx, request)
+}
+
+type workspaceDocumentRowWriter struct {
+	*documentRowWriter
+}
+
+func (w *workspaceDocumentRowWriter) WorkspaceView(ctx context.Context, request sharedsql.WorkspaceViewRequest) (sharedsql.Result, error) {
+	return callWorkspaceView(w.proxy, ctx, request)
 }
 
 // rowWriter layers sql.RowWriter over a session for row-write-capable
