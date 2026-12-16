@@ -465,6 +465,9 @@ type viewer struct {
 	browseRow, browseCol int
 	browseWriteFn        BrowseWriteFunc
 	browseWrite          *browseWriteState
+	viewportCols         int
+	narrow               bool
+	narrowPane           string
 	focusRequest         *string
 	vimMode              bool
 	vimInsert            bool
@@ -522,6 +525,9 @@ func (v *viewer) updateSnapshot(snapshot Snapshot) {
 		v.chatView, v.chatHidden = false, false
 		if v.focus == 10 || v.focus == 11 {
 			v.focus = 0
+		}
+		if v.narrow && v.narrowPane == narrowPaneChat {
+			v.narrowPane = narrowPaneWorkspace
 		}
 	}
 	if v.targetOpen {
@@ -650,13 +656,17 @@ func (v *viewer) remapChatSnapshot(snapshot Snapshot) {
 // nativeGridCSS styles the cell-selectable result grid: compact native rows,
 // hairline separators and an accent box around the selected cell.
 const nativeGridCSS = `
-.perk-grid { width: 100%; border-collapse: collapse; }
-.perk-grid thead th { padding: 2px 10px; text-align: left; font-size: 11.5px; font-weight: 600; color: var(--ink3); border-bottom: 1px solid var(--l2); white-space: nowrap; }
+[data-role="perk-results"] { min-width: 0; overflow-x: auto; overflow-y: hidden; }
+.perk-grid { width: 100%; border-collapse: collapse; -stencil-table-shrink: widest; }
+.perk-grid thead th { padding: 2px 10px; text-align: left; font-size: 11.5px; font-weight: 600; color: var(--ink3); border-bottom: 1px solid var(--l2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .perk-grid th.perk-rownum, .perk-grid td.perk-rownum { width: 1%; text-align: right; padding-right: 8px; }
-.perk-grid td { padding: 0 10px; font-family: var(--mono); font-size: 12px; line-height: 1.4; white-space: nowrap; border-bottom: 1px solid var(--l1); }
+.perk-grid td { padding: 0 10px; font-family: var(--mono); font-size: 12px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--l1); }
 .perk-grid td.perk-rownum { color: var(--ink3); font-size: 11.5px; }
 .perk-grid tbody tr:hover td { background: var(--l1); }
 .perk-grid td[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 0 0 0 2px var(--accent); }
+@media (max-width: 720px) {
+.perk-grid thead th, .perk-grid td { padding-left: 6px; padding-right: 6px; }
+}
 [data-role^="schema-"]:not([data-role="schema-database"]):not([data-role="schema-schema"]) { padding-left: 18px; }
 [data-role="write-form"] .sf-field-lbl { justify-content: flex-start !important; text-align: left !important; }
 [data-role="write-form"] .sf-field-lbl .sf-field-t { margin-left: 0 !important; margin-right: auto !important; text-align: left !important; }
@@ -694,6 +704,13 @@ const nativeGridCSS = `
 `
 
 const (
+	// narrowLayoutCols switches Tern's native view to one full-width pane at a
+	// time, matching the TUI's compact width and keeping touch sizes usable.
+	narrowLayoutCols     = 90
+	narrowPaneDatabases  = "databases"
+	narrowPaneWorkspace  = "workspace"
+	narrowPaneQueryLog   = "query-log"
+	narrowPaneChat       = "chat"
 	nativeWorkspaceID    = "main.body.right.workspace"
 	nativeEditorID       = nativeWorkspaceID + ".editor"
 	nativeEditorInsertID = nativeWorkspaceID + ".editor-insert"
@@ -718,10 +735,17 @@ func canonicalViewID(id string) string {
 		case strings.HasPrefix(rest, "actions."):
 			return "dock." + rest
 		}
-		return "main." + flattenAnonymous(rest)
+		path := flattenAnonymous(rest)
+		if strings.HasPrefix(path, "browse.results.pager.") {
+			path = "browse.results." + strings.TrimPrefix(path, "browse.results.pager.")
+		}
+		return "main." + path
 	case strings.HasPrefix(id, "main.body.right.query-log."):
 		rest := strings.TrimPrefix(id, "main.body.right.query-log.")
-		return "main.query-log." + flattenAnonymous(rest)
+		path := flattenAnonymous(rest)
+		path = strings.TrimPrefix(path, "head.")
+		path = strings.TrimPrefix(path, "status.")
+		return "main.query-log." + path
 	case strings.HasPrefix(id, "main.body.sidebar."):
 		rest := strings.TrimPrefix(id, "main.body.sidebar.")
 		return "main." + flattenAnonymous(strings.TrimPrefix(rest, "actions."))
@@ -792,6 +816,148 @@ func (v *viewer) modalScreenOpen() bool {
 		v.snapshot.Plugin != nil && v.snapshot.Plugin.Open
 }
 
+// setViewport applies the pane's column width reported by Tern. Narrow panes
+// render one pane at a time; the bool reports whether a redraw is needed.
+func (v *viewer) setViewport(cols int) bool {
+	cols = max(cols, 0)
+	narrow := cols > 0 && cols < narrowLayoutCols
+	if narrow == v.narrow && cols == v.viewportCols {
+		return false
+	}
+	wasNarrow := v.narrow
+	v.viewportCols = cols
+	v.narrow = narrow
+	if narrow {
+		if !wasNarrow || v.narrowPane == "" {
+			v.narrowPane = v.paneForFocus()
+			v.fullscreen = 0
+		}
+		v.chatView = false
+	} else {
+		v.narrowPane = ""
+	}
+	return true
+}
+
+func (v *viewer) paneForFocus() string {
+	if v.chatVisible() && (v.chatFocused() || v.chatView) {
+		return narrowPaneChat
+	}
+	switch v.focus {
+	case 3:
+		return narrowPaneQueryLog
+	case 1, 4:
+		return narrowPaneDatabases
+	default:
+		return narrowPaneWorkspace
+	}
+}
+
+func (v *viewer) narrowActivePane() string {
+	pane := v.narrowPane
+	if pane == "" {
+		pane = v.paneForFocus()
+	}
+	if pane == narrowPaneChat && !v.chatVisible() {
+		pane = narrowPaneWorkspace
+	}
+	return pane
+}
+
+func (v *viewer) setNarrowPane(pane string) {
+	if !v.narrow {
+		return
+	}
+	if pane == narrowPaneChat && !v.chatVisible() {
+		return
+	}
+	switch pane {
+	case narrowPaneDatabases, narrowPaneWorkspace, narrowPaneQueryLog, narrowPaneChat:
+	default:
+		return
+	}
+	v.narrowPane = pane
+	switch pane {
+	case narrowPaneDatabases:
+		if v.focus != 1 && v.focus != 4 {
+			v.focus = 1
+		}
+	case narrowPaneWorkspace:
+		v.chatView = false
+		switch v.focus {
+		case 0, 2, 5, 9:
+		default:
+			if v.browseView {
+				v.focus = 2
+			} else {
+				v.focus = 0
+			}
+		}
+	case narrowPaneQueryLog:
+		v.focus, v.logView = 3, true
+	case narrowPaneChat:
+		v.openChat()
+	}
+}
+
+// syncNarrowFocus follows direct focus moves (keyboard pane cycling, editor
+// and chat focus) while keeping workspace-tab focus=1 from closing the workspace.
+func (v *viewer) syncNarrowFocus(before int) {
+	if !v.narrow || v.focus == before {
+		return
+	}
+	switch {
+	case v.chatVisible() && (v.chatFocused() || v.chatView):
+		v.narrowPane = narrowPaneChat
+	case v.focus == 3:
+		v.narrowPane = narrowPaneQueryLog
+	case v.focus == 0, v.focus == 2, v.focus == 5, v.focus == 9:
+		v.narrowPane = narrowPaneWorkspace
+	case v.focus == 4:
+		v.narrowPane = narrowPaneDatabases
+	}
+}
+
+func (v *viewer) narrowPaneSwitcher(active string) ui.Tabs {
+	tabs := ui.Tabs{Common: ui.Common{Key: "panes"}, Active: active}
+	tabs.Items = append(tabs.Items,
+		ui.Tab{ID: narrowPaneDatabases, Label: ui.T("Databases")},
+		ui.Tab{ID: narrowPaneWorkspace, Label: ui.T("Workspace")},
+		ui.Tab{ID: narrowPaneQueryLog, Label: ui.T("Log")})
+	if v.chatVisible() {
+		tabs.Items = append(tabs.Items, ui.Tab{ID: narrowPaneChat, Label: ui.T("Chat")})
+	}
+	return tabs
+}
+
+func (v *viewer) narrowView(tabs ui.Tabs) tern.View {
+	active := v.narrowActivePane()
+	body := ui.Col{Common: ui.Common{Key: "body", Grow: 1}, Gap: ui.GapSM}
+	switch active {
+	case narrowPaneDatabases:
+		body.Children = tern.Nodes{v.sidebarPane()}
+	case narrowPaneQueryLog:
+		logPane := v.queryLogPane().(ui.Col)
+		logPane.Grow = 1
+		body.Children = tern.Nodes{ui.Col{
+			Common:   ui.Common{Key: "right", Grow: 1},
+			Children: tern.Nodes{logPane},
+		}}
+	case narrowPaneChat:
+		body.Children = tern.Nodes{v.chatContent()}
+	default:
+		body.Children = tern.Nodes{ui.Col{
+			Common:   ui.Common{Key: "right", Grow: 1},
+			Children: tern.Nodes{v.workspacePane(tabs)},
+		}}
+	}
+	return tern.View{
+		Main:  tern.Nodes{v.headerRow(), v.narrowPaneSwitcher(active), body},
+		Dock:  v.statusDock(),
+		Layer: v.workspaceLayer(),
+	}
+}
+
 func (v *viewer) view() tern.View {
 	if v.snapshot.Connection != nil && v.snapshot.Connection.Open {
 		return v.connectionView()
@@ -800,6 +966,9 @@ func (v *viewer) view() tern.View {
 		return v.pluginView()
 	}
 	tabs := v.viewTabs()
+	if v.narrow {
+		return v.narrowView(tabs)
+	}
 	if v.chatView {
 		return tern.View{Main: tern.Nodes{v.headerRow(), v.chatContent()}, Dock: v.statusDock(), Layer: v.workspaceLayer()}
 	}
@@ -857,10 +1026,14 @@ func (v *viewer) viewTabs() ui.Tabs {
 			tabs.Items = append(tabs.Items, ui.Tab{ID: "browse", Label: ui.T("Browse")})
 		}
 		if v.inspect != nil {
+			foreignKeys := "Foreign Keys"
+			if v.narrow {
+				foreignKeys = "FKs"
+			}
 			tabs.Items = append(tabs.Items,
 				ui.Tab{ID: string(SchemaColumns), Label: ui.T("Columns")},
 				ui.Tab{ID: string(SchemaIndexes), Label: ui.T("Indexes")},
-				ui.Tab{ID: string(SchemaForeignKeys), Label: ui.T("Foreign Keys")})
+				ui.Tab{ID: string(SchemaForeignKeys), Label: ui.T(foreignKeys)})
 		}
 	} else if open && v.snapshot.ScopeDiagram != nil {
 		kind := strings.ToLower(item.Kind)
@@ -883,6 +1056,10 @@ func (v *viewer) viewTabs() ui.Tabs {
 
 // selectWorkspaceTab switches to one workspace tab, as clicking it does.
 func (v *viewer) selectWorkspaceTab(ctx context.Context, id string) bool {
+	if v.narrow && (id == "query" || id == "browse" || id == "diagram" ||
+		id == string(SchemaColumns) || id == string(SchemaIndexes) || id == string(SchemaForeignKeys)) {
+		v.narrowPane = narrowPaneWorkspace
+	}
 	switch id {
 	case "browse":
 		item, open := v.openSchemaItem()
@@ -1038,7 +1215,7 @@ func (v *viewer) inQueryLog() bool { return v.focus == 3 }
 // global controls at the right. The connection status belongs in the dock,
 // not the header.
 func (v *viewer) headerRow() ui.Row {
-	end := ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter}
+	end := ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter, Wrap: true}
 	end.Children = append(end.Children, compactButton(ui.Button{Common: ui.Common{Key: "commands"}, Text: "Commands", Keys: []string{"ctrl", "k"}}))
 	if v.snapshot.Connection != nil && v.snapshot.ConnectionRequest != nil {
 		end.Children = append(end.Children, compactButton(ui.Button{Common: ui.Common{Key: "connections"}, Text: "Connections"}))
@@ -1053,7 +1230,7 @@ func (v *viewer) headerRow() ui.Row {
 	start := ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter, Children: tern.Nodes{
 		ui.Badge{Common: ui.Common{Tone: ui.ToneAccent}, Text: "PERK WORKBENCH"},
 	}}
-	return ui.Row{Common: ui.Common{Key: "header"}, Justify: ui.JustifyBetween, Align: ui.AlignCenter, Children: tern.Nodes{start, end}}
+	return ui.Row{Common: ui.Common{Key: "header"}, Justify: ui.JustifyBetween, Align: ui.AlignCenter, Wrap: true, Children: tern.Nodes{start, end}}
 }
 
 // sidebarPane is the database explorer: schema filter, object list and the
@@ -1072,6 +1249,7 @@ func (v *viewer) sidebarPane() tern.Element {
 		Common:   ui.Common{Key: "head"},
 		Justify:  ui.JustifyBetween,
 		Align:    ui.AlignCenter,
+		Wrap:     true,
 		Children: tern.Nodes{paneTitle("Databases", 1, v.inSidebar()), paneCount(len(databases), "database", "databases")},
 	})
 	cursor := len(utf16.Encode(v.filter[:v.filterCursor]))
@@ -1179,11 +1357,16 @@ func (v *viewer) editorNodeID() string {
 // workspacePane is the editor and its results, or the active browse view.
 func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 	pane := ui.Col{Common: ui.Common{Key: "workspace", Grow: 1}, Gap: ui.GapSM}
+	head := tern.Nodes{paneTitle("Workspace", 2, v.inWorkspace())}
+	if !v.narrow {
+		head = append(head, ui.Text{Spans: []ui.Span{{T: "Ctrl+Enter runs · Tab moves focus", S: "muted"}}})
+	}
 	pane.Children = append(pane.Children, ui.Row{
 		Common:   ui.Common{Key: "head"},
 		Justify:  ui.JustifyBetween,
 		Align:    ui.AlignCenter,
-		Children: tern.Nodes{paneTitle("Workspace", 2, v.inWorkspace()), ui.Text{Spans: []ui.Span{{T: "Ctrl+Enter runs · Tab moves focus", S: "muted"}}}},
+		Wrap:     true,
+		Children: head,
 	})
 	pane.Children = append(pane.Children, tabs)
 	switch {
@@ -1261,11 +1444,12 @@ func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 			position = min(v.resultRow+1, len(v.snapshot.Rows))
 		}
 		pane.Children = append(pane.Children, resultGrid(v.snapshot, v.resultRow, v.resultCol, 0, gridOptions{
-			Scroll: true,
-			TopRow: v.resultRow,
-			TopCol: v.resultCol,
-			Hint:   "Enter: detail · arrows: move · PgUp/PgDn",
-			Status: fmt.Sprintf("%d/%d rows · %d/%d cols", position, len(v.snapshot.Rows), min(v.resultCol+1, len(v.snapshot.Columns)), len(v.snapshot.Columns)),
+			Scroll:   true,
+			TopRow:   v.resultRow,
+			TopCol:   v.resultCol,
+			PageCols: v.gridColumns(),
+			Hint:     "Enter: detail · arrows: move · PgUp/PgDn",
+			Status:   fmt.Sprintf("%d/%d rows · %d/%d cols", position, len(v.snapshot.Rows), min(v.resultCol+1, len(v.snapshot.Columns)), len(v.snapshot.Columns)),
 		}))
 	} else {
 		pane.Children = append(pane.Children, ui.Table{
@@ -1527,6 +1711,7 @@ func (v *viewer) workspaceStatus() ui.Row {
 		Common:   ui.Common{Key: "status"},
 		Justify:  ui.JustifyBetween,
 		Align:    ui.AlignCenter,
+		Wrap:     true,
 		Children: tern.Nodes{ui.Text{Spans: left}, ui.Text{Spans: []ui.Span{{T: status, S: "muted"}}}},
 	}
 }
@@ -1567,6 +1752,7 @@ func (v *viewer) queryLogPane() tern.Element {
 		Common:   ui.Common{Key: "head"},
 		Justify:  ui.JustifyBetween,
 		Align:    ui.AlignCenter,
+		Wrap:     true,
 		Children: tern.Nodes{paneTitle("Query Log", 3, v.inQueryLog()), actions},
 	})
 	table := queryLogTable(entries, v.logRow, size, v.logGeneration)
@@ -1625,11 +1811,11 @@ func queryLogTable(entries []QueryLogEntry, selected, size int, generation uint6
 		Selectable: true,
 		Empty:      ui.T("No query log entries"),
 		Cols: []ui.Column{
-			{ID: "time", Head: ui.T("Time"), Mono: true},
-			{ID: "status", Head: ui.T("Status")},
-			{ID: "statement", Head: ui.T("Statement"), Mono: true, Grow: 1},
-			{ID: "duration", Head: ui.T("Duration"), Mono: true, Priority: 1},
-			{ID: "message", Head: ui.T("Message"), Grow: 1, Priority: 2},
+			{ID: "time", Head: ui.T("Time"), Mono: true, Priority: 1},
+			{ID: "status", Head: ui.T("Status"), Priority: 2},
+			{ID: "statement", Head: ui.T("Statement"), Mono: true, Grow: 1, Priority: 5},
+			{ID: "duration", Head: ui.T("Duration"), Mono: true, Priority: 4},
+			{ID: "message", Head: ui.T("Message"), Priority: 3},
 		},
 	}
 	if len(entries) == 0 {
@@ -1899,6 +2085,16 @@ func (v *viewer) paneFocus(pane int) {
 		if pane == 3 {
 			v.logView = true
 		}
+		if v.narrow {
+			switch pane {
+			case 1:
+				v.narrowPane = narrowPaneDatabases
+			case 2:
+				v.narrowPane = narrowPaneWorkspace
+			case 3:
+				v.narrowPane = narrowPaneQueryLog
+			}
+		}
 	case 4:
 		if v.chatDockVisible() {
 			v.openChat()
@@ -1909,6 +2105,9 @@ func (v *viewer) paneFocus(pane int) {
 func (v *viewer) toggleFullscreen() {
 	if v.chatFocused() {
 		v.toggleChatFullscreen()
+		return
+	}
+	if v.narrow {
 		return
 	}
 	current := 2
@@ -3043,13 +3242,15 @@ func (v *viewer) statusDock() tern.Nodes {
 	if len(left) == 0 {
 		left = append(left, ui.Span{T: "Ready", S: "muted"})
 	}
-	right := []ui.Span{
-		{T: "Ctrl+Enter", S: "key"}, {T: " run  ", S: "muted"},
-		{T: "Ctrl+C", S: "key"}, {T: " cancel  ", S: "muted"},
-		{T: "Tab", S: "key"}, {T: " focus", S: "muted"},
-	}
-	if v.snapshot.Chat.Enabled {
-		right = append(right, ui.Span{T: "  " + "Ctrl+G", S: "key"}, ui.Span{T: " assistant", S: "muted"})
+	right := []ui.Span{}
+	if !v.narrow {
+		right = append(right,
+			ui.Span{T: "Ctrl+Enter", S: "key"}, ui.Span{T: " run  ", S: "muted"},
+			ui.Span{T: "Ctrl+C", S: "key"}, ui.Span{T: " cancel  ", S: "muted"},
+			ui.Span{T: "Tab", S: "key"}, ui.Span{T: " focus", S: "muted"})
+		if v.snapshot.Chat.Enabled {
+			right = append(right, ui.Span{T: "  Ctrl+G", S: "key"}, ui.Span{T: " assistant", S: "muted"})
+		}
 	}
 	leftNodes := tern.Nodes{}
 	if v.vimMode {
@@ -3068,12 +3269,16 @@ func (v *viewer) statusDock() tern.Nodes {
 		})
 	}
 	leftNodes = append(leftNodes, ui.Text{Spans: left})
+	statusRow := tern.Nodes{ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter, Wrap: true, Children: leftNodes}}
+	if len(right) > 0 {
+		statusRow = append(statusRow, ui.Text{Spans: right})
+	}
 	dock = append(dock, ui.Row{
 		Common:   ui.Common{Key: "status"},
 		Justify:  ui.JustifyBetween,
 		Align:    ui.AlignCenter,
 		Wrap:     true,
-		Children: tern.Nodes{ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter, Children: leftNodes}, ui.Text{Spans: right}},
+		Children: statusRow,
 	})
 	return dock
 }
@@ -4002,12 +4207,13 @@ func (v *viewer) browseContent() el.Div {
 					Scroll:   true,
 					TopRow:   v.browseRow,
 					TopCol:   v.browseCol,
+					PageCols: v.gridColumns(),
 					Sortable: true,
 					Sort:     v.browseSort,
 					PagePrev: v.browseOffset > 0,
 					PageNext: v.browseMore,
 					Pager:    true,
-					Hint:     "/ filter · r reset · s sort column",
+					Hint:     gridHint(v.narrow, "/ filter · r reset · s sort column"),
 					Status:   fmt.Sprintf("%s · %d-%d · %d/%d · page %d", v.browseItem.Name, first, last, position, rows, v.browseOffset/v.browseLimitValue()+1),
 				}))
 		} else {
@@ -4336,12 +4542,12 @@ func structureColumnsTable(columns []SchemaColumn) ui.Table {
 	table := ui.Table{
 		Common: ui.Common{Key: "structure-columns"},
 		Cols: []ui.Column{
-			{ID: "name", Head: ui.T("Column"), Mono: true},
-			{ID: "type", Head: ui.T("Type"), Mono: true},
-			{ID: "nullable", Head: ui.T("Nullable")},
-			{ID: "default", Head: ui.T("Default"), Mono: true, Priority: 1},
-			{ID: "key", Head: ui.T("Key"), Priority: 2},
-			{ID: "attributes", Head: ui.T("Attributes"), Priority: 3},
+			{ID: "name", Head: ui.T("Column"), Mono: true, Priority: 6},
+			{ID: "type", Head: ui.T("Type"), Mono: true, Priority: 5},
+			{ID: "nullable", Head: ui.T("Nullable"), Priority: 3},
+			{ID: "default", Head: ui.T("Default"), Mono: true, Priority: 2},
+			{ID: "key", Head: ui.T("Key"), Priority: 4},
+			{ID: "attributes", Head: ui.T("Attributes"), Priority: 1},
 		},
 	}
 	for i, column := range columns {
@@ -4376,10 +4582,10 @@ func structureIndexesTable(indexes []SchemaIndex) ui.Table {
 	table := ui.Table{
 		Common: ui.Common{Key: "structure-indexes"},
 		Cols: []ui.Column{
-			{ID: "name", Head: ui.T("Index"), Mono: true},
-			{ID: "columns", Head: ui.T("Columns"), Mono: true},
-			{ID: "unique", Head: ui.T("Unique"), Priority: 1},
-			{ID: "primary", Head: ui.T("Primary"), Priority: 2},
+			{ID: "name", Head: ui.T("Index"), Mono: true, Priority: 5},
+			{ID: "columns", Head: ui.T("Columns"), Mono: true, Priority: 4},
+			{ID: "unique", Head: ui.T("Unique"), Priority: 2},
+			{ID: "primary", Head: ui.T("Primary"), Priority: 1},
 		},
 	}
 	for i, index := range indexes {
@@ -4407,11 +4613,11 @@ func structureForeignKeysTable(keys []SchemaForeignKey) ui.Table {
 	table := ui.Table{
 		Common: ui.Common{Key: "structure-foreign-keys"},
 		Cols: []ui.Column{
-			{ID: "name", Head: ui.T("Foreign key"), Mono: true},
-			{ID: "columns", Head: ui.T("Columns"), Mono: true},
-			{ID: "references", Head: ui.T("References"), Mono: true},
+			{ID: "name", Head: ui.T("Foreign key"), Mono: true, Priority: 5},
+			{ID: "columns", Head: ui.T("Columns"), Mono: true, Priority: 4},
+			{ID: "references", Head: ui.T("References"), Mono: true, Priority: 3},
 			{ID: "on-delete", Head: ui.T("On delete"), Priority: 1},
-			{ID: "on-update", Head: ui.T("On update"), Priority: 2},
+			{ID: "on-update", Head: ui.T("On update"), Priority: 1},
 		},
 	}
 	for i, fk := range keys {
@@ -4481,6 +4687,31 @@ const (
 	paletteVisibleRows = 10
 )
 
+// gridColumns is how many data columns the result grid windows at once. Narrow
+// panes show fewer so the visible columns fit a phone's width.
+func gridHint(narrow bool, hint string) string {
+	if narrow {
+		return ""
+	}
+	return hint
+}
+
+func (v *viewer) gridColumns() int {
+	if !v.narrow {
+		return resultPageCols
+	}
+	switch {
+	case v.viewportCols <= 0 || v.viewportCols < 54:
+		return 2
+	case v.viewportCols < 72:
+		return 3
+	case v.viewportCols < 86:
+		return 4
+	default:
+		return 5
+	}
+}
+
 // scrollWindow centers a bounded visible window on index: the selection
 // stays visible while single steps move one cell, so rows and columns never
 // jump by a whole page.
@@ -4504,6 +4735,8 @@ type gridOptions struct {
 	// requested window origins; the grid clamps them.
 	Scroll         bool
 	TopRow, TopCol int
+	// PageCols caps the visible data columns; zero keeps resultPageCols.
+	PageCols int
 	// PagePrev and PageNext enable the database page buttons; Status is the
 	// footer summary the database block draws on the right, Hint the mute
 	// key legend on its left.
@@ -4523,17 +4756,21 @@ func resultGrid(snapshot Snapshot, row, col, rowOffset int, options ...gridOptio
 	if len(options) > 0 {
 		opts = options[0]
 	}
-	grid := el.Div{Common: ui.Common{Key: "results"}}
+	grid := el.Div{Common: ui.Common{Key: "results", Role: "perk-results"}}
 	if len(snapshot.Columns) == 0 {
 		grid.Children = append(grid.Children, ui.Text{Text: "No result columns"})
 		return grid
 	}
+	pageCols := opts.PageCols
+	if pageCols <= 0 {
+		pageCols = resultPageCols
+	}
 	col = min(max(col, 0), len(snapshot.Columns)-1)
-	colStart, colEnd := col/resultPageCols*resultPageCols, 0
+	colStart, colEnd := col/pageCols*pageCols, 0
 	if opts.Scroll {
-		colStart, colEnd = scrollWindow(opts.TopCol, len(snapshot.Columns), resultPageCols)
+		colStart, colEnd = scrollWindow(opts.TopCol, len(snapshot.Columns), pageCols)
 	} else {
-		colEnd = min(colStart+resultPageCols, len(snapshot.Columns))
+		colEnd = min(colStart+pageCols, len(snapshot.Columns))
 	}
 
 	head := el.Tr{Children: ui.Nodes(el.Th{Class: "perk-rownum", Text: "#"})}
@@ -4624,18 +4861,18 @@ func disabledUnless(enabled bool) ui.Disabled {
 // the cell it hit.
 func (v *viewer) selectGridCell(row, col int) bool {
 	if v.browseView {
-		start := v.browseRow / resultPageRows * resultPageRows
-		colStart := v.browseCol / resultPageCols * resultPageCols
-		if row >= start && row < min(start+resultPageRows, len(v.browseSnapshot.Rows)) && col >= colStart && col < min(colStart+resultPageCols, len(v.browseColumns)) {
+		start, end := scrollWindow(v.browseRow, len(v.browseSnapshot.Rows), resultPageRows)
+		colStart, colEnd := scrollWindow(v.browseCol, len(v.browseColumns), v.gridColumns())
+		if row >= start && row < end && col >= colStart && col < colEnd {
 			v.browseRow, v.browseCol, v.focus = row, col, 2
 			return true
 		}
 		return false
 	}
 	if v.results {
-		start := v.resultRow / resultPageRows * resultPageRows
-		colStart := v.resultCol / resultPageCols * resultPageCols
-		if row >= start && row < min(start+resultPageRows, len(v.snapshot.Rows)) && col >= colStart && col < min(colStart+resultPageCols, len(v.snapshot.Columns)) {
+		start, end := scrollWindow(v.resultRow, len(v.snapshot.Rows), resultPageRows)
+		colStart, colEnd := scrollWindow(v.resultCol, len(v.snapshot.Columns), v.gridColumns())
+		if row >= start && row < end && col >= colStart && col < colEnd {
 			v.resultRow, v.resultCol, v.focus, v.results, v.logView = row, col, 2, true, false
 			return true
 		}
@@ -4761,7 +4998,7 @@ func (v *viewer) finish(result queryResult) {
 		v.resultCol = 0
 		if !v.chatView {
 			v.results, v.logView, v.browseView = true, false, false
-			if v.focus != 0 {
+			if v.focus != 0 && !(v.narrow && v.chatFocused()) {
 				v.focus = 2
 			}
 		}
@@ -5427,6 +5664,18 @@ func (v *viewer) key(key tern.Key) bool {
 			v.logView = v.focus == 3
 			v.vimInsert = false
 		}
+		if v.narrow {
+			switch {
+			case v.chatFocused():
+				v.narrowPane = narrowPaneChat
+			case v.focus == 1 || v.focus == 4:
+				v.narrowPane = narrowPaneDatabases
+			case v.focus == 3:
+				v.narrowPane = narrowPaneQueryLog
+			default:
+				v.narrowPane = narrowPaneWorkspace
+			}
+		}
 		return true
 	}
 	if v.focus == 0 && v.vimMode {
@@ -5859,6 +6108,10 @@ func (v *viewer) edit(e *tern.Edit) bool {
 
 func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (changed, stop bool) {
 	canonicalizeInput(input)
+	focusBefore := v.focus
+	if v.narrow {
+		defer func() { v.syncNarrowFocus(focusBefore) }()
+	}
 	if v.quitDialog {
 		switch e := input.(type) {
 		case tern.Key:
@@ -6220,6 +6473,10 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		}
 		if item := v.selectedSchema(); item >= 0 && inspectable(v.snapshot.Schema[item]) {
 			v.startInspect(ctx)
+			if v.narrow {
+				v.narrowPane = narrowPaneWorkspace
+				v.focus = 2
+			}
 		}
 	}()
 	switch e := input.(type) {
@@ -6632,6 +6889,13 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			return true, false
 		}
 	case *tern.Select:
+		if e.ID == "main.panes" {
+			if v.narrow {
+				v.setNarrowPane(e.Item)
+				return true, false
+			}
+			return false, false
+		}
 		if index, ok := strings.CutPrefix(e.ID, "main.browse.write-mode-"); ok {
 			state := v.browseWrite
 			if state == nil || state.Saving || state.Confirming {
@@ -7290,6 +7554,7 @@ func RunWithUpdates(ctx context.Context, snapshot Snapshot, query func(context.C
 func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, query func(context.Context, string, bool) (Snapshot, error), inspect SchemaInspectFunc, updates <-chan Snapshot) (draft string, err error) {
 	v := newViewer(snapshot)
 	v.inspect = inspect
+	v.setViewport(session.Caps().Cols)
 	defer func() { v.stop(); draft = string(v.draft) }()
 	surface, err := session.Open(tern.SurfaceOptions{Mode: tern.Screen, Title: "Perk Workbench", Font: tern.FontSans, Discard: true})
 	if err != nil {
@@ -7342,6 +7607,9 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 			oldFocus := v.focus
 			oldEditor := v.editorNodeID()
 			v.updateSnapshot(snapshot)
+			if v.narrow {
+				v.syncNarrowFocus(oldFocus)
+			}
 			if v.focus == 0 && oldEditor != v.editorNodeID() {
 				id := v.editorNodeID()
 				focusAfterRender = &id
@@ -7370,6 +7638,9 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 				v.focus = 1
 			}
 			v.finish(result)
+			if v.narrow {
+				v.syncNarrowFocus(oldFocus)
+			}
 			if oldFocus == 8 && v.focus != 8 {
 				if err := surface.Focus(""); err != nil {
 					return draft, fmt.Errorf("focus Tern viewer: %w", err)
@@ -7401,6 +7672,7 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 			v.finishDocumentWrite(ctx, result)
 			changed = true
 		case result := <-v.externalEditor:
+			oldFocus := v.focus
 			v.externalEditor = nil
 			if result.err != nil {
 				v.message = "External editor failed: " + result.err.Error()
@@ -7412,6 +7684,9 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 				}
 				v.focus = 0
 				v.message = "Query updated from external editor"
+				if v.narrow {
+					v.syncNarrowFocus(oldFocus)
+				}
 			}
 			if err := surface.Focus(v.focusTarget()); err != nil {
 				return draft, fmt.Errorf("focus Tern editor: %w", err)
@@ -7420,6 +7695,16 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 		case next := <-inputs:
 			if next.err != nil {
 				return draft, next.err
+			}
+			if resize, ok := next.input.(*tern.Resize); ok {
+				if v.setViewport(resize.Cols) {
+					changed = true
+					if !v.modalScreenOpen() {
+						id := v.focusTarget()
+						focusAfterRender = &id
+					}
+				}
+				break
 			}
 			oldFocus := v.focus
 			oldQuitDialog := v.quitDialog

@@ -23,19 +23,23 @@ func modalOverlay(layer tern.Element) (ui.Overlay, bool) {
 
 func TestCanonicalActionIDs(t *testing.T) {
 	for raw, want := range map[string]string{
-		"main.header.1.connections":                    "dock.connections",
-		"main.header.1.plugins":                        "dock.plugins",
-		"main.body.right.query-log.2.0.load-3-0":       "main.query-log.load-3-0",
-		"main.body.right.query-log.2.1.prevpage":       "main.query-log.prevpage",
-		"main.body.right.query-log.list.item-3-0":      "main.query-log.list.item-3-0",
-		"main.body.right.query-log.list.item-3-0.copy": "main.query-log.list.item-3-0.copy",
-		"main.body.chat.actions.new":                   "main.chat.new",
-		"main.body.chat.composer.body.input":           "main.chat.input",
-		"main.body.chat.messages.suggestions":          "main.chat.suggestions",
-		"main.body.chat.slash.list":                    "main.chat.slash.list",
-		"main.chat.slash.list":                         "main.chat.slash.list",
-		"main.body.right.workspace.editor":             "dock.editor",
-		"main.body.right.workspace.editor-insert":      "dock.editor",
+		"main.header.1.connections":                               "dock.connections",
+		"main.header.1.plugins":                                   "dock.plugins",
+		"main.body.right.query-log.2.0.load-3-0":                  "main.query-log.load-3-0",
+		"main.body.right.query-log.2.1.prevpage":                  "main.query-log.prevpage",
+		"main.body.right.query-log.status.0.prevpage":             "main.query-log.prevpage",
+		"main.body.right.query-log.head.1.detail-0-0":             "main.query-log.detail-0-0",
+		"main.body.right.query-log.list.item-3-0":                 "main.query-log.list.item-3-0",
+		"main.body.right.query-log.list.item-3-0.copy":            "main.query-log.list.item-3-0.copy",
+		"main.body.chat.actions.new":                              "main.chat.new",
+		"main.body.chat.composer.body.input":                      "main.chat.input",
+		"main.body.chat.messages.suggestions":                     "main.chat.suggestions",
+		"main.body.chat.slash.list":                               "main.chat.slash.list",
+		"main.chat.slash.list":                                    "main.chat.slash.list",
+		"main.body.right.workspace.browse.results.pager.prevpage": "main.browse.results.prevpage",
+		"main.body.right.workspace.browse.results.pager.nextpage": "main.browse.results.nextpage",
+		"main.body.right.workspace.editor":                        "dock.editor",
+		"main.body.right.workspace.editor-insert":                 "dock.editor",
 	} {
 		if got := canonicalViewID(raw); got != want {
 			t.Errorf("canonicalViewID(%q) = %q, want %q", raw, got, want)

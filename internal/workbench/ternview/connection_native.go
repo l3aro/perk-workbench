@@ -251,6 +251,7 @@ func (v *viewer) connectionView() tern.View {
 		Common:   ui.Common{Key: "head"},
 		Justify:  ui.JustifyBetween,
 		Align:    ui.AlignCenter,
+		Wrap:     true,
 		Children: tern.Nodes{paneTitle("Profiles", 1, connectionProfileFocused(c)), paneCount(len(s.Profiles), "profile", "profiles")},
 	})
 	cursor := len(utf16.Encode(c.filter))
@@ -287,11 +288,16 @@ func (v *viewer) connectionView() tern.View {
 	profiles.Children = append(profiles.Children, compactButton(ui.Button{Common: ui.Common{Key: "new"}, Text: "New profile", Icon: ui.IconPlus}))
 
 	form := ui.Col{Common: ui.Common{Key: "form", Grow: 1}, Gap: ui.GapSM}
+	formHead := tern.Nodes{paneTitle("Connection", 2, !connectionProfileFocused(c))}
+	if !v.narrow {
+		formHead = append(formHead, ui.Text{Spans: []ui.Span{{T: "Tab moves controls", S: "muted"}}})
+	}
 	form.Children = append(form.Children, ui.Row{
 		Common:   ui.Common{Key: "head"},
 		Justify:  ui.JustifyBetween,
 		Align:    ui.AlignCenter,
-		Children: tern.Nodes{paneTitle("Connection", 2, !connectionProfileFocused(c)), ui.Text{Spans: []ui.Span{{T: "Tab moves controls", S: "muted"}}}},
+		Wrap:     true,
+		Children: formHead,
 	})
 	switch {
 	case s.Busy:
@@ -374,14 +380,23 @@ func (v *viewer) connectionView() tern.View {
 		}
 	}
 
-	panes := ui.Split{
-		Common:   ui.Common{Key: fmt.Sprintf("connection-%d", c.generation), Grow: 1},
-		Dir:      ui.SplitRow,
-		Variant:  ui.SplitGutter,
-		H:        ui.Frac(1),
-		Sizes:    []float64{0.28, 0.72},
-		Min:      []ui.Extent{ui.Ch(28), ui.Ch(40)},
-		Children: tern.Nodes{profiles, form},
+	var panes tern.Element
+	if v.narrow {
+		panes = ui.Col{
+			Common:   ui.Common{Key: fmt.Sprintf("connection-%d", c.generation), Grow: 1},
+			Gap:      ui.GapLG,
+			Children: tern.Nodes{profiles, form},
+		}
+	} else {
+		panes = ui.Split{
+			Common:   ui.Common{Key: fmt.Sprintf("connection-%d", c.generation), Grow: 1},
+			Dir:      ui.SplitRow,
+			Variant:  ui.SplitGutter,
+			H:        ui.Frac(1),
+			Sizes:    []float64{0.28, 0.72},
+			Min:      []ui.Extent{ui.Ch(28), ui.Ch(40)},
+			Children: tern.Nodes{profiles, form},
+		}
 	}
 	return tern.View{Main: tern.Nodes{v.connectionHeader(), panes}, Dock: v.connectionDock(), Layer: v.connectionLayer()}
 }
@@ -394,6 +409,7 @@ func (v *viewer) connectionHeader() ui.Row {
 		Common:  ui.Common{Key: "header"},
 		Justify: ui.JustifyBetween,
 		Align:   ui.AlignCenter,
+		Wrap:    true,
 		Children: tern.Nodes{
 			ui.Badge{Common: ui.Common{Tone: ui.ToneAccent}, Text: "PERK WORKBENCH"},
 			ui.Text{Spans: []ui.Span{{T: "Connections", S: "muted"}}},
@@ -425,19 +441,20 @@ func (v *viewer) connectionDock() tern.Nodes {
 	if status == "" {
 		status = "Select a saved connection or enter a new one"
 	}
+	children := tern.Nodes{ui.Text{Spans: []ui.Span{{T: status, S: "muted"}}}}
+	if !v.narrow {
+		children = append(children, ui.Text{Spans: []ui.Span{
+			{T: "Tab", S: "key"}, {T: " controls  ", S: "muted"},
+			{T: "Enter", S: "key"}, {T: " activate  ", S: "muted"},
+			{T: "Esc", S: "key"}, {T: " back", S: "muted"},
+		}})
+	}
 	return tern.Nodes{ui.Row{
-		Common:  ui.Common{Key: "status"},
-		Justify: ui.JustifyBetween,
-		Align:   ui.AlignCenter,
-		Wrap:    true,
-		Children: tern.Nodes{
-			ui.Text{Spans: []ui.Span{{T: status, S: "muted"}}},
-			ui.Text{Spans: []ui.Span{
-				{T: "Tab", S: "key"}, {T: " controls  ", S: "muted"},
-				{T: "Enter", S: "key"}, {T: " activate  ", S: "muted"},
-				{T: "Esc", S: "key"}, {T: " back", S: "muted"},
-			}},
-		},
+		Common:   ui.Common{Key: "status"},
+		Justify:  ui.JustifyBetween,
+		Align:    ui.AlignCenter,
+		Wrap:     true,
+		Children: children,
 	}}
 }
 

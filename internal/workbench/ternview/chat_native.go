@@ -210,7 +210,7 @@ func (v *viewer) acceptChatSlash(command nativeChatSlashCommand) {
 }
 
 func (v *viewer) chatSlashListID() string {
-	if v.chatView {
+	if v.chatView && !v.narrow {
 		return "main.chat.slash.list"
 	}
 	return "main.body.chat.slash.list"
@@ -269,7 +269,7 @@ func (v *viewer) chatFocused() bool {
 // chatInputID is the rendered id of the composer input for the current
 // layout: the dock nests under main.body, fullscreen sits directly in main.
 func (v *viewer) chatInputID() string {
-	if v.chatView {
+	if v.chatView && !v.narrow {
 		return "main.chat.composer.body.input"
 	}
 	return "main.body.chat.composer.body.input"
@@ -281,6 +281,9 @@ func (v *viewer) openChat() {
 		return
 	}
 	v.chatHidden = false
+	if v.narrow {
+		v.narrowPane = narrowPaneChat
+	}
 	v.focus = 10
 	id := v.chatInputID()
 	v.focusRequest = &id
@@ -311,6 +314,11 @@ func (v *viewer) toggleChatFullscreen() {
 	if v.chatHidden {
 		v.chatHidden = false
 	}
+	if v.narrow {
+		v.narrowPane = narrowPaneChat
+		v.openChat()
+		return
+	}
 	v.chatView = !v.chatView
 	if v.chatView && !v.chatFocused() {
 		v.focus = 10
@@ -322,7 +330,10 @@ func (v *viewer) toggleChatFullscreen() {
 }
 
 func (v *viewer) chatControls() []string {
-	controls := []string{"main.chat.new", "main.chat.apply-sql", "main.chat.configure", "main.chat.clear", "main.chat.delete", "main.chat.fullscreen"}
+	controls := []string{"main.chat.new", "main.chat.apply-sql", "main.chat.configure", "main.chat.clear", "main.chat.delete"}
+	if !v.narrow {
+		controls = append(controls, "main.chat.fullscreen")
+	}
 	for i := range v.snapshot.Chat.Conversations {
 		controls = append(controls, "main.chat."+logActionKey("conversation", v.chatGeneration, i))
 	}
@@ -404,7 +415,7 @@ func chatDockAction(selected, id, title string, icon ui.IconName) ui.Button {
 
 func (v *viewer) chatHeader(selected string) ui.Row {
 	chat := v.snapshot.Chat
-	if !v.chatView {
+	if !v.chatView || v.narrow {
 		left := ui.Row{
 			Common: ui.Common{Key: "brand"},
 			Gap:    ui.GapXS,
@@ -421,14 +432,19 @@ func (v *viewer) chatHeader(selected string) ui.Row {
 			Gap:    ui.GapXS,
 			Align:  ui.AlignCenter,
 			Wrap:   true,
-			Children: tern.Nodes{
-				chatDockAction(selected, "new", "New conversation", ui.IconPlus),
-				chatDockAction(selected, "apply-sql", "Apply latest SQL (Ctrl+A)", ui.IconCode),
-				chatDockAction(selected, "configure", "AI setup", ui.IconSliders),
-				chatDockAction(selected, "clear", "Clear chats (Ctrl+L)", ui.IconEraser),
-				chatDockAction(selected, "delete", "Delete chat (Ctrl+D)", ui.IconTrash),
-				chatDockAction(selected, "fullscreen", "Fullscreen assistant (f)", ui.IconExpand),
-			},
+			Children: func() tern.Nodes {
+				nodes := tern.Nodes{
+					chatDockAction(selected, "new", "New conversation", ui.IconPlus),
+					chatDockAction(selected, "apply-sql", "Apply latest SQL (Ctrl+A)", ui.IconCode),
+					chatDockAction(selected, "configure", "AI setup", ui.IconSliders),
+					chatDockAction(selected, "clear", "Clear chats (Ctrl+L)", ui.IconEraser),
+					chatDockAction(selected, "delete", "Delete chat (Ctrl+D)", ui.IconTrash),
+				}
+				if !v.narrow {
+					nodes = append(nodes, chatDockAction(selected, "fullscreen", "Fullscreen assistant (f)", ui.IconExpand))
+				}
+				return nodes
+			}(),
 		}
 		return ui.Row{
 			Common:   ui.Common{Key: "head", Role: "chat-head"},
@@ -637,7 +653,7 @@ func (v *viewer) chatThread() ui.Scroll {
 }
 
 func (v *viewer) chatSuggestionsVariant() ui.SuggestionsVariant {
-	if v.chatView {
+	if v.chatView && !v.narrow {
 		return ui.SuggestCards
 	}
 	return ui.SuggestRows
@@ -671,7 +687,7 @@ func (v *viewer) chatComposer(selected string) ui.Card {
 		fields = append(fields, ui.Text{Spans: []ui.Span{{T: "Conversation not opened: " + chat.SwitchError, S: "error"}}})
 	}
 	placeholder := "Ask about your database, or type / for commands"
-	if !v.chatView {
+	if !v.chatView || v.narrow {
 		placeholder = "Ask about your database…"
 	}
 	fields = append(fields, ui.Editor{

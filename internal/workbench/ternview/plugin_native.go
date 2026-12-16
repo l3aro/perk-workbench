@@ -148,6 +148,7 @@ func (v *viewer) pluginView() tern.View {
 		Common:   ui.Common{Key: "head"},
 		Justify:  ui.JustifyBetween,
 		Align:    ui.AlignCenter,
+		Wrap:     true,
 		Children: tern.Nodes{paneTitle("Plugins", 1, false), paneCount(len(s.Entries), "plugin", "plugins")},
 	})
 	for i, entry := range s.Entries {
@@ -175,6 +176,7 @@ func (v *viewer) pluginView() tern.View {
 		Common:   ui.Common{Key: "head"},
 		Justify:  ui.JustifyBetween,
 		Align:    ui.AlignCenter,
+		Wrap:     true,
 		Children: tern.Nodes{paneTitle("Plugin", 2, true)},
 	})
 	if s.Busy || p.pending != 0 {
@@ -234,14 +236,23 @@ func (v *viewer) pluginView() tern.View {
 			right.Children = append(right.Children, ui.Text{Spans: []ui.Span{{T: s.Message, S: "muted"}}})
 		}
 	}
-	body := ui.Split{
-		Common:   ui.Common{Key: fmt.Sprintf("plugins-%d", p.generation), Grow: 1},
-		Dir:      ui.SplitRow,
-		Variant:  ui.SplitGutter,
-		H:        ui.Frac(1),
-		Sizes:    []float64{0.34, 0.66},
-		Min:      []ui.Extent{ui.Ch(28), ui.Ch(40)},
-		Children: tern.Nodes{left, right},
+	var body tern.Element
+	if v.narrow {
+		body = ui.Col{
+			Common:   ui.Common{Key: fmt.Sprintf("plugins-%d", p.generation), Grow: 1},
+			Gap:      ui.GapLG,
+			Children: tern.Nodes{left, right},
+		}
+	} else {
+		body = ui.Split{
+			Common:   ui.Common{Key: fmt.Sprintf("plugins-%d", p.generation), Grow: 1},
+			Dir:      ui.SplitRow,
+			Variant:  ui.SplitGutter,
+			H:        ui.Frac(1),
+			Sizes:    []float64{0.34, 0.66},
+			Min:      []ui.Extent{ui.Ch(28), ui.Ch(40)},
+			Children: tern.Nodes{left, right},
+		}
 	}
 	return tern.View{Main: tern.Nodes{v.pluginHeader(), body}, Dock: v.pluginDock(), Layer: v.pluginLayer()}
 }
@@ -263,6 +274,7 @@ func (v *viewer) pluginHeader() ui.Row {
 		Common:  ui.Common{Key: "header"},
 		Justify: ui.JustifyBetween,
 		Align:   ui.AlignCenter,
+		Wrap:    true,
 		Children: tern.Nodes{
 			ui.Badge{Common: ui.Common{Tone: ui.ToneAccent}, Text: "PERK WORKBENCH"},
 			ui.Text{Spans: []ui.Span{{T: "Plugins", S: "muted"}}},
@@ -280,19 +292,20 @@ func (v *viewer) pluginDock() tern.Nodes {
 	if status == "" {
 		status = "Select a plugin or inspect an executable"
 	}
+	children := tern.Nodes{ui.Text{Spans: []ui.Span{{T: status, S: "muted"}}}}
+	if !v.narrow {
+		children = append(children, ui.Text{Spans: []ui.Span{
+			{T: "Tab", S: "key"}, {T: " controls  ", S: "muted"},
+			{T: "Enter", S: "key"}, {T: " activate  ", S: "muted"},
+			{T: "Esc", S: "key"}, {T: " back", S: "muted"},
+		}})
+	}
 	return tern.Nodes{ui.Row{
-		Common:  ui.Common{Key: "status"},
-		Justify: ui.JustifyBetween,
-		Align:   ui.AlignCenter,
-		Wrap:    true,
-		Children: tern.Nodes{
-			ui.Text{Spans: []ui.Span{{T: status, S: "muted"}}},
-			ui.Text{Spans: []ui.Span{
-				{T: "Tab", S: "key"}, {T: " controls  ", S: "muted"},
-				{T: "Enter", S: "key"}, {T: " activate  ", S: "muted"},
-				{T: "Esc", S: "key"}, {T: " back", S: "muted"},
-			}},
-		},
+		Common:   ui.Common{Key: "status"},
+		Justify:  ui.JustifyBetween,
+		Align:    ui.AlignCenter,
+		Wrap:     true,
+		Children: children,
 	}}
 }
 
