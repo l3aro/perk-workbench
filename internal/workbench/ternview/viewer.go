@@ -689,6 +689,8 @@ const nativeGridCSS = `
 .sf-ed-mode { display: none !important; }
 /* The query editor fills the pane in every mode. */
 [data-role="perk-editor"] { width: 100%; }
+/* Tern paints gutter split panes with --sf-card-bg (an opaque card color); keep them clear over a glass window. */
+.sf-split[data-variant="gutter"] .sf-split-pane { background: transparent !important; box-shadow: none !important; }
 `
 
 const (
