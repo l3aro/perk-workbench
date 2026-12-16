@@ -53,7 +53,7 @@ func (cm *Model) StartChat(ctx Context) (Model, Event, tea.Cmd) {
 	case "/new":
 		cm.NewConversation()
 		return *cm, StatusChanged{Text: "new conversation"}, nil
-	case "/history":
+	case "/resume":
 		return *cm, nil, cm.LoadHistory(ctx)
 	}
 	if cm.Client == nil {
@@ -229,7 +229,7 @@ func (cm *Model) StartChat(ctx Context) (Model, Event, tea.Cmd) {
 	return *cm, notice, tea.Batch(cmds...)
 }
 
-// LoadHistory loads the /history conversation list.
+// LoadHistory loads the /resume conversation list.
 func (cm *Model) LoadHistory(ctx Context) tea.Cmd {
 	if cm.History == nil {
 		return nil
@@ -637,7 +637,7 @@ func (cm *Model) AcceptChatCompletion() {
 func (cm Model) Commands() []CompletionItem {
 	return []CompletionItem{
 		{Label: "/new", InsertText: "/new", Kind: "command", Detail: "start a fresh conversation"},
-		{Label: "/history", InsertText: "/history", Kind: "command", Detail: "pick a saved conversation"},
+		{Label: "/resume", InsertText: "/resume", Kind: "command", Detail: "resume a saved conversation"},
 		{
 			Label: "/yolo", InsertText: "/yolo ", Kind: "command", Detail: "set assistant writes: on or off",
 			Args: []CompletionItem{

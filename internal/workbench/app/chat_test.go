@@ -298,7 +298,7 @@ func TestChat_slashNewStartsNewConversation(t *testing.T) {
 
 // TestChat_concurrentConversationsRunIndependently guards the core
 // concurrency contract: starting a second conversation (or switching to an
-// older one via the /history picker) must not interrupt a run that is still
+// older one via the /resume picker) must not interrupt a run that is still
 // streaming in the background, and both conversations must persist complete
 // histories.
 func TestChat_concurrentConversationsRunIndependently(t *testing.T) {
@@ -362,18 +362,18 @@ func TestChat_concurrentConversationsRunIndependently(t *testing.T) {
 		t.Fatalf("B messages = %#v", model.chat.component.Runs[idB].Messages)
 	}
 
-	// Switch back to A: open the /history picker, then drive the selection
+	// Switch back to A: open the /resume picker, then drive the selection
 	// handoff its submit produces (huh's own key handling is library
 	// plumbing; the load command it emits is the product contract).
-	model.chat.component.Input.SetValue("/history")
+	model.chat.component.Input.SetValue("/resume")
 	updated, cmdHistory := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = updated.(Model)
 	if cmdHistory == nil {
-		t.Fatal("/history sent no command")
+		t.Fatal("/resume sent no command")
 	}
 	model, cmdHistory = resolveChatCommand(model, cmdHistory)
 	if model.chat.component.HistoryPicker == nil {
-		t.Fatal("/history did not open the conversation picker")
+		t.Fatal("/resume did not open the conversation picker")
 	}
 	model.chat.component.HistoryChoice = idA // what a selection in the form binds
 	model.chat.component.HistoryPicker = nil // what the submit handler does first
@@ -415,7 +415,7 @@ func TestChat_concurrentConversationsRunIndependently(t *testing.T) {
 	}
 }
 
-// TestChat_staleConversationLoadIsDropped guards rapid /history selections:
+// TestChat_staleConversationLoadIsDropped guards rapid /resume selections:
 // a slow load for an earlier pick must not activate its conversation after a
 // newer pick already landed.
 func TestChat_staleConversationLoadIsDropped(t *testing.T) {
@@ -456,7 +456,7 @@ func TestChat_staleConversationLoadIsDropped(t *testing.T) {
 	}
 }
 
-// TestChat_historyOptionLabelPrefixesRunningConversations guards the /history
+// TestChat_historyOptionLabelPrefixesRunningConversations guards the /resume
 // picker labels: a conversation whose agent run is active gets a spinner
 // glyph prefix, idle ones do not.
 func TestChat_historyOptionLabelPrefixesRunningConversations(t *testing.T) {
@@ -596,10 +596,10 @@ func TestChat_completionArrowNavigation(t *testing.T) {
 	}
 }
 
-// TestChat_historySlashCommand guards the /history slash command: Enter on the
+// TestChat_resumeSlashCommand guards the /resume slash command: Enter on the
 // complete command loads conversations into the history picker instead of
 // sending an AI request.
-func TestChat_historySlashCommand(t *testing.T) {
+func TestChat_resumeSlashCommand(t *testing.T) {
 	history, err := ai.OpenHistory(filepath.Join(t.TempDir(), "conversations.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -616,13 +616,13 @@ func TestChat_historySlashCommand(t *testing.T) {
 
 	updated, _ := model.Update(tea.KeyPressMsg{Code: '4'}) // focus chat
 	model = updated.(Model)
-	model.chat.component.Input.SetValue("/history")
+	model.chat.component.Input.SetValue("/resume")
 	updated, _ = model.Update(tea.KeyPressMsg{Code: 'i'}) // enter insert
 	model = updated.(Model)
 	updated, command := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = updated.(Model)
 	if command == nil {
-		t.Fatal("/history sent no command")
+		t.Fatal("/resume sent no command")
 	}
 	msg := command()
 	if _, ok := msg.(chat.HistoryLoadedMsg); !ok {
@@ -631,7 +631,7 @@ func TestChat_historySlashCommand(t *testing.T) {
 	updated, _ = model.Update(msg)
 	model = updated.(Model)
 	if model.chat.component.HistoryPicker == nil {
-		t.Fatal("/history did not open the conversation picker")
+		t.Fatal("/resume did not open the conversation picker")
 	}
 }
 

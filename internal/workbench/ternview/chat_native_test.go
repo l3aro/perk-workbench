@@ -148,17 +148,130 @@ func TestNativeChatWaitsForSwitchAcknowledgment(t *testing.T) {
 	chat := ChatSnapshot{Enabled: true, ActiveID: "a", Drafts: map[string]string{"a": "message"}, Conversations: []ChatConversation{{ID: "b", Title: "B"}}}
 	v := newViewer(Snapshot{Chat: chat, ChatRequest: callback})
 	v.openChat()
-	v.input(ctx, nil, &tern.Action{ID: "main.chat.conversation-0-0"})
-	request := requests[0]
+	v.input(ctx, nil, &tern.Edit{ID: "main.chat.input", Len: 7, From: 0, To: 7, Text: "/resume", Cursor: 7})
+	v.input(ctx, nil, tern.Key{Name: "enter"})
+	if !v.chatResumeOpen {
+		t.Fatal("/resume did not open the conversation picker")
+	}
+	v.input(ctx, nil, tern.Key{Name: "enter"})
+	sendCount := func() int {
+		count := 0
+		for _, r := range requests {
+			if r.Action == "send" {
+				count++
+			}
+		}
+		return count
+	}
+	if len(requests) == 0 {
+		t.Fatal("resume selection sent no request")
+	}
+	request := requests[len(requests)-1]
+	if request.Action != "select" || request.ID != "b" {
+		t.Fatalf("resume request = %#v, want select of b", request)
+	}
 	v.input(ctx, nil, tern.Key{Name: "enter", Ctrl: true})
-	if len(requests) != 1 {
+	if sendCount() != 0 {
 		t.Fatal("sent before switch completed")
 	}
 	chat.SwitchRequestID, chat.SwitchError = request.RequestID, "not found"
 	v.updateSnapshot(Snapshot{Chat: chat, ChatRequest: callback})
+	v.input(ctx, nil, tern.Key{Name: "paste", Text: "retry"})
 	v.input(ctx, nil, tern.Key{Name: "enter", Ctrl: true})
-	if len(requests) != 2 || requests[1].Action != "send" || requests[1].ConversationID != "a" {
+	if sendCount() != 1 || requests[len(requests)-1].Action != "send" || requests[len(requests)-1].ConversationID != "a" {
 		t.Fatalf("switch failure did not restore sending: %#v", requests)
+	}
+}
+
+func TestNativeChatResumeModalPicksSavedConversation(t *testing.T) {
+	ctx := context.Background()
+	var requests []ChatRequest
+	callback := func(_ context.Context, request ChatRequest) { requests = append(requests, request) }
+	chat := ChatSnapshot{
+		Enabled:  true,
+		ActiveID: "a",
+		Conversations: []ChatConversation{
+			{ID: "a", Title: "Alpha"},
+			{ID: "b", Title: "Beta", Busy: true},
+			{ID: "c", Title: "Gamma"},
+		},
+	}
+	v := newViewer(Snapshot{Chat: chat, ChatRequest: callback})
+	v.openChat()
+	walkChatNode(v.chatContent(), func(node tern.Node) {
+		if node.Props["role"] == "chat-conversations" {
+			t.Fatal("inline conversations row is still rendered")
+		}
+	})
+
+	v.input(ctx, nil, &tern.Edit{ID: "main.chat.input", Len: 0, Text: "/resume", Cursor: 7})
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "enter"}); !changed {
+		t.Fatal("Enter on /resume was ignored")
+	}
+	if !v.chatResumeOpen || string(v.chatDraft) != "" {
+		t.Fatalf("resume modal open=%t draft=%q", v.chatResumeOpen, string(v.chatDraft))
+	}
+	for _, request := range requests {
+		if request.Action == "send" {
+			t.Fatalf("/resume sent a chat message: %#v", request)
+		}
+	}
+	overlay, ok := modalOverlay(v.view().Layer)
+	if !ok || !overlay.Modal || overlay.Common.Key != "chat-resume" {
+		t.Fatalf("resume layer = %#v", v.view().Layer)
+	}
+	if v.chatResumeIndex() != 0 {
+		t.Fatalf("initial resume selection = %d, want active conversation", v.chatResumeIndex())
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "down"}); !changed || v.chatResumeID != "b" {
+		t.Fatalf("down selection = %q, changed=%t", v.chatResumeID, changed)
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "home"}); !changed || v.chatResumeID != "a" {
+		t.Fatalf("home selection = %q, changed=%t", v.chatResumeID, changed)
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "escape"}); !changed || v.chatResumeOpen {
+		t.Fatalf("Escape did not close resume modal: changed=%t open=%t", changed, v.chatResumeOpen)
+	}
+	for _, request := range requests {
+		if request.Action == "select" {
+			t.Fatalf("cancelled resume selected a conversation: %#v", request)
+		}
+	}
+
+	v.input(ctx, nil, &tern.Edit{ID: "main.chat.input", Len: 0, Text: "/resume", Cursor: 7})
+	v.input(ctx, nil, tern.Key{Name: "enter"})
+	v.input(ctx, nil, &tern.Select{
+		ID:   "layer.chat-resume.list",
+		Item: fmt.Sprintf("layer.chat-resume.list.%s", logActionKey("item", v.chatGeneration, 2)),
+	})
+	if v.chatResumeID != "c" || !v.chatResumeOpen {
+		t.Fatalf("pointer selection = %q open=%t, want c open", v.chatResumeID, v.chatResumeOpen)
+	}
+	if changed, _ := v.input(ctx, nil, &tern.Action{ID: "layer.chat-resume.foot.resume"}); !changed || v.chatResumeOpen {
+		t.Fatalf("resume button changed=%t open=%t", changed, v.chatResumeOpen)
+	}
+	var selected *ChatRequest
+	for i := range requests {
+		if requests[i].Action == "select" {
+			selected = &requests[i]
+		}
+	}
+	if selected == nil || selected.ID != "c" {
+		t.Fatalf("resume selection = %#v, want c", selected)
+	}
+
+	// Selecting the active conversation closes the modal without a request.
+	requests = nil
+	v.input(ctx, nil, &tern.Edit{ID: "main.chat.input", Len: 0, Text: "/resume", Cursor: 7})
+	v.input(ctx, nil, tern.Key{Name: "enter"})
+	v.input(ctx, nil, tern.Key{Name: "enter"})
+	if v.chatResumeOpen {
+		t.Fatal("resuming the active conversation left the modal open")
+	}
+	for _, request := range requests {
+		if request.Action == "select" {
+			t.Fatalf("active conversation selected again: %#v", request)
+		}
 	}
 }
 

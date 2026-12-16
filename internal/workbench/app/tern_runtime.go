@@ -832,8 +832,6 @@ func (m Model) ternChatRequest(message ternChatRequestMsg) (tea.Model, tea.Cmd) 
 			s.sendError = "Assistant is already working"
 		case strings.TrimSpace(request.Text) == "":
 			s.sendError = "Message is empty"
-		case strings.EqualFold(strings.TrimSpace(request.Text), "/history"):
-			s.sendError = "Select a conversation from the history list"
 		}
 		if s.sendError != "" {
 			return m, nil

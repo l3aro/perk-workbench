@@ -29,7 +29,7 @@ func TestNativeChatSlashMenuShowsFiltersSelectsAndAccepts(t *testing.T) {
 	if len(list.Children) != 4 {
 		t.Fatalf("slash commands = %d, want 4", len(list.Children))
 	}
-	for i, want := range []string{"/new", "/history", "/yolo", "/share"} {
+	for i, want := range []string{"/new", "/resume", "/yolo", "/share"} {
 		item, ok := list.Children[i].(ui.Item)
 		if !ok {
 			t.Fatalf("item %d type = %T", i, list.Children[i])
@@ -120,7 +120,7 @@ func TestNativeChatSlashMenuShowsFiltersSelectsAndAccepts(t *testing.T) {
 	if changed, _ := v.input(ctx, nil, &tern.Select{
 		ID:   "main.body.chat.slash.list",
 		Item: "main.body.chat.slash.list.item-1",
-	}); !changed || string(v.chatDraft) != "/history" {
+	}); !changed || string(v.chatDraft) != "/resume" {
 		t.Fatalf("pointer select draft = %q, changed=%t", string(v.chatDraft), changed)
 	}
 	if _, ok := v.chatSlashMenu(); ok {

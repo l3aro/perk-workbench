@@ -434,7 +434,7 @@ type HistoryPickerOutcome struct {
 	Closed bool
 }
 
-// UpdateHistoryPicker drives the open /history conversation picker: Escape
+// UpdateHistoryPicker drives the open /resume conversation picker: Escape
 // closes it, every other message passes through to the form, and a
 // completed selection emits the picked conversation. The root loads the
 // conversation through LoadMessages.
@@ -453,7 +453,7 @@ func (cm Model) UpdateHistoryPicker(msg tea.Msg) (Model, HistoryPickerOutcome, t
 	return cm, HistoryPickerOutcome{Picked: conversationID}, command
 }
 
-// HistoryPickerContent renders the open /history conversation picker, or
+// HistoryPickerContent renders the open /resume conversation picker, or
 // "" when none is open. The root draws the picker overlay; the component
 // renders its body.
 func (cm Model) HistoryPickerContent() string {

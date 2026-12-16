@@ -67,7 +67,7 @@ type ResponseMsg struct {
 	Err            error
 }
 
-// HistoryLoadedMsg carries the /history conversation list.
+// HistoryLoadedMsg carries the /resume conversation list.
 type HistoryLoadedMsg struct {
 	ConnectionID  string
 	Conversations []ai.Conversation

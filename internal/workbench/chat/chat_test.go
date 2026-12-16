@@ -92,7 +92,7 @@ func TestCommands_parameterizedToggles(t *testing.T) {
 			argsByCommand[item.Label] = append(argsByCommand[item.Label], arg.Label)
 		}
 	}
-	for _, want := range []string{"/new", "/history", "/yolo", "/share"} {
+	for _, want := range []string{"/new", "/resume", "/yolo", "/share"} {
 		if !contains(labels, want) {
 			t.Fatalf("commands = %v, want %q", labels, want)
 		}
@@ -126,7 +126,7 @@ func contains(list []string, want string) bool {
 func TestCompletion_filterMoveAccept(t *testing.T) {
 	c := NewCompletion([]CompletionItem{
 		{Label: "/new"},
-		{Label: "/history"},
+		{Label: "/resume"},
 		{
 			Label: "/yolo", InsertText: "/yolo ",
 			Args: []CompletionItem{

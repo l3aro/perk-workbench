@@ -378,6 +378,8 @@ type viewer struct {
 	chatSlashIndex           int
 	chatSlashDismissed       string
 	chatControl              string
+	chatResumeOpen           bool
+	chatResumeID             string
 	chatGeneration           uint64
 	chatApprovalGeneration   uint64
 	chatApproval             ChatApproval
@@ -520,6 +522,9 @@ func (v *viewer) updateSnapshot(snapshot Snapshot) {
 	v.snapshot = snapshot
 	if v.vimMode != snapshot.VimMode {
 		v.vimMode, v.vimInsert = snapshot.VimMode, false
+	}
+	if !snapshot.Chat.Enabled {
+		v.chatResumeOpen = false
 	}
 	if !snapshot.Chat.Enabled && (v.chatView || v.chatHidden || v.focus == 10 || v.focus == 11) {
 		v.chatView, v.chatHidden = false, false
@@ -691,7 +696,7 @@ const nativeGridCSS = `
 /* The dock badge reports the mode; hide Tern's per-input chip. */
 [data-role="chat"] { flex: 1 1 auto; min-height: 0; }
 [data-role="chat-messages"] { flex: 1 1 auto; min-height: 0; }
-[data-role="chat-head"], [data-role="chat-conversations"], [data-role="chat-composer"], [data-role="chat-list"], [data-role="chat-empty"], [data-role="chat-slash-menu"] { width: 100%; max-width: 940px; margin-left: auto; margin-right: auto; box-sizing: border-box; }
+[data-role="chat-head"], [data-role="chat-composer"], [data-role="chat-list"], [data-role="chat-empty"], [data-role="chat-slash-menu"] { width: 100%; max-width: 940px; margin-left: auto; margin-right: auto; box-sizing: border-box; }
 [data-role="chat-messages"] > .sf-scroll-view:has([data-role="chat-empty"]) { display: flex; flex-direction: column; height: 100%; min-height: 0; box-sizing: border-box; }
 [data-role="chat-empty"] { flex: 1 1 auto; justify-content: center; padding: 24px 0; }
 [data-role="chat-empty"] .sf-suggestions { width: 100%; max-width: 720px; }
@@ -1903,6 +1908,8 @@ func (v *viewer) workspaceLayer() tern.Element {
 		overlay = v.browseCellEditOverlay()
 	case v.snapshot.Chat.Approval != nil && !v.chatApprovalHandled:
 		overlay = v.chatConfirmOverlay()
+	case v.chatResumeOpen:
+		overlay = v.chatResumeOverlay()
 	case len(v.explainChoices) > 0:
 		overlay = v.explainOverlay()
 	}
@@ -6416,6 +6423,50 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 					v.start(ctx, query, false)
 				}
 				return true, false
+			}
+		}
+		return false, false
+	}
+	if v.chatResumeOpen && !(v.snapshot.Chat.Approval != nil && !v.chatApprovalHandled) {
+		conversations := v.snapshot.Chat.Conversations
+		switch e := input.(type) {
+		case tern.Key:
+			switch {
+			case e.Is("escape"):
+				v.closeChatResume()
+				return true, false
+			case e.Is("up"), e.Is("k"):
+				return v.moveChatResume(-1), false
+			case e.Is("down"), e.Is("j"):
+				return v.moveChatResume(1), false
+			case e.Is("home"):
+				return v.selectChatResume(0), false
+			case e.Is("end"):
+				return v.selectChatResume(len(conversations) - 1), false
+			case e.Is("enter"):
+				return v.resumeChat(ctx), false
+			}
+		case *tern.Select:
+			if e.ID == "layer.chat-resume.list" {
+				if i, ok := chatResumeItemIndex(e.Item, v.chatGeneration); ok && i < len(conversations) {
+					v.chatResumeID = conversations[i].ID
+					return true, false
+				}
+			}
+		case *tern.Activate:
+			if e.ID == "layer.chat-resume.list" {
+				if i, ok := chatResumeItemIndex(e.Item, v.chatGeneration); ok && i < len(conversations) {
+					v.chatResumeID = conversations[i].ID
+					return v.resumeChat(ctx), false
+				}
+			}
+		case *tern.Action:
+			switch e.ID {
+			case "layer.chat-resume.foot.cancel":
+				v.closeChatResume()
+				return true, false
+			case "layer.chat-resume.foot.resume":
+				return v.resumeChat(ctx), false
 			}
 		}
 		return false, false

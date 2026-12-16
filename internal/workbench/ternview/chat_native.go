@@ -88,7 +88,7 @@ type nativeChatSlashCommand struct {
 func (v *viewer) chatSlashSpecs() []nativeChatSlashSpec {
 	return []nativeChatSlashSpec{
 		{Label: "/new", Detail: "Start a fresh conversation", Icon: ui.IconPlus},
-		{Label: "/history", Detail: "Pick a saved conversation", Icon: ui.IconHistory},
+		{Label: "/resume", Detail: "Resume a saved conversation", Icon: ui.IconHistory},
 		{
 			Label: "/yolo", Detail: "Set assistant writes: on or off", Icon: ui.IconWrench,
 			Args: []nativeChatSlashArg{
@@ -334,9 +334,6 @@ func (v *viewer) chatControls() []string {
 	if !v.narrow {
 		controls = append(controls, "main.chat.fullscreen")
 	}
-	for i := range v.snapshot.Chat.Conversations {
-		controls = append(controls, "main.chat."+logActionKey("conversation", v.chatGeneration, i))
-	}
 	if v.snapshot.Chat.Busy {
 		controls = append(controls, "main.chat.cancel")
 	}
@@ -393,9 +390,6 @@ func (v *viewer) chatContent() ui.Col {
 	}
 	content := ui.Col{Common: ui.Common{Key: "chat", Role: "chat", Grow: 1}, Gap: ui.GapSM}
 	content.Children = append(content.Children, v.chatHeader(selected))
-	if len(v.snapshot.Chat.Conversations) > 0 {
-		content.Children = append(content.Children, v.chatConversations(selected))
-	}
 	content.Children = append(content.Children, v.chatThread())
 	if menu, ok := v.chatSlashMenu(); ok {
 		content.Children = append(content.Children, menu)
@@ -500,42 +494,151 @@ func (v *viewer) chatHeader(selected string) ui.Row {
 	}
 }
 
-func (v *viewer) chatConversations(selected string) ui.Row {
-	row := ui.Row{
-		Common: ui.Common{Key: "conversations", Role: "chat-conversations"},
-		Gap:    ui.GapXS,
-		Align:  ui.AlignCenter,
-		Wrap:   true,
+func (v *viewer) chatResumeIndex() int {
+	for i, conversation := range v.snapshot.Chat.Conversations {
+		if conversation.ID == v.chatResumeID {
+			return i
+		}
 	}
-	row.Children = append(row.Children, ui.Text{Spans: []ui.Span{{T: "Conversations", S: "muted"}}})
+	return -1
+}
+
+func (v *viewer) selectChatResume(index int) bool {
+	conversations := v.snapshot.Chat.Conversations
+	if index < 0 || index >= len(conversations) || conversations[index].ID == v.chatResumeID {
+		return false
+	}
+	v.chatResumeID = conversations[index].ID
+	return true
+}
+
+func (v *viewer) moveChatResume(delta int) bool {
+	count := len(v.snapshot.Chat.Conversations)
+	if count == 0 {
+		return false
+	}
+	index := v.chatResumeIndex()
+	if index < 0 {
+		index = 0
+	} else {
+		index = min(max(index+delta, 0), count-1)
+	}
+	return v.selectChatResume(index)
+}
+
+func (v *viewer) openChatResume() bool {
+	if !v.chatVisible() {
+		return false
+	}
+	v.chatResumeOpen = true
+	v.chatResumeID = v.snapshot.Chat.ActiveID
+	if v.chatResumeIndex() < 0 {
+		if len(v.snapshot.Chat.Conversations) > 0 {
+			v.chatResumeID = v.snapshot.Chat.Conversations[0].ID
+		} else {
+			v.chatResumeID = ""
+		}
+	}
+	v.chatDraft = nil
+	v.chatCursor = 0
+	v.chatHistoryIndex = -1
+	v.chatSlashEdited()
+	return true
+}
+
+func (v *viewer) closeChatResume() {
+	v.chatResumeOpen = false
+	if v.chatVisible() && v.focus == 10 {
+		id := v.chatInputID()
+		v.focusRequest = &id
+	}
+}
+
+func (v *viewer) resumeChat(ctx context.Context) bool {
+	if !v.chatResumeOpen {
+		return false
+	}
+	index := v.chatResumeIndex()
+	if index < 0 {
+		v.closeChatResume()
+		return true
+	}
+	target := v.snapshot.Chat.Conversations[index].ID
+	if target == v.snapshot.Chat.ActiveID {
+		v.closeChatResume()
+		return true
+	}
+	if v.chatSwitchPending != 0 || v.snapshot.Chat.Selecting || v.snapshot.ChatRequest == nil {
+		return false
+	}
+	v.chatSwitchPending = chatRequestSequence.Add(1)
+	v.closeChatResume()
+	v.snapshot.ChatRequest(ctx, ChatRequest{Action: "select", ID: target, ConversationID: v.snapshot.Chat.ActiveID, RunID: v.snapshot.Chat.RunID, RequestID: v.chatSwitchPending})
+	return true
+}
+
+func chatResumeItemIndex(item string, generation uint64) (int, bool) {
+	prefix := fmt.Sprintf("layer.chat-resume.list.item-%d-", generation)
+	index, ok := strings.CutPrefix(item, prefix)
+	if !ok {
+		return 0, false
+	}
+	i, err := strconv.Atoi(index)
+	return i, err == nil && i >= 0
+}
+
+func (v *viewer) chatResumeOverlay() tern.Element {
+	selected := v.chatResumeIndex()
+	list := ui.List{
+		CommonWithoutMax: ui.CommonWithoutMax{Key: "list", Aria: "Saved conversations"},
+		Max:              ui.MaxLines(10),
+		Empty:            ui.T("No saved conversations"),
+	}
 	for i, conversation := range v.snapshot.Chat.Conversations {
 		title := conversation.Title
 		if title == "" {
 			title = "Untitled chat"
 		}
-		key := logActionKey("conversation", v.chatGeneration, i)
-		button := ui.Button{
-			Common:  ui.Common{Key: key, Title: title},
-			Text:    title,
-			Size:    ui.SizeSM,
-			Variant: ui.ButtonQuiet,
-			Icon:    ui.IconMessage,
+		item := ui.Item{
+			Common: ui.Common{Key: logActionKey("item", v.chatGeneration, i), Title: title},
+			Label:  ui.T(title),
+			Icon:   ui.IconMessage,
 		}
 		if conversation.Busy {
-			button.Icon = ui.IconActivity
+			item.Icon = ui.IconActivity
+			item.Detail = ui.T("Working")
 		}
 		if conversation.ID == v.snapshot.Chat.ActiveID {
-			button.Variant = ui.ButtonDefault
-			button.On = true
+			item.Value = ui.T("Current")
 		}
-		if chatSelected(selected, key) {
-			button.Mark = ui.MarkPick
-		}
-		row.Children = append(row.Children, button)
+		list.Children = append(list.Children, item)
 	}
-	return row
+	if selected >= 0 {
+		list.Selected = "layer.chat-resume.list." + logActionKey("item", v.chatGeneration, selected)
+	}
+	resume := ui.Button{Common: ui.Common{Key: "resume"}, Text: "Resume", Icon: ui.IconHistory, Variant: ui.ButtonPrimary}
+	if selected < 0 {
+		resume.Disabled = ui.Because("No saved conversation selected")
+	}
+	foot := ui.Row{
+		Common:  ui.Common{Key: "foot"},
+		Gap:     ui.GapSM,
+		Justify: ui.JustifyEnd,
+		Children: tern.Nodes{
+			ui.Button{Common: ui.Common{Key: "cancel"}, Text: "Cancel", Variant: ui.ButtonQuiet, Keys: []string{"escape"}},
+			resume,
+		},
+	}
+	return ui.Overlay{
+		Common:   ui.Common{Key: "chat-resume", Role: "chat-resume-overlay"},
+		Modal:    true,
+		Size:     ui.SizeSM,
+		Icon:     ui.IconHistory,
+		Head:     ui.T("Resume conversation"),
+		Foot:     foot,
+		Children: tern.Nodes{list},
+	}
 }
-
 func (v *viewer) chatThread() ui.Scroll {
 	chat := v.snapshot.Chat
 	live := chat.Busy || chat.Streaming != "" || chat.ToolActivity != ""
@@ -726,10 +829,13 @@ func (v *viewer) chatComposer(selected string) ui.Card {
 }
 
 func (v *viewer) chatSend(ctx context.Context) bool {
+	text := string(v.chatDraft)
+	if strings.EqualFold(strings.TrimSpace(text), "/resume") {
+		return v.openChatResume()
+	}
 	if disabled, _ := v.chatSendDisabled(); disabled {
 		return false
 	}
-	text := string(v.chatDraft)
 	v.chatPendingID = chatRequestSequence.Add(1)
 	v.chatPendingConversation = v.snapshot.Chat.ActiveID
 	v.chatPendingEdited = false
@@ -787,22 +893,6 @@ func (v *viewer) chatAction(ctx context.Context, id string) bool {
 		v.chatApprovalHandled = true
 		v.snapshot.ChatRequest(ctx, ChatRequest{Action: action, ID: v.snapshot.Chat.Approval.ID})
 		return true
-	}
-	prefix := fmt.Sprintf("main.chat.conversation-%d-", v.chatGeneration)
-	if index, ok := strings.CutPrefix(id, prefix); ok {
-		i, err := strconv.Atoi(index)
-		if err == nil && i >= 0 && i < len(v.snapshot.Chat.Conversations) {
-			if v.chatSwitchPending != 0 || v.snapshot.Chat.Selecting {
-				return false
-			}
-			target := v.snapshot.Chat.Conversations[i].ID
-			if target == v.snapshot.Chat.ActiveID {
-				return false
-			}
-			v.chatSwitchPending = chatRequestSequence.Add(1)
-			v.snapshot.ChatRequest(ctx, ChatRequest{Action: "select", ID: target, ConversationID: v.snapshot.Chat.ActiveID, RunID: v.snapshot.Chat.RunID, RequestID: v.chatSwitchPending})
-			return true
-		}
 	}
 	return false
 }
@@ -932,6 +1022,9 @@ func (v *viewer) chatKey(ctx context.Context, key tern.Key) bool {
 				if !exact {
 					return true
 				}
+				if strings.EqualFold(command.Insert, "/resume") {
+					return v.openChatResume()
+				}
 				return v.chatSend(ctx)
 			}
 		}
@@ -940,6 +1033,9 @@ func (v *viewer) chatKey(ctx context.Context, key tern.Key) bool {
 		text := string(v.chatDraft)
 		if v.chatSlashExact(text) {
 			v.dismissChatSlash()
+			if strings.EqualFold(strings.TrimSpace(text), "/resume") {
+				return v.openChatResume()
+			}
 			return v.chatSend(ctx)
 		}
 		if v.chatSlashNeedsArgs(text) {

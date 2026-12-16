@@ -180,6 +180,6 @@ Routing selects an agent; it does not bypass connection permissions or write con
 | Toggle chat visibility | <kbd>Ctrl</kbd>+<kbd>G</kbd> | Shows or hides the pane |
 | Apply generated SQL | <kbd>Ctrl</kbd>+<kbd>A</kbd> | Places the latest generated SQL in the editor; does not execute it |
 | Start a new chat | `/new` | Starts a new chat |
-| Open chat history | `/history` | Opens chat history |
+| Resume a saved chat | `/resume` | Opens the saved conversation picker |
 | Toggle result sharing | `/share on`, `/share off` | Enables or disables visible result sharing |
 | Toggle confirmation bypass | `/yolo on`, `/yolo off` | Enables or disables YOLO mode |

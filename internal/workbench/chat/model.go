@@ -174,7 +174,7 @@ type Model struct {
 	ActiveID string // conversation shown; "" is the fresh unsent view
 	Runs     map[string]*Run
 	NextGen  int64 // globally unique turn ids across concurrent runs
-	LoadSeq  int64 // bumps on each /history selection; drops stale loads
+	LoadSeq  int64 // bumps on each /resume selection; drops stale loads
 	Enabled  bool
 	Visible  bool
 
@@ -184,7 +184,7 @@ type Model struct {
 	glamour       *glamour.TermRenderer
 	glamourStyle  string
 	Completion    Completion // slash-command suggestions while typing
-	// HistoryPicker is the /history conversation picker overlay.
+	// HistoryPicker is the /resume conversation picker overlay.
 	HistoryPicker *huh.Form
 	// KeepInsert keeps the chat input in insert mode after a release
 	// click inside the chat pane.
@@ -487,7 +487,7 @@ func (cm *Model) Reset() {
 	cm.RefreshView()
 }
 
-// HistoryOptionLabel renders a conversation title for the /history
+// HistoryOptionLabel renders a conversation title for the /resume
 // picker, prefixing a spinner glyph while that conversation's agent run
 // is active. The glyph is static while the picker is open: the picker is
 // not rebuilt on every tick.
