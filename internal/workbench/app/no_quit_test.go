@@ -152,8 +152,8 @@ func TestNoQuit_quitDialogConfirmedDoesNotQuit(t *testing.T) {
 		t.Fatal("openQuitDialog did not open a dialog")
 	}
 
-	// Select the "Quit" option (option index 1) and confirm.
-	model.overlay.quitDialog.Selected = 1
+	// Select the "Quit" option (option index 0) and confirm.
+	model.overlay.quitDialog.Selected = 0
 	updated, command := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = updated.(Model)
 	if commandQuits(command) {

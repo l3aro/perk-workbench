@@ -2809,8 +2809,8 @@ func (v *viewer) quitDialogOverlay() tern.Element {
 		Gap:     ui.GapSM,
 		Justify: ui.JustifyEnd,
 		Children: tern.Nodes{
-			ui.Button{Common: ui.Common{Key: "disconnect"}, Text: "Disconnect", Variant: ui.ButtonQuiet, Keys: []string{"d"}},
 			ui.Button{Common: ui.Common{Key: "quit"}, Text: "Quit", Variant: ui.ButtonDanger, Keys: []string{"q"}},
+			ui.Button{Common: ui.Common{Key: "disconnect"}, Text: "Disconnect", Variant: ui.ButtonQuiet, Keys: []string{"d"}},
 			ui.Button{Common: ui.Common{Key: "cancel"}, Text: "Cancel", Variant: ui.ButtonQuiet, Keys: []string{"c"}},
 		},
 	}
@@ -2821,7 +2821,7 @@ func (v *viewer) quitDialogOverlay() tern.Element {
 		Icon:     ui.IconWarn,
 		Head:     ui.T("Quit Perk Workbench?"),
 		Foot:     foot,
-		Children: tern.Nodes{ui.Text{Spans: []ui.Span{{T: "Disconnect closes the connection and keeps the session open; Quit ends the session.", S: "muted"}}}},
+		Children: tern.Nodes{ui.Text{Spans: []ui.Span{{T: "Quit ends the session; Disconnect closes the connection and keeps the session open.", S: "muted"}}}},
 	}
 }
 

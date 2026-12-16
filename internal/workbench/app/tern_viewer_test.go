@@ -1389,7 +1389,7 @@ func TestTernViewerDisconnectWaitsForQueuedSession(t *testing.T) {
 		cancel()
 	}
 	model = model.openQuitDialog()
-	model.overlay.quitDialog.Selected = 0
+	model.overlay.quitDialog.Selected = 1
 	updated, _ := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = updated.(Model)
 	if !canceled || service.closed || model.Database != service || model.State != stateReady {

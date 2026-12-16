@@ -199,7 +199,7 @@ func TestFormMode_confirmEnterDefaultYes_closesForm(t *testing.T) {
 }
 
 // TestFormMode_quitDialogFromSQLTab_EnterCancelStaysNormal exercises the bug:
-// SQL tab normal mode → Ctrl+Q opens quitDialog (Disconnect/Quit/Cancel) →
+// SQL tab normal mode → Ctrl+Q opens quitDialog (Quit/Disconnect/Cancel) →
 // navigate to Cancel → Enter. Enter must complete the dialog, not trigger
 // formRouteParent → form.edit (which enters insert mode on the SQL editor).
 func TestFormMode_quitDialogFromSQLTab_EnterCancelStaysNormal(t *testing.T) {

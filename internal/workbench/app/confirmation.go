@@ -22,8 +22,8 @@ func newConfirmationDialog(title, description string, options []confirmationOpti
 // (d/q/c) so the dialog completes on a single press.
 func (m Model) openQuitDialog() Model {
 	m.overlay.quitDialog = newConfirmationDialog("Quit?", "", []confirmationOption{
-		{Label: "Disconnect", Action: "disconnect", Key: 'd'},
 		{Label: "Quit", Action: "quit", Key: 'q'},
+		{Label: "Disconnect", Action: "disconnect", Key: 'd'},
 		{Label: "Cancel", Action: "cancel", Key: 'c'},
 	})
 	return m
