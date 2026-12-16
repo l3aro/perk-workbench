@@ -199,3 +199,29 @@ func TestVimModeOffKeepsNativeEditing(t *testing.T) {
 		t.Fatalf("editor mode = %q, want native editing", editor.Mode)
 	}
 }
+
+func TestVimNormalModePaneShortcuts(t *testing.T) {
+	ctx := context.Background()
+	v := newViewer(Snapshot{Statement: "select 1", VimMode: true, Chat: ChatSnapshot{Enabled: true}})
+	defer v.stop()
+	cases := []struct {
+		key   string
+		check func() bool
+	}{
+		{"1", func() bool { return v.focus == 1 && !v.results && !v.logView }},
+		{"2", func() bool { return v.focus == 2 && v.results && !v.logView }},
+		{"3", func() bool { return v.focus == 3 && v.logView && !v.results }},
+		{"4", func() bool { return v.focus == 10 }},
+	}
+	for _, tc := range cases {
+		v.focus, v.vimInsert = 0, false
+		if changed, _ := v.input(ctx, nil, tern.Key{Name: tc.key, Text: tc.key}); !changed || !tc.check() {
+			t.Fatalf("normal-mode %s: changed=%t focus=%d results=%t log=%t", tc.key, changed, v.focus, v.results, v.logView)
+		}
+	}
+	// 0 stays a line-start motion, not a pane shortcut.
+	v.focus, v.vimInsert, v.cursor = 0, false, 4
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "0", Text: "0"}); !changed || v.cursor != 0 {
+		t.Fatalf("normal-mode 0: changed=%t cursor=%d", changed, v.cursor)
+	}
+}

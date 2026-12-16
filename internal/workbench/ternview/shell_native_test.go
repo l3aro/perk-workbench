@@ -178,3 +178,37 @@ func TestGridWindowKeepsSelectionVisibleAtWindowEdge(t *testing.T) {
 	browse.browseItem = SchemaItem{Name: "items"}
 	check(t, gridFor(t, browse))
 }
+
+func TestPaneSwitchClearsPreviousPaneViewState(t *testing.T) {
+	ctx := context.Background()
+	v := newViewer(Snapshot{
+		Schema:   []SchemaItem{{Name: "items", Kind: "table"}},
+		QueryLog: []QueryLogEntry{{Statement: "select 1", Status: "success", Replayable: true}},
+	})
+	defer v.stop()
+	v.inspect = func(context.Context, SchemaItem, SchemaSection) (SchemaInspection, error) {
+		return SchemaInspection{}, nil
+	}
+
+	// From the query log, 1 focuses Databases; Enter must inspect the
+	// selected table rather than open the last query log detail.
+	v.paneFocus(3)
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "1", Text: "1"}); !changed || v.focus != 1 || v.logView || v.results {
+		t.Fatalf("switch from log: focus=%d log=%t results=%t", v.focus, v.logView, v.results)
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "enter"}); !changed || !v.inspectOpen || v.logDetail != nil {
+		t.Fatalf("Enter after log switch: inspect=%t logDetail=%v", v.inspectOpen, v.logDetail)
+	}
+	v.finishInspect(<-v.inspectDone)
+	v.closeInspect()
+
+	// The same stale-state bug existed after focusing the results grid.
+	v.focus, v.results = 2, true
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "1", Text: "1"}); !changed || v.focus != 1 || v.results || v.logView {
+		t.Fatalf("switch from results: focus=%d results=%t log=%t", v.focus, v.results, v.logView)
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "enter"}); !changed || !v.inspectOpen || v.cellDetail != nil {
+		t.Fatalf("Enter after results switch: inspect=%t cellDetail=%v", v.inspectOpen, v.cellDetail)
+	}
+	v.finishInspect(<-v.inspectDone)
+}

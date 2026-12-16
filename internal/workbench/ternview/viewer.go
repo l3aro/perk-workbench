@@ -880,7 +880,7 @@ func (v *viewer) setNarrowPane(pane string) {
 	switch pane {
 	case narrowPaneDatabases:
 		if v.focus != 1 && v.focus != 4 {
-			v.focus = 1
+			v.focusPane(1)
 		}
 	case narrowPaneWorkspace:
 		v.chatView = false
@@ -891,10 +891,12 @@ func (v *viewer) setNarrowPane(pane string) {
 				v.focus = 2
 			} else {
 				v.focus = 0
+				v.results = false
+				v.logView = false
 			}
 		}
 	case narrowPaneQueryLog:
-		v.focus, v.logView = 3, true
+		v.focusPane(3)
 	case narrowPaneChat:
 		v.openChat()
 	}
@@ -2069,8 +2071,13 @@ func (v *viewer) filteredPaletteCommands() []paletteCommand {
 }
 
 // navigationFocus reports whether the focused pane is a navigation surface
-// (not a text field), where single-letter shortcuts are safe.
+// (not a text field), where single-letter shortcuts are safe. The editor in
+// Vim normal mode is a navigation surface too: plain keys are commands, not
+// text, so pane switches such as 1/2/3/4 must still reach the shortcut router.
 func (v *viewer) navigationFocus() bool {
+	if v.focus == 0 && v.vimMode && !v.vimInsert {
+		return true
+	}
 	switch v.focus {
 	case 1, 2, 3, 9:
 		return true
@@ -2078,13 +2085,23 @@ func (v *viewer) navigationFocus() bool {
 	return false
 }
 
+// focusPane moves keyboard focus to a numbered pane and clears the view
+// flags owned by the pane being left, so keys keep routing to the focused
+// pane rather than the previously focused results grid or query log.
+func (v *viewer) focusPane(pane int) {
+	v.focus = pane
+	if pane != 2 {
+		v.browseView = false
+	}
+	v.results = pane == 2 && !v.browseView
+	v.logView = pane == 3
+	v.vimInsert = false
+}
+
 func (v *viewer) paneFocus(pane int) {
 	switch pane {
 	case 1, 2, 3:
-		v.focus = pane
-		if pane == 3 {
-			v.logView = true
-		}
+		v.focusPane(pane)
 		if v.narrow {
 			switch pane {
 			case 1:
@@ -5613,10 +5630,6 @@ func (v *viewer) key(key tern.Key) bool {
 			} else {
 				v.paneFocus(1)
 			}
-			v.browseView = false
-			v.results = v.focus == 2
-			v.logView = v.focus == 3
-			v.vimInsert = false
 			return true
 		}
 		switch {
@@ -5659,10 +5672,7 @@ func (v *viewer) key(key tern.Key) bool {
 			}
 		}
 		if v.focus > 0 {
-			v.browseView = false
-			v.results = v.focus == 2
-			v.logView = v.focus == 3
-			v.vimInsert = false
+			v.focusPane(v.focus)
 		}
 		if v.narrow {
 			switch {
