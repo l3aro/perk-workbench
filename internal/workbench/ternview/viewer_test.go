@@ -1835,6 +1835,10 @@ func TestQueryLogTableMetadata(t *testing.T) {
 	if timeCell.Text.String() != "10:00" || !strings.Contains(timeCell.Title, "2024-01-02 10:00:00") {
 		t.Fatalf("time cell = %#v", timeCell)
 	}
+	statusCell := row.Cells["status"].(ui.TextCell)
+	if statusCell.Text.String() != "success" || statusCell.Dot != ui.ToneSuccess {
+		t.Fatalf("status cell = %#v, want success text and tone", statusCell)
+	}
 	if duration := row.Cells["duration"].(ui.TextCell).Text.String(); duration != "1.235ms" {
 		t.Fatalf("duration = %q", duration)
 	}

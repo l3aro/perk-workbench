@@ -1819,10 +1819,10 @@ func queryLogTable(entries []QueryLogEntry, selected, size int, generation uint6
 		Empty:      ui.T("No query log entries"),
 		Cols: []ui.Column{
 			{ID: "time", Head: ui.T("Time"), Mono: true, Priority: 1},
-			{ID: "status", Head: ui.T("Status"), Priority: 2},
+			{ID: "status", Head: ui.T("Status"), Priority: 4},
 			{ID: "statement", Head: ui.T("Statement"), Mono: true, Grow: 1, Priority: 5},
-			{ID: "duration", Head: ui.T("Duration"), Mono: true, Priority: 4},
-			{ID: "message", Head: ui.T("Message"), Priority: 3},
+			{ID: "duration", Head: ui.T("Duration"), Mono: true, Priority: 3},
+			{ID: "message", Head: ui.T("Message"), Grow: 1, Priority: 2},
 		},
 	}
 	if len(entries) == 0 {
@@ -1832,8 +1832,9 @@ func queryLogTable(entries []QueryLogEntry, selected, size int, generation uint6
 	for i := start; i < min(start+size, len(entries)); i++ {
 		entry := entries[i]
 		id := nativeQueryLogListID + "." + logActionKey("item", generation, i)
+		status := normalizedQueryLogStatus(entry.Status)
 		tone := ui.ToneSuccess
-		switch entry.Status {
+		switch status {
 		case "failed":
 			tone = ui.ToneError
 		case "canceled":
@@ -1854,7 +1855,7 @@ func queryLogTable(entries []QueryLogEntry, selected, size int, generation uint6
 			ID: id,
 			Cells: map[string]ui.Cell{
 				"time":      ui.TextCell{Text: ui.T(entry.Time), Title: timeTitle},
-				"status":    ui.TextCell{Text: ui.T(entry.Status), Dot: tone},
+				"status":    ui.TextCell{Text: ui.T(status), Dot: tone},
 				"statement": ui.TextCell{Text: ui.T(entry.Statement), Title: entry.Statement},
 				"duration":  ui.TextCell{Text: ui.T(entry.Duration)},
 				"message":   ui.TextCell{Text: ui.T(entry.Message), Title: messageTitle},
@@ -1865,6 +1866,15 @@ func queryLogTable(entries []QueryLogEntry, selected, size int, generation uint6
 		table.Selected = nativeQueryLogListID + "." + logActionKey("item", generation, selected)
 	}
 	return table
+}
+
+// normalizedQueryLogStatus fills the default success status for legacy
+// entries stored before successful actions recorded one.
+func normalizedQueryLogStatus(status string) string {
+	if status == "" {
+		return "success"
+	}
+	return status
 }
 
 // workspaceLayer holds the active modal: a destructive-query confirmation,
@@ -3100,10 +3110,7 @@ func (v *viewer) cellDetailOverlay() tern.Element {
 // logDetailOverlay renders the query-log detail sheet the TUI's Enter opens.
 func (v *viewer) logDetailOverlay() tern.Element {
 	entry := *v.logDetail
-	status := entry.Status
-	if status == "" {
-		status = "success"
-	}
+	status := normalizedQueryLogStatus(entry.Status)
 	statement := ui.Editor{
 		Common:   ui.Common{Key: "statement"},
 		Field:    ui.Field{Text: entry.Statement, Readonly: true, Variant: ui.InputWell, Buttons: []ui.FieldButton{{Act: "copy", Text: "Copy", Icon: ui.IconCopy, Title: "Copy statement"}}},

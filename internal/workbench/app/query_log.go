@@ -74,6 +74,7 @@ func actionLogEntry(statement string, metadata *sharedsql.StatementMetadata, sta
 		Statement: statement,
 		Duration:  time.Since(startedAt),
 		Message:   text,
+		Status:    "success",
 	}
 	if err != nil {
 		entry.Status = "failed"
@@ -120,6 +121,9 @@ func persistQueryLog(entry queryLogEntry, path, connectionID string, openTag uin
 // appends to the component (which caps and re-renders), refreshes chat
 // context, and schedules persistence through an independent store.
 func (m *Model) appendQueryLog(entry queryLogEntry) tea.Cmd {
+	if entry.Status == "" {
+		entry.Status = "success"
+	}
 	if entry.Message == "" {
 		switch entry.Status {
 		case "failed":

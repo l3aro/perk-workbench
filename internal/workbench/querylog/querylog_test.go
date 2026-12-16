@@ -158,6 +158,45 @@ func TestStore_migratesLegacyRowsIntoGeneratedScope(t *testing.T) {
 	}
 }
 
+func TestStore_migratesEmptyStatusToSuccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE query_log (
+		id INTEGER PRIMARY KEY,
+		connection_id TEXT NOT NULL DEFAULT 'conn-a',
+		started_at INTEGER NOT NULL,
+		statement TEXT NOT NULL,
+		duration INTEGER NOT NULL,
+		message TEXT NOT NULL,
+		status TEXT NOT NULL
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO query_log (started_at, statement, duration, message, status) VALUES (?, 'SELECT legacy', 0, 'completed', '')`, time.Now().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := Open(path, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	got, err := store.Load("conn-a", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Status != "success" {
+		t.Fatalf("legacy status entries = %#v, want status success", got)
+	}
+}
+
 func TestStore_importsSavedQueriesIntoQuarantineScope(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data.db")
 	db, err := sql.Open("sqlite", path)

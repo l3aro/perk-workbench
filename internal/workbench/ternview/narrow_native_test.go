@@ -172,13 +172,21 @@ func TestNarrowConnectionAndPluginStackPanes(t *testing.T) {
 func TestNarrowQueryLogKeepsStatementVisible(t *testing.T) {
 	table := queryLogTable([]QueryLogEntry{{Statement: "select 1", Status: "success", Message: "one row", Duration: "1ms", Time: "10:00"}}, 0, 10, 1)
 	priorities := map[string]float64{}
+	grows := map[string]float64{}
 	for _, column := range table.Cols {
 		priorities[column.ID] = column.Priority
+		grows[column.ID] = column.Grow
 	}
 	if priorities["statement"] <= priorities["duration"] || priorities["statement"] <= priorities["time"] {
 		t.Fatalf("statement priority = %v, want it kept longer than duration/time: %v", priorities["statement"], priorities)
 	}
-	if priorities["time"] >= priorities["message"] || priorities["time"] >= priorities["status"] {
-		t.Fatalf("time priority = %v, want time hidden before message/status: %v", priorities["time"], priorities)
+	if priorities["status"] <= priorities["message"] || priorities["status"] <= priorities["time"] {
+		t.Fatalf("status priority = %v, want status kept longer than message/time: %v", priorities["status"], priorities)
+	}
+	if priorities["time"] >= priorities["message"] {
+		t.Fatalf("time priority = %v, want time hidden before message: %v", priorities["time"], priorities)
+	}
+	if grows["statement"] <= 0 || grows["message"] <= 0 {
+		t.Fatalf("grow columns = %v, want both statement and message capped during fit", grows)
 	}
 }

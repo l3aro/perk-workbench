@@ -529,8 +529,8 @@ func TestActionLogEntry_legacyMetadataDefaults(t *testing.T) {
 	if !entry.Replayable || entry.Sensitive || entry.Language != "" {
 		t.Fatalf("legacy entry = %#v, want replayable, not sensitive, no language", entry)
 	}
-	if entry.Status != "" || entry.Message != "updated 1 row" {
-		t.Fatalf("legacy entry = %#v, want empty status with the given message", entry)
+	if entry.Status != "success" || entry.Message != "updated 1 row" {
+		t.Fatalf("legacy entry = %#v, want success status with the given message", entry)
 	}
 	// Failure entries keep the metadata defaults too.
 	failed := actionLogEntry("RENAME key user:2 user:3", nil, startedAt, errors.New("boom"), "updated 1 row")

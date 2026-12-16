@@ -535,6 +535,7 @@ func (m Model) updateBrowse(message browseTableMsg) (tea.Model, tea.Cmd) {
 		Statement:  statement,
 		Duration:   duration,
 		Message:    queryLogMessage(statement, message.result.RowsAffected, len(message.result.Rows)),
+		Status:     "success",
 		Replayable: true,
 	})
 	m.setStatus("")

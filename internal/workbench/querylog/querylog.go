@@ -216,6 +216,9 @@ func migrate(db *sql.DB) (string, error) {
 			}
 		}
 	}
+	if _, err := db.Exec(`UPDATE query_log SET status = 'success' WHERE status = ''`); err != nil {
+		return "", err
+	}
 	var legacy int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM query_log WHERE connection_id = ''`).Scan(&legacy); err != nil {
 		return "", err

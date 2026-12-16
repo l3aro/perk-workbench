@@ -270,13 +270,22 @@ func (m Model) Summary() string {
 	return fmt.Sprintf("page %d/%d · fastest %s · slowest %s", m.Page+1, m.PageCount(), fastest.Round(time.Microsecond), slowest.Round(time.Microsecond))
 }
 
+// normalizedStatus fills the default success status for legacy entries
+// persisted before successful actions recorded one.
+func normalizedStatus(status string) string {
+	if status == "" {
+		return "success"
+	}
+	return status
+}
+
 // queryLogCell returns the raw value of one table cell.
 func queryLogCell(entry Entry, column int) string {
 	switch column {
 	case 0:
 		return entry.StartedAt.Format("15:04:05")
 	case 1:
-		return entry.Status
+		return normalizedStatus(entry.Status)
 	case 2:
 		return entry.Statement
 	case 3:
