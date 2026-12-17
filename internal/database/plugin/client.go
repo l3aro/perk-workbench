@@ -184,6 +184,9 @@ func (c *Client) readLoop() {
 	}
 	// Mark unusable and fail every pending call before stopping the
 	// child: callers must never wait on a reap.
+	c.mu.Lock()
+	alreadyTerminal := c.unusable
+	c.mu.Unlock()
 	c.terminal(readErr)
 	if !errors.Is(readErr, io.EOF) {
 		// Protocol violation: stop the child before waiting on it.
@@ -193,7 +196,10 @@ func (c *Client) readLoop() {
 	waitErr := c.cmd.Wait()
 	c.mu.Lock()
 	c.waitErr = waitErr
-	if waitErr != nil || !errors.Is(readErr, io.EOF) {
+	// Keep the first terminal cause: a close of stdout by Call after a
+	// timeout/cancel must not replace the terminal error with the pipe
+	// read error it provokes.
+	if !alreadyTerminal && (waitErr != nil || !errors.Is(readErr, io.EOF)) {
 		c.err = wrapTerminal(errors.Join(readErr, waitErr))
 	}
 	c.pid = 0
@@ -305,7 +311,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 // Reads may report cancellation normally; mutations must report uncertainty.
 func pluginReadOnly(method string) bool {
 	switch method {
-	case methodBuildTarget, methodExecuteReadOnly, methodValidate, methodListSchema,
+	case methodInitialize, methodBuildTarget, methodExecuteReadOnly, methodValidate, methodListSchema,
 		methodTableInfo, methodListIndexes, methodListForeignKeys, methodListReferencingForeignKeys,
 		methodListForeignKeysAll, methodListIndexesAll, methodBrowseTable, methodWorkspaceView:
 		return true
@@ -473,14 +479,14 @@ func (c *Client) call(ctx context.Context, method string, params any, result any
 	case delivered := <-entry.ch:
 		return completedCall(ctx, method, result, delivered)
 	case <-timer.C:
-		return completedCall(ctx, method, result, c.expireCall(id, entry, method))
+		return completedCall(ctx, method, result, c.expireCall(id, entry, method, ctx.Err()))
 	}
 }
 
 // expireCall decides atomically with dispatch whether cancellation actually
 // timed out. A parsed response may be stashed while the reader waits for
 // another partial frame; it has completed even though it is not delivered.
-func (c *Client) expireCall(id uint64, entry *pendingCall, method string) callResult {
+func (c *Client) expireCall(id uint64, entry *pendingCall, method string, ctxErr error) callResult {
 	c.mu.Lock()
 	// flushDeliveries may have queued this result before an unrelated
 	// protocol failure marked the shared client unusable.
@@ -500,7 +506,11 @@ func (c *Client) expireCall(id uint64, entry *pendingCall, method string) callRe
 		c.mu.Unlock()
 		return <-entry.ch
 	}
-	c.terminalLocked(fmt.Errorf("%s: plugin did not finish canceled request", method))
+	timeoutErr := fmt.Errorf("%s: plugin did not finish canceled request", method)
+	if ctxErr != nil {
+		timeoutErr = fmt.Errorf("%s: plugin did not finish canceled request: %w", method, ctxErr)
+	}
+	c.terminalLocked(timeoutErr)
 	err := c.err
 	c.mu.Unlock()
 	_ = c.stdin.Close()

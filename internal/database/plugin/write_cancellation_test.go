@@ -186,7 +186,7 @@ func TestCancelTimeoutPreservesStashedResponse(t *testing.T) {
 	if err := c.dispatch([]byte(`{"jsonrpc":"2.0","id":1,"result":{"rows_affected":1}}`)); err != nil {
 		t.Fatal(err)
 	}
-	outcome := c.expireCall(1, entry, methodExecute)
+	outcome := c.expireCall(1, entry, methodExecute, nil)
 	var result struct {
 		RowsAffected int `json:"rows_affected"`
 	}
@@ -214,7 +214,7 @@ func TestCancelTimeoutPreservesDeliveredResponseAfterTransportFailure(t *testing
 	}
 	c.flushDeliveries()
 	c.terminal(errors.New("unrelated protocol failure"))
-	outcome := c.expireCall(1, entry, methodExecute)
+	outcome := c.expireCall(1, entry, methodExecute, nil)
 	var result struct {
 		RowsAffected int `json:"rows_affected"`
 	}

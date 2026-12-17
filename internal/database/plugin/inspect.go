@@ -85,18 +85,22 @@ func InspectEntry(ctx context.Context, configured Entry, configPath string) Insp
 		result.Snapshot = &snapshot
 	}
 
+	joinedErr := errors.Join(errs...)
 	switch {
 	case len(errs) > 0:
 		switch {
 		case registerErr != nil:
 			result.Phase = PhaseRegister
 			result.Error = registerErr.Error()
+		case errors.Is(joinedErr, context.DeadlineExceeded) || errors.Is(joinedErr, context.Canceled):
+			result.Phase = PhaseInitialize
+			result.Error = joinedErr.Error()
 		case result.Snapshot != nil && !benignProtocolError(result.Snapshot.Error):
 			result.Phase = PhaseProtocol
 			result.Error = result.Snapshot.Error
 		default:
 			result.Phase = PhaseInitialize
-			result.Error = errors.Join(errs...).Error()
+			result.Error = joinedErr.Error()
 		}
 	case closeErr != nil:
 		result.Phase = PhaseShutdown
