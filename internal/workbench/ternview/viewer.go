@@ -679,7 +679,9 @@ const nativeGridCSS = `
 @media (max-width: 720px) {
 .perk-grid thead th, .perk-grid td { padding-left: 6px; padding-right: 6px; }
 }
-[data-role^="schema-"]:not([data-role="schema-database"]):not([data-role="schema-schema"]) { padding-left: 18px; }
+/* :not() chains outrank Tern's own list-item padding, like the schema rows always did. */
+[data-role^="schema-"]:not([data-role="schema-database"]):not([data-role="schema-nested"]) { padding-left: 18px; }
+[data-role="schema-nested"]:not([data-role="schema-database"]):not([data-role="schema-schema"]) { padding-left: 36px; }
 [data-role="write-form"] .sf-field-lbl { justify-content: flex-start !important; text-align: left !important; }
 [data-role="write-form"] .sf-field-lbl .sf-field-t { margin-left: 0 !important; margin-right: auto !important; text-align: left !important; }
 /* Reserve the value field's height so revealing it never shifts the form. */
@@ -1299,7 +1301,9 @@ func (v *viewer) schemaActions() []tern.Element {
 			actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "open-scope-diagram"}, Text: "Diagram", Keys: []string{"D"}}))
 		}
 		if v.schemaEditing() {
-			actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "new-table"}, Text: "New table", Keys: []string{"a"}}))
+			if v.schemaCanCreateTable(item) {
+				actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "new-table"}, Text: "New table", Keys: []string{"a"}}))
+			}
 			if v.supportsCreateDatabase() {
 				actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "create-database"}, Text: "New database", Keys: []string{"A"}}))
 			}
@@ -1968,7 +1972,9 @@ func (v *viewer) paletteCommands() []paletteCommand {
 		kind := strings.ToLower(item.Kind)
 		switch {
 		case kind == "database" || kind == "schema":
-			commands = append(commands, paletteCommand{"New table", "CREATE TABLE", "new-table"})
+			if v.schemaCanCreateTable(item) {
+				commands = append(commands, paletteCommand{"New table", "CREATE TABLE", "new-table"})
+			}
 			if v.supportsCreateDatabase() {
 				commands = append(commands, paletteCommand{"New database", "CREATE DATABASE", "create-database"})
 			}
@@ -2260,6 +2266,9 @@ func (v *viewer) openSchemaForm(kind string) bool {
 	form := &schemaForm{kind: kind, table: item, previous: item.Name}
 	switch kind {
 	case "create-table":
+		if !v.schemaCanCreateTable(item) {
+			return false
+		}
 		form.title, form.fields = "New table", []schemaField{{"name", "Table name", "name"}}
 	case "rename-table":
 		form.title, form.fields = "Rename table", []schemaField{{"name", "New name", "new_name"}}
@@ -3353,13 +3362,15 @@ func (v *viewer) statusDock() tern.Nodes {
 }
 
 func (v *viewer) schemaList() ui.List {
-	matches := v.schemaMatches()
+	namespaces := schemaNamespaces(v.snapshot.Schema)
+	matches := v.schemaMatchesIn(namespaces)
+	counts := v.schemaObjectCounts(namespaces)
 	list := ui.List{CommonWithoutMax: ui.CommonWithoutMax{Key: "schema"}, Empty: ui.T("No schema items"), Max: ui.MaxFrac(0.8)}
 	if len(v.filter) > 0 && len(v.snapshot.Schema) > 0 {
 		list.Empty = ui.T("No matching schema items")
 	}
 	for _, i := range matches {
-		list.Children = append(list.Children, v.schemaListItem(i, v.snapshot.Schema[i]))
+		list.Children = append(list.Children, v.schemaListItem(i, v.snapshot.Schema[i], namespaces, counts))
 	}
 	if len(matches) > 0 {
 		list.Selected = nativeSchemaListID + ".item" + strconv.Itoa(v.selectedSchema())
@@ -3367,52 +3378,136 @@ func (v *viewer) schemaList() ui.List {
 	return list
 }
 
-// schemaListItem draws one schema object the way the TUI tree does: a
-// bold database with its object count on the right, and each object under
-// it as a plain name with a kind icon. While filtering, the row keeps the
-// database and kind so duplicate names stay distinguishable.
-func (v *viewer) schemaListItem(i int, item SchemaItem) ui.Item {
-	kind := strings.ToLower(item.Kind)
-	row := ui.Item{Common: ui.Common{Key: "item" + strconv.Itoa(i), Role: "schema-" + kind}, Label: ui.T(item.Name)}
-	switch kind {
-	case "database", "schema":
-		row.Icon = ui.IconDatabase
-		row.Label = ui.Spans(ui.Span{T: item.Name, S: "strong"})
-		row.Value = ui.T("(" + strconv.Itoa(v.schemaObjectCount(item)) + ")")
-	case "table", "collection":
-		row.Icon = ui.IconGrid
-	case "view":
-		row.Icon = ui.IconEye
-	case "index":
-		row.Icon = ui.IconKey
-	default:
-		row.Icon = ui.IconFile
-	}
-	if len(v.filter) > 0 {
-		if item.Database != "" {
-			row.Detail = ui.T(item.Database + " · " + item.Kind)
-		} else {
-			row.Detail = ui.T(item.Kind)
+// schemaNamespaces indexes every schema by database so qualified table
+// names (schema.table) can be split back into their schema and object
+// names. Products with two levels (SQLite, MySQL, MongoDB) have no schema
+// rows and leave every table name untouched.
+func schemaNamespaces(items []SchemaItem) map[string]struct{} {
+	namespaces := make(map[string]struct{})
+	for _, item := range items {
+		if strings.EqualFold(item.Kind, "schema") {
+			namespaces[item.Database+"\x00"+item.Name] = struct{}{}
 		}
 	}
-	return row
+	return namespaces
 }
 
-// schemaObjectCount counts the objects a database or schema holds; the
-// group rows themselves are not objects.
-func (v *viewer) schemaObjectCount(group SchemaItem) int {
-	name := schemaDatabase(group)
-	count := 0
+// schemaObjectNamespace resolves the schema of a table, view or
+// collection. It returns "" when the name is not schema-qualified or the
+// prefix names no loaded schema.
+func schemaObjectNamespace(item SchemaItem, namespaces map[string]struct{}) (namespace, name string) {
+	name = item.Name
+	if prefix, suffix, ok := strings.Cut(item.Name, "."); ok {
+		if _, exists := namespaces[item.Database+"\x00"+prefix]; exists {
+			return prefix, suffix
+		}
+	}
+	return "", name
+}
+
+// schemaCountKey identifies one database or one schema inside a database.
+type schemaCountKey struct{ database, schema string }
+
+// schemaObjectCounts tallies the table, view and collection rows under
+// each database and schema in one pass.
+func (v *viewer) schemaObjectCounts(namespaces map[string]struct{}) map[schemaCountKey]int {
+	counts := make(map[schemaCountKey]int)
 	for _, item := range v.snapshot.Schema {
 		switch strings.ToLower(item.Kind) {
 		case "database", "schema":
 			continue
 		}
-		if strings.EqualFold(schemaDatabase(item), name) || strings.EqualFold(item.Database, group.Name) {
-			count++
+		database := schemaDatabase(item)
+		counts[schemaCountKey{database: database}]++
+		if namespace, _ := schemaObjectNamespace(item, namespaces); namespace != "" {
+			counts[schemaCountKey{database: database, schema: namespace}]++
 		}
 	}
-	return count
+	return counts
+}
+
+// schemaGroupHasChildren reports whether a database or schema row has
+// children to disclose: schema rows for PostgreSQL databases, or loaded
+// objects below the group. Empty databases and schemas stay leaves.
+func (v *viewer) schemaGroupHasChildren(group SchemaItem, counts map[schemaCountKey]int) bool {
+	database := schemaDatabase(group)
+	switch strings.ToLower(group.Kind) {
+	case "database":
+		for _, item := range v.snapshot.Schema {
+			if strings.EqualFold(item.Kind, "schema") && item.Database == database {
+				return true
+			}
+		}
+		return counts[schemaCountKey{database: database}] > 0
+	case "schema":
+		return counts[schemaCountKey{database: database, schema: group.Name}] > 0
+	}
+	return false
+}
+
+// schemaGroupLabel draws a group row with a disclosure chevron while the
+// list is unfiltered; filtering hides rows differently, so the chevron
+// would promise a toggle the filter disables.
+func (v *viewer) schemaGroupLabel(group SchemaItem, counts map[schemaCountKey]int) ui.Rich {
+	spans := []ui.Span{}
+	if len(v.filter) == 0 && v.schemaGroupHasChildren(group, counts) {
+		glyph := "▾"
+		if v.schemaCollapsed(group) {
+			glyph = "▸"
+		}
+		spans = append(spans, ui.Span{T: glyph + " ", S: "muted"})
+	}
+	spans = append(spans, ui.Span{T: group.Name, S: "strong"})
+	return ui.Spans(spans...)
+}
+
+// schemaListItem draws one schema object the way the TUI tree does: a
+// bold database with its object count on the right, schemas nested under
+// it with a folder icon, and objects under their database or schema as
+// plain names with a kind icon. While filtering, the row keeps the
+// database, schema and kind so duplicate names stay distinguishable.
+func (v *viewer) schemaListItem(i int, item SchemaItem, namespaces map[string]struct{}, counts map[schemaCountKey]int) ui.Item {
+	kind := strings.ToLower(item.Kind)
+	row := ui.Item{Common: ui.Common{Key: "item" + strconv.Itoa(i), Role: "schema-" + kind}}
+	namespace := ""
+	switch kind {
+	case "database":
+		row.Icon = ui.IconDatabase
+		row.Label = v.schemaGroupLabel(item, counts)
+		row.Value = ui.T("(" + strconv.Itoa(counts[schemaCountKey{database: schemaDatabase(item)}]) + ")")
+	case "schema":
+		row.Icon = ui.IconFolder
+		row.Label = v.schemaGroupLabel(item, counts)
+		row.Value = ui.T("(" + strconv.Itoa(counts[schemaCountKey{database: schemaDatabase(item), schema: item.Name}]) + ")")
+	default:
+		var name string
+		namespace, name = schemaObjectNamespace(item, namespaces)
+		if namespace != "" {
+			row.Role = "schema-nested"
+		}
+		row.Label = ui.T(name)
+		switch kind {
+		case "table", "collection":
+			row.Icon = ui.IconGrid
+		case "view":
+			row.Icon = ui.IconEye
+		case "index":
+			row.Icon = ui.IconKey
+		default:
+			row.Icon = ui.IconFile
+		}
+	}
+	if len(v.filter) > 0 {
+		detail := item.Kind
+		if item.Database != "" {
+			detail = item.Database + " · " + detail
+		}
+		if namespace != "" {
+			detail = item.Database + " · " + namespace + " · " + item.Kind
+		}
+		row.Detail = ui.T(detail)
+	}
+	return row
 }
 
 // schemaObjectItem is the plain list row used outside the sidebar tree.
@@ -3429,22 +3524,18 @@ func schemaObjectItem(i int, item SchemaItem) ui.Item {
 
 // schemaMatches returns source indexes so duplicate names remain distinct.
 func (v *viewer) schemaMatches() []int {
+	return v.schemaMatchesIn(schemaNamespaces(v.snapshot.Schema))
+}
+
+func (v *viewer) schemaMatchesIn(namespaces map[string]struct{}) []int {
 	if len(v.filter) > 0 {
-		namespaces := make(map[string]struct{})
-		for _, item := range v.snapshot.Schema {
-			if item.Kind == "schema" {
-				namespaces[item.Database+"\x00"+item.Name] = struct{}{}
-			}
-		}
 		targets := make([]string, len(v.snapshot.Schema))
 		for i, item := range v.snapshot.Schema {
 			name, namespace := item.Name, ""
-			if item.Kind == "schema" {
+			if strings.EqualFold(item.Kind, "schema") {
 				namespace = item.Name
-			} else if prefix, suffix, ok := strings.Cut(item.Name, "."); ok {
-				if _, exists := namespaces[item.Database+"\x00"+prefix]; exists {
-					namespace, name = prefix, suffix
-				}
+			} else if prefix, suffix := schemaObjectNamespace(item, namespaces); prefix != "" {
+				namespace, name = prefix, suffix
 			}
 			targets[i] = (schema.Item{Name: name, Database: item.Database, Schema: namespace, Kind: item.Kind}).FilterValue()
 		}
@@ -3457,12 +3548,13 @@ func (v *viewer) schemaMatches() []int {
 	}
 	var matches []int
 	for i, item := range v.snapshot.Schema {
-		if !strings.EqualFold(item.Kind, "database") {
+		kind := strings.ToLower(item.Kind)
+		if kind != "database" {
 			if v.collapsedDatabases[item.Database] {
 				continue
 			}
-			if !strings.EqualFold(item.Kind, "schema") {
-				if namespace, _, ok := strings.Cut(item.Name, "."); ok && v.collapsedSchemas[item.Database+"\x00"+namespace] {
+			if kind != "schema" {
+				if namespace, _ := schemaObjectNamespace(item, namespaces); namespace != "" && v.collapsedSchemas[item.Database+"\x00"+namespace] {
 					continue
 				}
 			}
@@ -3553,6 +3645,24 @@ func inspectable(item SchemaItem) bool {
 		return true
 	}
 	return false
+}
+
+// schemaListRow resolves a list item id to its source index, provided that
+// row is visible in the current filter.
+func (v *viewer) schemaListRow(item string) int {
+	if index := strings.LastIndex(item, ".item"); index >= 0 {
+		item = item[index+len(".item"):]
+	}
+	i, err := strconv.Atoi(item)
+	if err != nil {
+		return -1
+	}
+	for _, match := range v.schemaMatches() {
+		if i == match {
+			return i
+		}
+	}
+	return -1
 }
 
 // selectedSchema uses the same fallback as the rendered filtered list.
@@ -7131,27 +7241,31 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				}
 			}
 		case "main.schema":
-			item := e.Item
-			if index := strings.LastIndex(item, ".item"); index >= 0 {
-				item = item[index+len(".item"):]
-			}
-			i, err := strconv.Atoi(item)
-			if err == nil {
-				for _, match := range v.schemaMatches() {
-					if i == match {
-						v.schemaRow = i
-						v.focus = 1
-						v.results = false
-						v.logView = false
-						if inspectable(v.snapshot.Schema[i]) {
-							v.startInspect(ctx)
-						}
-						return true, false
-					}
+			if i := v.schemaListRow(e.Item); i >= 0 {
+				v.schemaRow = i
+				v.focus = 1
+				v.results = false
+				v.logView = false
+				if inspectable(v.snapshot.Schema[i]) {
+					v.startInspect(ctx)
 				}
+				return true, false
 			}
 		}
 	case *tern.Activate:
+		if e.ID == "main.schema" {
+			if i := v.schemaListRow(e.Item); i >= 0 {
+				switch strings.ToLower(v.snapshot.Schema[i].Kind) {
+				case "database", "schema":
+					v.schemaRow = i
+					v.focus = 1
+					v.results = false
+					v.logView = false
+					return v.toggleSchemaGroup(), false
+				}
+			}
+			return false, false
+		}
 		if v.chatVisible() && e.ID == "main.chat.slash.list" {
 			if i, ok := chatSlashItemIndex(e.Item); ok {
 				matches := v.chatSlashMatches()

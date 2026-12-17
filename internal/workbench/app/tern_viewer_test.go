@@ -468,6 +468,18 @@ func TestTernViewerSnapshotSchemaDatabases(t *testing.T) {
 	}
 }
 
+func TestTernViewerQuoteTablePerProduct(t *testing.T) {
+	model := readyModel(t)
+	model.databaseInfo.Product = "PostgreSQL"
+	if got := model.ternViewerSnapshot().QuoteTable(ternview.SchemaItem{Name: "employees.department", Database: "employees", Kind: "table"}); got != `"employees"."department"` {
+		t.Fatalf("postgres quote table = %q", got)
+	}
+	model.databaseInfo.Product = "MySQL"
+	if got := model.ternViewerSnapshot().QuoteTable(ternview.SchemaItem{Name: "users", Database: "app", Kind: "table"}); got != "`app`.`users`" {
+		t.Fatalf("mysql quote table = %q", got)
+	}
+}
+
 func TestTernViewerSnapshotHistory(t *testing.T) {
 	model := readyModel(t)
 	model.queryLog.history = []string{"SELECT 2", "SELECT 1"}

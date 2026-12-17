@@ -268,7 +268,7 @@ func (m Model) ternViewerSnapshot() ternview.Snapshot {
 		QuoteIdentifier: m.quoteIdentifier,
 		QuoteTable: func(item ternview.SchemaItem) string {
 			name := item.Name
-			if item.Database != "" && (product == "MySQL" || product == "PostgreSQL") {
+			if item.Database != "" && product == "MySQL" {
 				name = item.Database + "." + name
 			}
 			return m.actionIdentifier(name)

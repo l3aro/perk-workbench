@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1243,6 +1244,83 @@ func TestSchemaDatabaseCollapseAndFilter(t *testing.T) {
 	v.input(ctx, nil, &tern.Action{ID: "main.toggle-schema-group"})
 	if got := v.schemaMatches(); len(got) != 3 || got[1] != 1 {
 		t.Fatalf("expanded database = %v", got)
+	}
+}
+
+func TestSchemaPostgresThreeLevelTree(t *testing.T) {
+	ctx := context.Background()
+	v := newViewer(Snapshot{Product: "PostgreSQL", Schema: []SchemaItem{
+		{Name: "employees", Database: "employees", Kind: "database"},
+		{Name: "employees", Database: "employees", Kind: "schema"},
+		{Name: "employees.department", Database: "employees", Kind: "table"},
+		{Name: "employees.employee", Database: "employees", Kind: "table"},
+		{Name: "public", Database: "employees", Kind: "schema"},
+		{Name: "public.audit", Database: "employees", Kind: "view"},
+		{Name: "empty", Database: "employees", Kind: "schema"},
+		{Name: "postgres", Database: "postgres", Kind: "database"},
+	}})
+	list := v.schemaList()
+	if len(list.Children) != len(v.snapshot.Schema) {
+		t.Fatalf("tree rows = %d", len(list.Children))
+	}
+	row := func(index int) ui.Item { return list.Children[index].(ui.Item) }
+	for _, tc := range []struct {
+		index int
+		role  string
+		icon  ui.IconName
+		label string
+		value string
+	}{
+		{0, "schema-database", ui.IconDatabase, "▾ employees", "(3)"},
+		{1, "schema-schema", ui.IconFolder, "▾ employees", "(2)"},
+		{2, "schema-nested", ui.IconGrid, "department", ""},
+		{3, "schema-nested", ui.IconGrid, "employee", ""},
+		{4, "schema-schema", ui.IconFolder, "▾ public", "(1)"},
+		{5, "schema-nested", ui.IconEye, "audit", ""},
+		{6, "schema-schema", ui.IconFolder, "empty", "(0)"},
+		{7, "schema-database", ui.IconDatabase, "postgres", "(0)"},
+	} {
+		item := row(tc.index)
+		if item.Role != tc.role || item.Icon != tc.icon || item.Label.String() != tc.label || item.Value.String() != tc.value {
+			t.Fatalf("row %d = role %q icon %q label %q value %q; want %q %q %q %q",
+				tc.index, item.Role, item.Icon, item.Label, item.Value, tc.role, tc.icon, tc.label, tc.value)
+		}
+	}
+	v.focus, v.schemaRow = 1, 1
+	v.input(ctx, nil, tern.Key{Name: "enter"})
+	if got := v.schemaMatches(); !reflect.DeepEqual(got, []int{0, 1, 4, 5, 6, 7}) {
+		t.Fatalf("collapsed schema matches = %v", got)
+	}
+	if label := v.schemaList().Children[1].(ui.Item).Label.String(); label != "▸ employees" {
+		t.Fatalf("collapsed schema label = %q", label)
+	}
+	v.input(ctx, nil, tern.Key{Name: "enter"})
+	if changed, _ := v.input(ctx, nil, &tern.Activate{ID: "main.schema", Item: nativeSchemaListID + ".item1"}); !changed || !v.collapsedSchemas["employees\x00employees"] {
+		t.Fatal("double click did not collapse the schema")
+	}
+	if label := v.schemaList().Children[1].(ui.Item).Label.String(); label != "▸ employees" {
+		t.Fatalf("double-click collapsed schema label = %q", label)
+	}
+	if changed, _ := v.input(ctx, nil, &tern.Activate{ID: "main.schema", Item: nativeSchemaListID + ".item1"}); !changed || v.collapsedSchemas["employees\x00employees"] {
+		t.Fatal("double click did not expand the schema")
+	}
+	v.schemaRow = 0
+	v.input(ctx, nil, tern.Key{Name: "enter"})
+	if got := v.schemaMatches(); !reflect.DeepEqual(got, []int{0, 7}) {
+		t.Fatalf("collapsed database matches = %v", got)
+	}
+	if label := v.schemaList().Children[0].(ui.Item).Label.String(); label != "▸ employees" {
+		t.Fatalf("collapsed database label = %q", label)
+	}
+	v.input(ctx, nil, tern.Key{Name: "enter"})
+	v.filter = []rune("audit")
+	filtered := v.schemaList()
+	if len(filtered.Children) != 1 {
+		t.Fatalf("filtered rows = %d", len(filtered.Children))
+	}
+	matched := filtered.Children[0].(ui.Item)
+	if matched.Label.String() != "audit" || matched.Detail.String() != "employees · public · view" {
+		t.Fatalf("filtered row = %q / %q", matched.Label, matched.Detail)
 	}
 }
 

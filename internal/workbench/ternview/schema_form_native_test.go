@@ -59,6 +59,29 @@ func TestSchemaFormPlans(t *testing.T) {
 	}
 }
 
+func TestSchemaPostgresCreateTableTargets(t *testing.T) {
+	quote := func(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
+	v := newViewer(Snapshot{
+		Product:         "PostgreSQL",
+		Schema:          []SchemaItem{{Name: "employees", Database: "employees", Kind: "database"}, {Name: "public", Database: "employees", Kind: "schema"}},
+		QuoteIdentifier: quote,
+		SchemaChange:    func(context.Context, SchemaChangeRequest) SchemaChangeResult { return SchemaChangeResult{} },
+	})
+	v.schemaRow = 0
+	if v.openSchemaForm("create-table") {
+		t.Fatal("postgres database root opened a table form without a schema")
+	}
+	v.schemaRow = 1
+	if !v.openSchemaForm("create-table") {
+		t.Fatal("postgres schema did not open the table form")
+	}
+	v.schemaForm.values = []string{"extra"}
+	plan, err := v.schemaFormPlan()
+	if err != nil || plan.display != `CREATE TABLE "public"."extra" (id INTEGER PRIMARY KEY)` {
+		t.Fatalf("postgres create table = %q, %v", plan.display, err)
+	}
+}
+
 func TestSchemaDropRunsConfirmedThroughHost(t *testing.T) {
 	v := schemaTestViewer()
 	requests := make(chan SchemaChangeRequest, 1)

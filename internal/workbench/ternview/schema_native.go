@@ -92,6 +92,13 @@ func (v *viewer) supportsCreateDatabase() bool {
 
 func (v *viewer) supportsSchemas() bool { return v.snapshot.Product == "PostgreSQL" }
 
+// schemaCanCreateTable reports whether the selected item names a target
+// for CREATE TABLE. PostgreSQL tables live in a schema, so a database root
+// supplies no qualifier; MySQL and SQLite create tables in the database.
+func (v *viewer) schemaCanCreateTable(item SchemaItem) bool {
+	return !strings.EqualFold(item.Kind, "database") || !v.supportsSchemas()
+}
+
 // schemaTableTarget is the qualified table name used by the driver schema
 // methods, matching the TUI's naming rules.
 func (v *viewer) schemaTableTarget(item SchemaItem) string {
