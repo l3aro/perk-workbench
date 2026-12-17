@@ -47,8 +47,13 @@ export function publishPackages(archives, distTag, publish = run, view = run) {
     return { ...matches[0], name };
   });
   for (const { archive, name, version } of publishArchives) {
-    if (packageVersionAvailable(name, version, view)) continue;
-    publish('npm', ['publish', join(output, archive), '--provenance', '--access', 'public', '--tag', distTag]);
+    if (packageVersionAvailable(name, version, view)) {
+      console.log(`skip ${name}@${version} (already published)`);
+      continue;
+    }
+    console.log(`publish ${name}@${version} (${distTag})`);
+    const published = publish('npm', ['publish', join(output, archive), '--provenance', '--access', 'public', '--tag', distTag]);
+    if (typeof published === 'string' && published.trim()) console.log(published.trim());
   }
 }
 

@@ -77,7 +77,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --title "perk-workbench $GITHUB_REF_NAME" \
-            --notes "One self-hosting perk-workbench executable per supported target. Built-in SQLite, MySQL, PostgreSQL, and MongoDB modes speak perk/v1 as child processes; no driver assets are published."
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --title "perk-workbench $GITHUB_REF_NAME" \
+              --notes "One self-hosting perk-workbench executable per supported target. Built-in SQLite, MySQL, PostgreSQL, and MongoDB modes speak perk/v1 as child processes; no driver assets are published."
+          fi
           find "$RUNNER_TEMP/release" -type f -print0 | xargs -0 gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber
