@@ -25,7 +25,7 @@ func (Factory) Capabilities() driver.Capabilities {
 				{Key: "port", Title: "Port", Kind: driver.FormFieldInput, Default: "5432", Validate: driver.FormValidationPort, Error: "port must be between 1 and 65535"},
 				{Key: "username", Title: "Username*", Kind: driver.FormFieldInput, Validate: driver.FormValidationRequired, Error: "username is required"},
 				{Key: "password", Title: "Password", Kind: driver.FormFieldPassword},
-				{Key: "database", Title: "Database", Kind: driver.FormFieldInput, Placeholder: "Optional"},
+				{Key: "database", Title: "Database", Kind: driver.FormFieldInput, Placeholder: "Defaults to username"},
 				{Key: "tls", Title: "TLS", Kind: driver.FormFieldSelect, Options: []driver.FormOption{
 					{Label: "Verify certificate", Value: "verify-full"},
 					{Label: "Encrypt, don't verify certificate", Value: "require"},

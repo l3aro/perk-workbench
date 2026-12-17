@@ -62,7 +62,14 @@ type Model struct {
 	reconnectPending  bool
 	openTag           uint64
 	serviceGeneration uint64
-	connectionID      string
+	// connectionID is the active history scope: the profile ID for most
+	// products, and profile+database for PostgreSQL so switching databases
+	// keeps history stable per actual database.
+	connectionID string
+	// profileID is the saved connection profile identity. PostgreSQL scopes
+	// append the database to connectionID, so profile lookups must use this
+	// field (or connectionProfileID) instead.
+	profileID string
 	// connectionTarget is the full opener target (driver prefix intact)
 	// of the current connection, captured at open time.
 	connectionTarget string
@@ -486,37 +493,40 @@ func (m Model) reconnectDatabase(database string) (tea.Model, tea.Cmd) {
 // postgresTargetFor rewrites the current PostgreSQL target to connect to
 // database on the same host, preserving user, port, and TLS settings.
 func (m Model) postgresTargetFor(database string) string {
-	u, err := url.Parse(strings.TrimSpace(m.Target))
-	if err != nil || u.Scheme != "postgres" || u.Host == "" {
+	u, err := url.Parse(m.Target)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" || database == "" {
 		return ""
 	}
-	u.Path = "/" + database // String() escapes the raw path once
+	params, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return ""
+	}
+	// pgx gives both query aliases precedence over the path and strips
+	// leading slashes from path names. Keep an exact identifier in either case.
+	params.Del("database")
+	params.Del("dbname")
+	u.Path, u.RawPath = "/"+database, ""
+	if strings.HasPrefix(database, "/") {
+		u.Path = ""
+		params.Set("dbname", database)
+	}
+	u.RawQuery = params.Encode()
 	return u.String()
 }
 
-// connectedDatabase returns the PostgreSQL database the session is
-// connected to, taken from the target URL's (unescaped) path.
+// connectedDatabase resolves the actual PostgreSQL database from the
+// server catalog first, then the target URL. A blank target still has a
+// concrete database; environment defaults are covered by the catalog.
 func (m Model) connectedDatabase() string {
-	u, err := url.Parse(strings.TrimSpace(m.Target))
-	if err != nil || u.Scheme != "postgres" || u.Host == "" {
-		return ""
+	product := m.databaseInfo.Product
+	if product == "" {
+		product = "PostgreSQL"
 	}
-	return strings.TrimPrefix(u.Path, "/")
+	return postgresDatabaseForOpen(product, m.schema.component.Objects, m.Target)
 }
 
-// databaseRootConnected reports whether database is the connected
-// PostgreSQL database. The target URL's database name is authoritative;
-// schema children are only a fallback when the target carries no path.
 func (m Model) databaseRootConnected(database string) bool {
-	if connected := m.connectedDatabase(); connected != "" {
-		return connected == database
-	}
-	for _, object := range m.schema.component.Objects {
-		if object.Type == "schema" && object.Database == database {
-			return true
-		}
-	}
-	return false
+	return m.connectedDatabase() == database
 }
 
 func (m *Model) Service() sharedsql.Service { return m.Database }
@@ -589,6 +599,7 @@ func (m *Model) disconnect() {
 	m.schema.indexesRev = 0
 	m.databaseInfo = sharedsql.DatabaseInfo{}
 	m.connectionID = ""
+	m.profileID = ""
 	m.browse.reset()
 	m.connection.reset()
 	m.overlay.reset()

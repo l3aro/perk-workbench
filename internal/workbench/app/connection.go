@@ -71,6 +71,7 @@ func (m *Model) recordConnection(openedTarget string) error {
 		return err
 	}
 	m.connectionID = saved.ID
+	m.profileID = saved.ID
 	return nil
 }
 

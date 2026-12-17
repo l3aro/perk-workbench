@@ -486,6 +486,7 @@ type viewer struct {
 	browseWriteCancel    context.CancelFunc
 	browseWriteWorkers   sync.WaitGroup
 	connection           connectionUI
+	databaseSwitch       databaseSwitchState
 	plugin               pluginUI
 }
 
@@ -527,6 +528,7 @@ func (v *viewer) updateSnapshot(snapshot Snapshot) {
 	v.remapConnection(snapshot.Connection)
 	v.remapPlugin(snapshot.Plugin)
 	v.snapshot = snapshot
+	v.reconcileDatabaseSwitch(snapshot)
 	if v.vimMode != snapshot.VimMode {
 		v.vimMode, v.vimInsert = snapshot.VimMode, false
 	}
@@ -715,6 +717,13 @@ const nativeGridCSS = `
 [data-role="perk-editor"] { width: 100%; }
 /* Tern paints gutter split panes with --sf-card-bg (an opaque card color); keep them clear over a glass window. */
 .sf-split[data-variant="gutter"] .sf-split-pane { background: transparent !important; box-shadow: none !important; }
+/* Connection form selects match the full-width inputs beside them. */
+[data-role="connection-field"] .sf-select, [data-role="connection-field"] .sf-select-btn { width: 100%; box-sizing: border-box; }
+[data-role="connection-field"] .sf-select-btn { justify-content: space-between; }
+[data-role="connection-toast"].sf-row { position: absolute !important; top: 12px !important; right: 16px !important; left: auto !important; bottom: auto !important; z-index: 95 !important; width: auto !important; max-width: min(440px, calc(100vw - 32px)) !important; min-height: 40px; padding: 9px 16px 9px 12px; border-radius: 12px; background: var(--pop-fill); backdrop-filter: var(--pop-filter); box-shadow: var(--pop-shadow); color: var(--t1); font-size: var(--fs-chrome); line-height: 1.35; pointer-events: none; animation: connection-toast-in 0.18s ease-out; }
+[data-role="connection-toast"] svg { color: var(--tc); flex: none; width: 16px; height: 16px; }
+[data-role="connection-toast"] .sf-text { white-space: normal; overflow-wrap: anywhere; }
+@keyframes connection-toast-in { from { transform: translateY(-6px); } }
 `
 
 const (
@@ -1297,6 +1306,13 @@ func (v *viewer) schemaActions() []tern.Element {
 	}
 	item := v.snapshot.Schema[i]
 	if kind := strings.ToLower(item.Kind); kind == "database" || kind == "schema" {
+		if v.canSwitchDatabase(item) {
+			actions = append(actions, compactButton(ui.Button{
+				Common:   ui.Common{Key: "switch-database"},
+				Text:     "Switch database",
+				Disabled: disabledUnless(!v.databaseSwitchInFlight()),
+			}))
+		}
 		if v.snapshot.ScopeDiagram != nil {
 			actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "open-scope-diagram"}, Text: "Diagram", Keys: []string{"D"}}))
 		}
@@ -1722,7 +1738,9 @@ func (v *viewer) workspaceStatus() ui.Row {
 		left = append(left, ui.Span{T: "Tab complete", S: "muted"})
 	}
 	status := v.snapshot.ResultsStatus
-	if v.message != "" {
+	if pending := v.databaseSwitchStatus(); pending != "" {
+		status = pending
+	} else if v.message != "" {
 		status = v.message
 	}
 	return ui.Row{
@@ -1895,6 +1913,8 @@ func (v *viewer) workspaceLayer() tern.Element {
 	switch {
 	case v.quitDialog:
 		overlay = v.quitDialogOverlay()
+	case v.databaseSwitch.confirming:
+		overlay = v.databaseSwitchConfirmOverlay()
 	case v.notificationsOpen:
 		overlay = v.notificationsOverlay()
 	case v.settingsOpen:
@@ -2839,19 +2859,31 @@ func (v *viewer) schemaFormEdit(e *tern.Edit) bool {
 	return true
 }
 
+// quitDialogDisconnectAvailable reports whether the session has a live
+// database connection to close. The connection screen can be open before
+// connecting, where Disconnect would have nothing to do.
+func (v *viewer) quitDialogDisconnectAvailable() bool {
+	s := v.snapshot.Connection
+	return s == nil || !s.Open || s.Connected
+}
+
 // quitDialogOverlay asks whether to disconnect, quit, or stay. The dialog
 // takes focus while it is open, so its single-key answers never reach a text
 // field behind it.
 func (v *viewer) quitDialogOverlay() tern.Element {
+	disconnect := v.quitDialogDisconnectAvailable()
+	buttons := tern.Nodes{ui.Button{Common: ui.Common{Key: "quit"}, Text: "Quit", Variant: ui.ButtonDanger, Keys: []string{"q"}}}
+	detail := "Quit ends the session."
+	if disconnect {
+		buttons = append(buttons, ui.Button{Common: ui.Common{Key: "disconnect"}, Text: "Disconnect", Variant: ui.ButtonQuiet, Keys: []string{"d"}})
+		detail = "Quit ends the session; Disconnect closes the connection and keeps the session open."
+	}
+	buttons = append(buttons, ui.Button{Common: ui.Common{Key: "cancel"}, Text: "Cancel", Variant: ui.ButtonQuiet, Keys: []string{"c"}})
 	foot := ui.Row{
-		Common:  ui.Common{Key: "foot"},
-		Gap:     ui.GapSM,
-		Justify: ui.JustifyEnd,
-		Children: tern.Nodes{
-			ui.Button{Common: ui.Common{Key: "quit"}, Text: "Quit", Variant: ui.ButtonDanger, Keys: []string{"q"}},
-			ui.Button{Common: ui.Common{Key: "disconnect"}, Text: "Disconnect", Variant: ui.ButtonQuiet, Keys: []string{"d"}},
-			ui.Button{Common: ui.Common{Key: "cancel"}, Text: "Cancel", Variant: ui.ButtonQuiet, Keys: []string{"c"}},
-		},
+		Common:   ui.Common{Key: "foot"},
+		Gap:      ui.GapSM,
+		Justify:  ui.JustifyEnd,
+		Children: buttons,
 	}
 	return ui.Overlay{
 		Common:   ui.Common{Key: "quit-dialog"},
@@ -2860,7 +2892,7 @@ func (v *viewer) quitDialogOverlay() tern.Element {
 		Icon:     ui.IconWarn,
 		Head:     ui.T("Quit Perk Workbench?"),
 		Foot:     foot,
-		Children: tern.Nodes{ui.Text{Spans: []ui.Span{{T: "Quit ends the session; Disconnect closes the connection and keeps the session open.", S: "muted"}}}},
+		Children: tern.Nodes{ui.Text{Spans: []ui.Span{{T: detail, S: "muted"}}}},
 	}
 }
 
@@ -3474,7 +3506,11 @@ func (v *viewer) schemaListItem(i int, item SchemaItem, namespaces map[string]st
 	case "database":
 		row.Icon = ui.IconDatabase
 		row.Label = v.schemaGroupLabel(item, counts)
-		row.Value = ui.T("(" + strconv.Itoa(counts[schemaCountKey{database: schemaDatabase(item)}]) + ")")
+		if v.isNoncurrentPostgresDatabase(item) {
+			row.Value = ui.T("unloaded")
+		} else {
+			row.Value = ui.T("(" + strconv.Itoa(counts[schemaCountKey{database: schemaDatabase(item)}]) + ")")
+		}
 	case "schema":
 		row.Icon = ui.IconFolder
 		row.Label = v.schemaGroupLabel(item, counts)
@@ -6291,6 +6327,13 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 	if v.narrow {
 		defer func() { v.syncNarrowFocus(focusBefore) }()
 	}
+	if v.databaseSwitch.confirming {
+		changed, _ := v.databaseSwitchConfirmInput(ctx, input)
+		return changed, false
+	}
+	if v.databaseSwitchInFlight() {
+		return false, false
+	}
 	if v.quitDialog {
 		switch e := input.(type) {
 		case tern.Key:
@@ -6299,6 +6342,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				v.quitDialog = false
 				return true, false
 			case e.Is("d"):
+				if !v.quitDialogDisconnectAvailable() {
+					return false, false
+				}
 				v.quitDialog = false
 				if v.snapshot.Disconnect != nil {
 					v.snapshot.Disconnect()
@@ -6314,6 +6360,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		case *tern.Action:
 			switch e.ID {
 			case "layer.quit-dialog.foot.disconnect":
+				if !v.quitDialogDisconnectAvailable() {
+					return false, false
+				}
 				v.quitDialog = false
 				if v.snapshot.Disconnect != nil {
 					v.snapshot.Disconnect()
@@ -6957,6 +7006,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			}
 			return v.startBrowse(ctx), false
 		case e.Is("enter") && v.focus == 1 && !v.results && !v.logView:
+			if item, ok := v.selectedSchemaItem(); ok && v.canSwitchDatabase(item) {
+				return v.requestDatabaseSwitch(ctx, item.Name), false
+			}
 			if v.toggleSchemaGroup() {
 				return true, false
 			}
@@ -7255,12 +7307,19 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 	case *tern.Activate:
 		if e.ID == "main.schema" {
 			if i := v.schemaListRow(e.Item); i >= 0 {
-				switch strings.ToLower(v.snapshot.Schema[i].Kind) {
+				item := v.snapshot.Schema[i]
+				switch strings.ToLower(item.Kind) {
 				case "database", "schema":
 					v.schemaRow = i
 					v.focus = 1
 					v.results = false
 					v.logView = false
+					// Double-clicking a non-current PostgreSQL root is the
+					// pointer equivalent of Enter: switch databases explicitly
+					// instead of merely expanding an unloaded root.
+					if v.canSwitchDatabase(item) {
+						return v.requestDatabaseSwitch(ctx, item.Name), false
+					}
 					return v.toggleSchemaGroup(), false
 				}
 			}
@@ -7469,6 +7528,11 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			return true, false
 		}
 		switch e.ID {
+		case "main.switch-database":
+			if item, ok := v.selectedSchemaItem(); ok && v.canSwitchDatabase(item) {
+				return v.requestDatabaseSwitch(ctx, item.Name), false
+			}
+			return false, false
 		case "main.new-table":
 			return v.openSchemaForm("create-table"), false
 		case "main.create-database":
@@ -7724,6 +7788,12 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 // focusTarget is the native control that owns the caret for a viewer focus
 // slot; "" means the surface takes no text focus.
 func (v *viewer) focusTarget() string {
+	if v.snapshot.Connection != nil && v.snapshot.Connection.Open {
+		return v.connectionFocusTarget()
+	}
+	if v.databaseSwitch.confirming || v.databaseSwitchInFlight() {
+		return ""
+	}
 	switch v.focus {
 	case 0:
 		return v.editorNodeID()
@@ -7817,8 +7887,8 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 	if err := surface.Render(v.view()); err != nil {
 		return draft, fmt.Errorf("render Tern viewer: %w", err)
 	}
-	if err := surface.Focus(nativeEditorID); err != nil {
-		return draft, fmt.Errorf("focus Tern editor: %w", err)
+	if err := surface.Focus(v.focusTarget()); err != nil {
+		return draft, fmt.Errorf("focus Tern viewer: %w", err)
 	}
 
 	inputCtx, cancel := context.WithCancel(ctx)
@@ -7843,12 +7913,45 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 		}
 	}()
 	defer func() { cancel(); <-inputDone }()
+	var toastTimer *time.Timer
+	var toastC <-chan time.Time
+	var toastDeadline time.Time
+	syncToastTimer := func() {
+		d := v.connectionToastDeadline()
+		if d.Equal(toastDeadline) {
+			return
+		}
+		if toastTimer != nil {
+			toastTimer.Stop()
+			toastTimer = nil
+		}
+		toastDeadline = d
+		toastC = nil
+		if d.IsZero() {
+			return
+		}
+		if wait := time.Until(d); wait > 0 {
+			toastTimer = time.NewTimer(wait)
+			toastC = toastTimer.C
+		}
+	}
+	defer func() {
+		if toastTimer != nil {
+			toastTimer.Stop()
+		}
+	}()
+	syncToastTimer()
 	for {
 		var changed bool
 		var focusAfterRender *string
 		select {
 		case <-ctx.Done():
 			return draft, ctx.Err()
+		case <-toastC:
+			toastTimer = nil
+			toastC = nil
+			toastDeadline = time.Time{}
+			changed = true
 		case snapshot, ok := <-updates:
 			if !ok {
 				updates = nil
@@ -7856,6 +7959,8 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 			}
 			oldFocus := v.focus
 			oldEditor := v.editorNodeID()
+			oldConnectionOpen := v.snapshot.Connection != nil && v.snapshot.Connection.Open
+			oldTarget := v.focusTarget()
 			v.updateSnapshot(snapshot)
 			if v.narrow {
 				v.syncNarrowFocus(oldFocus)
@@ -7878,6 +7983,11 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 			} else if oldFocus != v.focus {
 				id := v.focusTarget()
 				focusAfterRender = &id
+			}
+			if oldConnectionOpen || (v.snapshot.Connection != nil && v.snapshot.Connection.Open) {
+				if target := v.focusTarget(); target != oldTarget {
+					focusAfterRender = &target
+				}
 			}
 			changed = true
 		case result := <-v.done:
@@ -7959,6 +8069,8 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 			oldFocus := v.focus
 			oldQuitDialog := v.quitDialog
 			oldEditor := v.editorNodeID()
+			oldConnectionOpen := v.snapshot.Connection != nil && v.snapshot.Connection.Open
+			oldTarget := v.focusTarget()
 			var stop bool
 			changed, stop = v.input(ctx, query, next.input)
 			if stop {
@@ -7990,6 +8102,11 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 				id := v.editorNodeID()
 				focusAfterRender = &id
 			}
+			if oldConnectionOpen || (v.snapshot.Connection != nil && v.snapshot.Connection.Open) {
+				if target := v.focusTarget(); target != oldTarget {
+					focusAfterRender = &target
+				}
+			}
 			if v.focusRequest != nil {
 				focusAfterRender = v.focusRequest
 				v.focusRequest = nil
@@ -8005,5 +8122,6 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 				return draft, fmt.Errorf("focus Tern viewer: %w", err)
 			}
 		}
+		syncToastTimer()
 	}
 }

@@ -133,6 +133,16 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case ternDisconnectRequestMsg:
 		if s := m.ternActive; s != nil && s.id == historyMessage.session {
+			if s.databaseSwitchPending {
+				if s.databaseSwitchCancel != nil {
+					s.databaseSwitchCancel()
+					s.databaseSwitchCancel = nil
+				}
+				s.databaseSwitchPending = false
+				s.databaseSwitchAccepted = false
+				s.databaseSwitchMessage = ""
+				m.openTag++
+			}
 			s.deferred = append(s.deferred, ternDisconnectMsg{})
 			s.cancel()
 		}
@@ -191,6 +201,28 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		if m.ternRuntime != nil {
 			m.ternRuntime.claimConnectionOpen(historyMessage.nativeOpen)
 		}
+		if s := m.ternActive; s != nil && historyMessage.openTag == m.openTag && s.databaseSwitchPending && historyMessage.reconnect {
+			s.databaseSwitchCancel = nil
+			if historyMessage.err != nil {
+				updated, cmd := m.updateOpen(historyMessage)
+				model := updated.(Model)
+				s.databaseSwitchPending = false
+				s.databaseSwitchAccepted = false
+				s.databaseSwitchMessage = safeText(model.Status)
+				s.openTag = model.openTag
+				return model, cmd
+			}
+			// Acknowledge before stopping the old viewer so it can release
+			// its pending latch and clear the draft on success.
+			s.databaseSwitchPending = false
+			s.databaseSwitchAccepted = true
+			s.databaseSwitchMessage = ""
+			s.databaseSwitchSucceeded = true
+			s.deferred = append(s.deferred, historyMessage)
+			m.ternPublish()
+			s.cancel()
+			return m, nil
+		}
 		if s := m.ternActive; s != nil && historyMessage.openTag == m.openTag {
 			if historyMessage.err != nil {
 				if s.connectionBusy {
@@ -222,6 +254,18 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		s.cancel()
 		if s.connectionCancel != nil {
 			s.connectionCancel()
+		}
+		if s.databaseSwitchCancel != nil {
+			s.databaseSwitchCancel()
+			s.databaseSwitchCancel = nil
+		}
+		if s.databaseSwitchPending {
+			// The viewer ended before the switch could complete. Supersede
+			// the in-flight open so its result cannot resurrect a session.
+			s.databaseSwitchPending = false
+			s.databaseSwitchAccepted = false
+			s.databaseSwitchMessage = ""
+			m.openTag++
 		}
 		pendingReplacement := false
 		for _, deferred := range s.deferred {
@@ -259,7 +303,7 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.ternActive = nil
 		m.ternRuntime.active = nil
 		var commands []tea.Cmd
-		if s.connectionID == m.connectionID && (s.openTag == m.openTag || m.reconnectPending) {
+		if !s.databaseSwitchSucceeded && s.connectionID == m.connectionID && (s.openTag == m.openTag || m.reconnectPending) {
 			if historyMessage.draft != historyMessage.initialDraft && m.queryLog.editor.value != historyMessage.draft {
 				m.queryLog.editor.setValue(historyMessage.draft)
 				m.queryLog.editorValidity = sqlValidityPending

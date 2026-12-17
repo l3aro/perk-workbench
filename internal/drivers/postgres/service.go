@@ -151,7 +151,11 @@ func (s *Service) ListSchema(ctx context.Context) ([]driver.SchemaObject, error)
 		// The connected database's children follow its root, wherever it
 		// sorts alphabetically.
 		connected := database == current
-		database = sanitizeDisplay(database)
+		// Root names are also connection identifiers. Never offer a lossy
+		// display alias that could reconnect to a different database.
+		if sanitizeDisplay(database) != database {
+			continue
+		}
 		objects = append(objects, driver.SchemaObject{Database: database, Type: "database", Name: database})
 		if connected {
 			objects = append(objects, children...)

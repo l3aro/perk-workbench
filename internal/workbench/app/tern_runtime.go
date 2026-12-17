@@ -181,6 +181,12 @@ type ternSessionState struct {
 	connectionPreviousReadOnly bool
 	connectionNextReadOnly     bool
 	connectionPreviousPlugin   string
+	databaseSwitchPending      bool
+	databaseSwitchSucceeded    bool
+	databaseSwitchRequestID    uint64
+	databaseSwitchAccepted     bool
+	databaseSwitchMessage      string
+	databaseSwitchCancel       context.CancelFunc
 	plugins                    nativePluginState
 }
 
@@ -740,15 +746,16 @@ func ternApprovalID(gen int64, callID, conversationID, statement, target string,
 }
 
 func (m Model) ternChatTarget() string {
+	profileID := m.connectionProfileID()
 	name := ""
 	for _, profile := range m.connection.component.Profiles {
-		if profile.ID == m.connectionID {
+		if profile.ID == profileID {
 			name = profile.Name
 			break
 		}
 	}
 	if name == "" {
-		name = m.connectionID
+		name = profileID
 	}
 	product := m.databaseInfo.Product
 	database := m.connectedDatabase()

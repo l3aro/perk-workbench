@@ -40,6 +40,12 @@ func (m Model) ternConnectionSnapshot() *ternview.ConnectionSnapshot {
 		return nil
 	}
 	out := &ternview.ConnectionSnapshot{Open: s.connectionOpen, Connected: m.Database != nil, Locked: m.noQuit, Busy: s.connectionBusy, Accepted: s.connectionAccepted, Message: s.connectionMessage, Confirm: s.connectionConfirm, RequestID: s.connectionRequestID, Selected: -1}
+	if !s.connectionOpen && s.databaseSwitchRequestID != 0 {
+		out.Busy = s.databaseSwitchPending
+		out.Accepted = s.databaseSwitchAccepted
+		out.Message = s.databaseSwitchMessage
+		out.RequestID = s.databaseSwitchRequestID
+	}
 	v := m.connection.component.Form.Values
 	for i, p := range m.connection.component.Profiles {
 		secrets := append(targetPasswords(p.Target), p.Pass, profile.ResolveSecretRef(p.Pass))
@@ -64,7 +70,11 @@ func (m Model) ternConnectionSnapshot() *ternview.ConnectionSnapshot {
 	out.Fields = append(out.Fields, plugin, ternview.ConnectionField{Key: "name", Label: "Name", Value: v.Name})
 	if spec, ok := database.ByPlugin(v.Plugin); ok && spec.Form != nil {
 		for _, f := range spec.Form.Fields {
-			field := ternview.ConnectionField{Key: f.Key, Label: f.Title, Secret: f.Kind == database.FormPassword, Picker: v.Driver == connection.DriverSQLite && f.Key == "target"}
+			placeholder := f.Placeholder
+			if placeholder == "" && f.Default != "" {
+				placeholder = f.Default
+			}
+			field := ternview.ConnectionField{Key: f.Key, Label: f.Title, Placeholder: placeholder, Secret: f.Kind == database.FormPassword, Picker: v.Driver == connection.DriverSQLite && f.Key == "target"}
 			value := nativeConnectionValue(v, f.Key)
 			if (f.Key == "target" || f.Key == "database") && (len(targetPasswords(value)) > 0 || v.Undecryptable["target"] != "") {
 				field.Secret = true
@@ -225,6 +235,16 @@ func (m Model) ternConnectionRequest(message ternConnectionRequestMsg) (tea.Mode
 		return m, nil
 	}
 	r := message.request
+	if r.Action == "switch-database" {
+		if s.connectionBusy || s.databaseSwitchPending {
+			return m, nil
+		}
+		s.connectionRequestID = r.RequestID
+		return m.ternDatabaseSwitchRequest(message, r)
+	}
+	if s.databaseSwitchPending {
+		return m, nil
+	}
 	if s.connectionBusy && r.Action != "close" && r.Action != "cancel" {
 		return m, nil
 	}
@@ -237,6 +257,10 @@ func (m Model) ternConnectionRequest(message ternConnectionRequestMsg) (tea.Mode
 	switch r.Action {
 	case "open":
 		s.connectionOpen = true
+		s.databaseSwitchRequestID = 0
+		s.databaseSwitchPending = false
+		s.databaseSwitchAccepted = false
+		s.databaseSwitchMessage = ""
 	case "close", "cancel":
 		if s.connectionCancel != nil {
 			s.connectionCancel()
@@ -412,6 +436,140 @@ func (m Model) ternConnectionRequest(message ternConnectionRequestMsg) (tea.Mode
 		}
 	}
 	return m, nil
+}
+
+func (m Model) postgresDatabaseListed(name string) bool {
+	if name == "" || !strings.EqualFold(m.databaseInfo.Product, "PostgreSQL") {
+		return false
+	}
+	for _, object := range m.schema.component.Objects {
+		if strings.EqualFold(object.Type, "database") && object.Name == name && (object.Database == "" || object.Database == name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m Model) ternDatabaseSwitchBlocked() string {
+	if m.Running() {
+		return "Cannot switch databases while a query is running"
+	}
+	if m.formActive() {
+		return "Finish or cancel the open form before switching databases"
+	}
+	if m.browse.component.Loading || m.browse.component.Pending {
+		return "Wait for the current browse operation before switching databases"
+	}
+	if m.browse.component.CellEditor != nil || m.browse.component.DocumentEditor != nil {
+		return "Finish or cancel the open editor before switching databases"
+	}
+	if m.chat.writeConfirmation != nil || m.chat.writePending != nil {
+		return "Resolve the assistant write before switching databases"
+	}
+	if m.workspace.loading {
+		return "Wait for the current workspace operation before switching databases"
+	}
+	if run := m.chat.component.Runs[m.chat.component.ActiveID]; run != nil && run.Loading {
+		return "Wait for the assistant before switching databases"
+	}
+	return ""
+}
+
+func (m Model) ternDatabaseSwitchRequest(message ternConnectionRequestMsg, r ternview.ConnectionRequest) (tea.Model, tea.Cmd) {
+	s := m.ternActive
+	if s == nil {
+		return m, nil
+	}
+	requestID := r.RequestID
+	fail := func(reason string) (tea.Model, tea.Cmd) {
+		s.databaseSwitchRequestID = requestID
+		s.databaseSwitchPending = false
+		s.databaseSwitchAccepted = false
+		s.databaseSwitchMessage = safeText(reason)
+		s.databaseSwitchCancel = nil
+		return m, nil
+	}
+	if s.connectionOpen {
+		return m, nil
+	}
+	if s.connectionBusy || m.reconnectPending {
+		return fail("A connection change is already in progress")
+	}
+	if m.Database == nil || m.State != stateReady {
+		return fail("Database session is not ready")
+	}
+	if !strings.EqualFold(m.databaseInfo.Product, "PostgreSQL") {
+		return fail("Only PostgreSQL supports database switching")
+	}
+	name := r.Values["database"]
+	if name == "" {
+		return fail("Database name is required")
+	}
+	if !m.postgresDatabaseListed(name) {
+		return fail("Database is not available: " + name)
+	}
+	if m.databaseRootConnected(name) {
+		return fail("Already connected to database " + name)
+	}
+	if reason := m.ternDatabaseSwitchBlocked(); reason != "" {
+		return fail(reason)
+	}
+	if s.pending != nil {
+		return fail("Wait for the current database operation before switching databases")
+	}
+	target := m.postgresTargetFor(name)
+	if target == "" || m.openDatabase == nil || m.ternRuntime == nil {
+		return fail("Cannot switch databases for this connection")
+	}
+	s.databaseSwitchRequestID = requestID
+	s.databaseSwitchPending = true
+	s.databaseSwitchAccepted = true
+	s.databaseSwitchMessage = ""
+	s.databaseSwitchSucceeded = false
+	m.openTag++
+	tag := m.openTag
+	pluginID := m.connectionPlugin
+	ctx, cancel := context.WithCancel(message.ctx)
+	s.databaseSwitchCancel = cancel
+	runtime := m.ternRuntime
+	openDatabase := m.openDatabase
+	return m, func() tea.Msg {
+		if !runtime.beginConnectionOpen() {
+			cancel()
+			return databaseOpenedMsg{pluginID: pluginID, requested: target, err: context.Canceled, reconnect: true, openTag: tag}
+		}
+		defer runtime.openWorkers.Done()
+		opened, err := openDatabase(ctx, pluginID, target)
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		var pending *ternPendingOpen
+		if err == nil && opened.Service != nil {
+			pending = runtime.retainConnectionOpen(opened.Service)
+			if pending == nil {
+				err = context.Canceled
+			}
+		}
+		if err != nil && opened.Service != nil {
+			_ = opened.Service.Close()
+			opened.Service = nil
+		}
+		cancel()
+		return databaseOpenedMsg{
+			pluginID:      pluginID,
+			requested:     target,
+			target:        opened.Target,
+			service:       opened.Service,
+			info:          opened.Info,
+			objects:       opened.Objects,
+			queryLanguage: opened.QueryLanguage,
+			workspace:     opened.Workspace,
+			reconnect:     true,
+			openTag:       tag,
+			err:           err,
+			nativeOpen:    pending,
+		}
+	}
 }
 
 func (m Model) ternConnectionTestFinished(result ternConnectionTestResult) (tea.Model, tea.Cmd) {

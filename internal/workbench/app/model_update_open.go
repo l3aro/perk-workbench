@@ -81,7 +81,12 @@ func (m Model) updateOpen(message databaseOpenedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.reconnectPending = false
 	previous := m.Database
-	if previous != nil {
+	product := message.info.Product
+	if product == "" && message.reconnect {
+		product = m.databaseInfo.Product
+	}
+	postgres := strings.EqualFold(product, "PostgreSQL")
+	if previous != nil || postgres {
 		m.chat.component.Reset()
 		if m.chat.workers != nil {
 			m.chat.workers.stop()
@@ -121,19 +126,44 @@ func (m Model) updateOpen(message databaseOpenedMsg) (tea.Model, tea.Cmd) {
 	m.blurTables()
 	if !message.reconnect {
 		var err error
+		var profileID string
 		if message.nativeOpen != nil {
 			var saved profile.Profile
 			saved, err = m.connection.component.RecordDistinct(message.target, m.ReadOnly)
 			if err == nil {
-				m.connectionID = saved.ID
+				profileID = saved.ID
 			}
 		} else {
 			err = m.recordConnection(message.target)
+			if err == nil {
+				profileID = m.connectionID
+			}
 		}
 		if err != nil {
+			m.profileID = ""
 			m.connectionID = ""
 			m.setStatus(safeText("saving connection profile: " + err.Error()))
+		} else {
+			m.profileID = profileID
 		}
+	} else if m.profileID == "" {
+		m.profileID = m.connectionProfileID()
+	}
+	// PostgreSQL switches keep the same profile but isolate history by the
+	// actual database, resolving the database from the authoritative schema
+	// objects first (a blank target URL still has a real connected database).
+	database := postgresDatabaseForOpen(product, message.objects, message.target)
+	scope := connectionHistoryScope(m.profileID, product, database)
+	if message.reconnect && database == "" && m.connectionID != "" {
+		// Without an authoritative database keep the active scope rather than
+		// dropping the database suffix on an unrelated reconnect.
+		scope = m.connectionID
+	}
+	m.connectionID = scope
+	if postgres {
+		// A successful PostgreSQL open replaces the database workspace: drop
+		// drafts, results, caches, and chat drafts before loading new history.
+		m.clearPostgresDatabaseScope()
 	}
 	// A new scope starts empty while both histories load asynchronously. Any
 	// entries appended after this reset remain available for merge on reply.
