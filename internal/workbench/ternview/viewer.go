@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
+	"github.com/l3aro/perk-workbench/internal/workbench/diagram"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
 	"github.com/stencil-hq/tern-sdk/go/tern"
 	"github.com/stencil-hq/tern-sdk/go/tern/el"
@@ -105,7 +106,10 @@ type Snapshot struct {
 	DocumentRead  func(context.Context, SchemaItem, sharedsql.DocumentPayload) (sharedsql.DocumentPayload, error)
 	DocumentWrite func(context.Context, sharedsql.DocumentWriteRequest) (sharedsql.WriteResult, error)
 	// ScopeDiagram loads the objects and foreign keys in a database or schema.
-	ScopeDiagram      func(context.Context, SchemaItem) (ScopeDiagramData, error)
+	ScopeDiagram func(context.Context, SchemaItem) (ScopeDiagramData, error)
+	// TableDiagram builds the selected table's focus flowchart for the given
+	// item, ring depth and mode (false relationships, true indexes).
+	TableDiagram      func(item SchemaItem, depth int, indexMode bool) (diagram.Graph, bool)
 	Chat              ChatSnapshot
 	ChatRequest       func(context.Context, ChatRequest)
 	LoadAISettings    func() (*AISettings, error)
@@ -435,6 +439,9 @@ type viewer struct {
 	inspectReload        SchemaSection
 	inspectReloadPending SchemaSection
 	inspectWorkers       sync.WaitGroup
+	relationshipDiagram  bool
+	indexDiagram         bool
+	diagramDepth         int
 	scopeOpen            bool
 	scopeItem            SchemaItem
 	scopeData            ScopeDiagramData
@@ -484,7 +491,7 @@ type viewer struct {
 
 func newViewer(s Snapshot) *viewer {
 	draft := []rune(s.Statement)
-	v := &viewer{snapshot: s, browse: s.Browse, browseWriteFn: s.BrowseWrite, draft: draft, cursor: len(draft), chatDrafts: make(map[string]string), chatHistoryIndex: -1, vimMode: s.VimMode}
+	v := &viewer{snapshot: s, browse: s.Browse, browseWriteFn: s.BrowseWrite, draft: draft, cursor: len(draft), chatDrafts: make(map[string]string), chatHistoryIndex: -1, vimMode: s.VimMode, diagramDepth: 1}
 	v.initConnection(s.Connection)
 	for id, text := range s.Chat.Drafts {
 		v.chatDrafts[id] = text
@@ -2001,6 +2008,19 @@ func (v *viewer) paletteCommands() []paletteCommand {
 	if v.snapshot.ScopeDiagram != nil {
 		commands = append(commands, paletteCommand{"Open diagram", "selected scope", "diagram"})
 	}
+	if v.snapshot.TableDiagram != nil && v.inspectOpen {
+		switch v.inspectSection {
+		case SchemaIndexes:
+			commands = append(commands, paletteCommand{"Toggle index diagram", "selected table", "toggle-index-diagram"})
+		case SchemaForeignKeys:
+			commands = append(commands, paletteCommand{"Toggle relationship diagram", "selected table", "toggle-relationship-diagram"})
+		}
+		if v.tableDiagramActive() {
+			commands = append(commands,
+				paletteCommand{"Diagram depth +", "selected table", "diagram-depth-up"},
+				paletteCommand{"Diagram depth -", "selected table", "diagram-depth-down"})
+		}
+	}
 	if v.snapshot.Connection != nil && v.snapshot.ConnectionRequest != nil {
 		commands = append(commands, paletteCommand{"Connections", "", "connections"})
 	}
@@ -3023,6 +3043,24 @@ func (v *viewer) runPaletteAction(ctx context.Context, query queryFunc, action s
 		}
 	case "diagram":
 		v.startScopeDiagram(ctx)
+	case "toggle-index-diagram":
+		if v.inspectSection == SchemaIndexes {
+			v.indexDiagram = !v.indexDiagram
+			if v.indexDiagram {
+				v.relationshipDiagram = false
+			}
+		}
+	case "toggle-relationship-diagram":
+		if v.inspectSection == SchemaForeignKeys {
+			v.relationshipDiagram = !v.relationshipDiagram
+			if v.relationshipDiagram {
+				v.indexDiagram = false
+			}
+		}
+	case "diagram-depth-up":
+		v.diagramDepth = min(max(v.diagramDepth, 1)+1, schema.MaxDiagramDepth)
+	case "diagram-depth-down":
+		v.diagramDepth = max(max(v.diagramDepth, 1)-1, 1)
 	case "connections":
 		v.connectionSend(ctx, "open", "", false)
 	case "plugins":
@@ -4493,6 +4531,9 @@ func (v *viewer) startInspectItem(ctx context.Context, item SchemaItem, section 
 	if i < 0 || v.inspect == nil || !inspectable(item) {
 		return false
 	}
+	if !v.inspectOpen || v.inspectItem != i {
+		v.relationshipDiagram, v.indexDiagram, v.diagramDepth = false, false, 1
+	}
 	v.closeInspect()
 	v.closeBrowse()
 	v.closeScopeDiagram()
@@ -4536,6 +4577,10 @@ func (v *viewer) structureView() el.Div {
 	item := v.snapshot.Schema[v.inspectItem]
 	content := el.Div{Common: ui.Common{Key: "structure"}}
 	content.Children = append(content.Children, ui.Text{Spans: []ui.Span{{T: item.Name, S: "muted"}}})
+	if active, indexMode := v.activeTableDiagram(); active {
+		content.Children = append(content.Children, v.tableDiagramContent(indexMode)...)
+		return content
+	}
 	switch {
 	case v.inspectDone != nil:
 		content.Children = append(content.Children, ui.Text{Text: "Loading structure…"})
@@ -6806,6 +6851,29 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				return true, false
 			}
 			return v.startInspect(ctx), false
+		case e.Is("g") && v.inspectOpen && v.focus == 1 && !v.results && !v.logView && !v.browseView && v.snapshot.TableDiagram != nil:
+			switch v.inspectSection {
+			case SchemaIndexes:
+				v.indexDiagram = !v.indexDiagram
+				if v.indexDiagram {
+					v.relationshipDiagram = false
+				}
+				return true, false
+			case SchemaForeignKeys:
+				v.relationshipDiagram = !v.relationshipDiagram
+				if v.relationshipDiagram {
+					v.indexDiagram = false
+				}
+				return true, false
+			}
+			return false, false
+		case (e.Is("{") || e.Is("}")) && v.tableDiagramActive() && v.focus == 1 && !v.results && !v.logView && !v.browseView:
+			if e.Is("}") {
+				v.diagramDepth = min(v.diagramDepth+1, schema.MaxDiagramDepth)
+			} else {
+				v.diagramDepth = max(v.diagramDepth-1, 1)
+			}
+			return true, false
 		case v.inspectOpen && v.focus == 1 && !v.results && !v.logView && !v.browseView && (e.Is("left") || e.Is("right")):
 			sections := [...]SchemaSection{SchemaColumns, SchemaIndexes, SchemaForeignKeys}
 			index := slices.Index(sections[:], v.inspectSection)

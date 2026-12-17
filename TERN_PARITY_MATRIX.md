@@ -34,6 +34,10 @@ Tài liệu này đối chiếu action thực tế từ command registry / featu
 |---|---|---|---|---|
 | Schema tree, filter fuzzy/glob, collapse/expand | `ui.List` native | `/`, `h/l`, `Enter` | Click item/nút | Tests `schema_native_test.go`; live sidebar cả 4 driver. |
 | Tabs SQL / Browse / Columns / Indexes / Foreign Keys / custom | `ui.Tabs` | `H`/`L`, `Shift+H/L` | Click tab | Tests `schema_*`, `workspace_view_test.go`; live SQL/Browse/Diagram. |
+| Scope Diagram tab | `ui.Scroll` + `ui.Md` Mermaid flowchart | `D` / palette | Nút/palette | Tests `ternview/diagram_test.go`, `app/tern_scope_diagram_test.go`; host có Source/Copy/Open. |
+| Focus relationship diagram (Foreign Keys) | `ui.Scroll` + `ui.Md` Mermaid flowchart | `g`, `{`/`}` | Palette | Tests `ternview/diagram_test.go`; dùng chung graph Mermaid với TUI. |
+| Focus index diagram (Indexes) | `ui.Scroll` + `ui.Md` Mermaid flowchart, annotation `PK`/`UQ`/`IDX` | `g`, `{`/`}` | Palette | Tests `ternview/diagram_test.go`; toggle off xem bảng index đầy đủ. |
+| Terminal diagrams | Mermaid flowchart render bằng `mermaidascii`, màu theme truecolor | `g`, `{`/`}` | Nút | Tests `diagram`, `schema`, `app/focus_diagram_test.go`, `relationship_diagram_test.go`; fallback list + `f` khi không đủ chỗ. |
 | Create/rename/drop table/database/schema | Schema form/confirm | `a`, `m`/`r`, `d`, `A` | Nút/palette | Tests `schema_native.go`; live add-column; form dùng chung. |
 | Add/alter/drop column | Schema form | `a`, `Enter`, `d` | Nút/palette | Live MySQL/PostgreSQL add-column; test `schema_form_native_test.go`. |
 | Create/edit/drop index | Schema form | `n`, `Enter`, `d` | Nút/palette | Test `schema_form_native_test.go`; form native. |

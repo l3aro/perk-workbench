@@ -4,79 +4,40 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/l3aro/perk-workbench/internal/core"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
+	"github.com/l3aro/perk-workbench/internal/workbench/diagram"
 	"github.com/l3aro/perk-workbench/internal/workbench/uikit"
 )
 
-// scopeDiagramLayout is a workspace wide and tall enough for the test
-// diagrams; the fallback tests narrow it.
-var scopeDiagramLayout = uikit.Layout{ViewportWidth: 100, Height: 40}
-
-// scopeDiagramOffsetObjects is a minimal offset-edge fixture: accounts and
-// sessions share the parent lane (two cards, so accounts sits left of the
-// diagram center), while orders is the lone child (centered). The single
-// child's stub column therefore differs from its parent's center column.
-func scopeDiagramOffsetObjects() []sharedsql.SchemaObject {
-	return []sharedsql.SchemaObject{
-		{Database: "office", Type: "database", Name: "office"},
-		{Database: "office", Type: "table", Name: "accounts"},
-		{Database: "office", Type: "table", Name: "sessions"},
-		{Database: "office", Type: "table", Name: "orders"},
+func TestStyleDiagramArrowheadsAddNoCells(t *testing.T) {
+	if got := diagramAccentStyle.GetPaddingTop() + diagramAccentStyle.GetPaddingRight() +
+		diagramAccentStyle.GetPaddingBottom() + diagramAccentStyle.GetPaddingLeft(); got != 0 {
+		t.Fatalf("diagramAccentStyle adds %d padding cells per arrow", got)
 	}
-}
-
-func scopeDiagramOffsetSnapshot() Snapshot {
-	return Snapshot{
-		Database:        sharedsql.DatabaseInfo{Product: "MySQL"},
-		WorkspaceTarget: core.WorkspaceTarget{Kind: core.WorkspaceDatabase, Database: "office"},
-		ForeignKeysAll: map[string][]sharedsql.ForeignKeyInfo{
-			"office.orders": {{ID: "orders_account_id_fkey", Columns: []string{"account_id"}, ReferenceTable: "office.accounts", ReferenceColumns: []string{"id"}}},
-		},
-		IndexesAll: map[string][]sharedsql.IndexInfo{
-			"office.accounts": {{Name: "PRIMARY", PrimaryKey: true, Columns: []string{"id"}}},
-			"office.sessions": {{Name: "PRIMARY", PrimaryKey: true, Columns: []string{"id"}}},
-			"office.orders": {
-				{Name: "PRIMARY", PrimaryKey: true, Columns: []string{"id"}},
-				{Name: "orders_account_id_idx", Columns: []string{"account_id"}},
-			},
-		},
+	if _, noColor := diagramAccentStyle.GetBackground().(lipgloss.NoColor); !noColor {
+		t.Fatal("diagramAccentStyle has a background; arrowheads must be glyph-only")
 	}
-}
-
-// TestScopeDiagram_singleChildOffsetDrawsElbow pins the single-child
-// connector: when the lone child sits at a different column than its
-// parent center (accounts left of center, orders centered), the elbow row
-// (┴───┐) must join them. Without it the (1) arrow hangs over empty space
-// and the (N) label floats unconnected beside the child.
-func TestScopeDiagram_singleChildOffsetDrawsElbow(t *testing.T) {
-	model := scopeDiagramModel(scopeDiagramOffsetObjects())
-	view := ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, scopeDiagramOffsetSnapshot()))
-
-	// The connector row carries the parent stem ┴ and the child corner ┐
-	// on the same line, spanning the offset columns.
-	elbow := false
-	for _, line := range strings.Split(view, "\n") {
-		if strings.Contains(line, "┴") && strings.Contains(line, "┐") {
-			elbow = true
-			break
-		}
+	art, err := diagram.RenderTerminal("flowchart LR\n    n0[\"a\"]\n    n1[\"b\"]\n    n0 -->|1 : N| n1", 80)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !elbow {
-		t.Fatalf("single-child offset edge drew no elbow row (┴…┐): %q", view)
+	styled := strings.Split(styleDiagram(art), "\n")
+	plain := strings.Split(art, "\n")
+	if len(styled) != len(plain) {
+		t.Fatalf("styled line count = %d, want %d", len(styled), len(plain))
 	}
-	for _, label := range []string{"(1)", "(N)", "▼"} {
-		if !strings.Contains(view, label) {
-			t.Fatalf("single-child offset view misses %q: %q", label, view)
+	for i := range plain {
+		if got, want := ansi.StringWidth(styled[i]), ansi.StringWidth(plain[i]); got != want {
+			t.Fatalf("line %d width = %d, want %d\nplain:  %q\nstyled: %q", i, got, want, plain[i], styled[i])
 		}
 	}
 }
 
-// scopeDiagramMySQLObjects is a mixed MySQL sidebar fixture: the office
-// database with three tables and a view, plus an analytics database whose
-// events table references office.customers (an outside reference for the
-// office scope).
+var scopeDiagramLayout = uikit.Layout{ViewportWidth: 140, Height: 60}
+
 func scopeDiagramMySQLObjects() []sharedsql.SchemaObject {
 	return []sharedsql.SchemaObject{
 		{Database: "office", Type: "database", Name: "office"},
@@ -89,11 +50,6 @@ func scopeDiagramMySQLObjects() []sharedsql.SchemaObject {
 	}
 }
 
-// scopeDiagramMySQLCaches returns the office/analytics relationship data:
-// orders references customers twice (customer_id non-unique, billing_id
-// unique → the merged edge is N:1), passports references customers once
-// (unique → 1:1), and analytics.events references office.customers from
-// outside the office scope.
 func scopeDiagramMySQLCaches() (map[string][]sharedsql.ForeignKeyInfo, map[string][]sharedsql.IndexInfo) {
 	foreignKeys := map[string][]sharedsql.ForeignKeyInfo{
 		"office.orders": {
@@ -123,8 +79,6 @@ func scopeDiagramMySQLCaches() (map[string][]sharedsql.ForeignKeyInfo, map[strin
 	return foreignKeys, indexes
 }
 
-// scopeDiagramPostgresObjects is a mixed PostgreSQL sidebar fixture: two
-// schemas under the connected database.
 func scopeDiagramPostgresObjects() []sharedsql.SchemaObject {
 	return []sharedsql.SchemaObject{
 		{Database: "main", Type: "database", Name: "main"},
@@ -139,10 +93,6 @@ func scopeDiagramPostgresObjects() []sharedsql.SchemaObject {
 	}
 }
 
-// scopeDiagramPostgresCaches returns the public/archive relationship data:
-// orders references accounts (in scope for both scopes), accounts
-// references archive.audit (outside the public schema scope, internal to
-// the database scope).
 func scopeDiagramPostgresCaches() (map[string][]sharedsql.ForeignKeyInfo, map[string][]sharedsql.IndexInfo) {
 	foreignKeys := map[string][]sharedsql.ForeignKeyInfo{
 		"public.orders": {
@@ -179,80 +129,63 @@ func mysqlScopeSnapshot() Snapshot {
 	}
 }
 
-// TestScopeDiagram_mysqlDatabaseScope_showsEveryInScopeCard drives the
-// MySQL database scope: every in-scope table/view is a card, the internal
-// edge renders with its cardinality labels, and outside tables and
-// references are excluded.
-func TestScopeDiagram_mysqlDatabaseScope_showsEveryInScopeCard(t *testing.T) {
+func TestScopeDiagram_mysqlDatabaseScopeGraphAndView(t *testing.T) {
 	model := scopeDiagramModel(scopeDiagramMySQLObjects())
-	view := ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, mysqlScopeSnapshot()))
+	snapshot := mysqlScopeSnapshot()
+	graph, ok := model.scopeDiagramGraph(snapshot)
+	if !ok {
+		t.Fatal("scope graph not built")
+	}
+	source := graph.Mermaid()
+	for _, present := range []string{"flowchart TD", "office.customers", "office.orders", "office.passports", "office.vip_customers"} {
+		if !strings.Contains(source, present) {
+			t.Fatalf("mermaid = %q, want %q", source, present)
+		}
+	}
+	for _, absent := range []string{"analytics", "events"} {
+		if strings.Contains(source, absent) {
+			t.Fatalf("mermaid leaks outside-table %q: %q", absent, source)
+		}
+	}
+	if !strings.Contains(source, "customer_id → customers.id<br/>billing_id → customers.id") {
+		t.Fatalf("mermaid misses orders FK mappings: %q", source)
+	}
+	if !strings.Contains(source, "1 : N") || !strings.Contains(source, "1 : 1") {
+		t.Fatalf("mermaid misses cardinality edges: %q", source)
+	}
 
-	for _, present := range []string{"office.customers", "office.orders", "office.passports", "office.vip_customers"} {
+	view := ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, snapshot))
+	for _, present := range []string{"office.customers", "office.orders", "office.passports", "office.vip_customers", "1 : N", "1 : 1", "customer_id → customers.id"} {
 		if !strings.Contains(view, present) {
-			t.Fatalf("scope diagram view misses %q: %q", present, view)
+			t.Fatalf("scope view misses %q: %q", present, view)
 		}
 	}
-	for _, absent := range []string{"analytics", "events", "daily_events"} {
-		if strings.Contains(view, absent) {
-			t.Fatalf("scope diagram view leaks %q: %q", absent, view)
-		}
-	}
-	if got := strings.Count(view, "┌─ "); got != 4 {
-		t.Fatalf("card count = %d, want 4 in %q", got, view)
-	}
-	// The orders card carries its FK mappings.
-	if !strings.Contains(view, "customer_id → customers.id") || !strings.Contains(view, "billing_id → customers.id") {
-		t.Fatalf("scope diagram view misses the orders FK pairs: %q", view)
-	}
-	// The internal edge renders with the known cardinality labels: the
-	// merged orders→customers edge is N:1 (one of its two FKs is
-	// non-unique), the passports→customers edge 1:1.
-	for _, label := range []string{"(N)", "(1)", "▼"} {
-		if !strings.Contains(view, label) {
-			t.Fatalf("scope diagram view misses %q: %q", label, view)
-		}
-	}
-	// Only edge-receiving parents connect: the edge-less vip_customers
-	// card sits beside customers on the same lane but draws no stem,
-	// arrow, or label — the merge has exactly one parent center.
-	if got := strings.Count(view, "▼"); got != 1 {
-		t.Fatalf("arrow count = %d, want 1 (customers only) in %q", got, view)
-	}
-	if got := strings.Count(view, "┴"); got != 1 {
-		t.Fatalf("parent stem count = %d, want 1 (customers only) in %q", got, view)
+	if strings.Contains(view, "analytics") || strings.Contains(view, "events") {
+		t.Fatalf("scope view leaks outside tables: %q", view)
 	}
 }
 
-// TestScopeDiagram_externalEdgesDrawNoConnectors verifies that an outside
-// reference is ignored rather than drawn as a stub: the office scope has
-// no internal edges, so the diagram renders its cards without any
-// connector, arrow, or cardinality rows.
-func TestScopeDiagram_externalEdgesDrawNoConnectors(t *testing.T) {
+func TestScopeDiagram_externalEdgesDrawNoEdges(t *testing.T) {
 	foreignKeys, indexes := scopeDiagramMySQLCaches()
-	// The office tables declare nothing; only analytics.events references
-	// office.customers, from outside the office scope.
 	delete(foreignKeys, "office.orders")
 	delete(foreignKeys, "office.passports")
 	model := scopeDiagramModel(scopeDiagramMySQLObjects())
 	snapshot := mysqlScopeSnapshot()
 	snapshot.ForeignKeysAll = foreignKeys
 	snapshot.IndexesAll = indexes
-	view := ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, snapshot))
-
-	if got := strings.Count(view, "┌"); got != 4 {
-		t.Fatalf("card count = %d, want 4 in %q", got, view)
+	graph, ok := model.scopeDiagramGraph(snapshot)
+	if !ok || len(graph.Edges) != 0 {
+		t.Fatalf("graph edges = %v, want none", graph.Edges)
 	}
-	for _, glyph := range []string{"┬", "┴", "▲", "▼", "(1)", "(N)"} {
-		if strings.Contains(view, glyph) {
-			t.Fatalf("outside reference drew %q: %q", glyph, view)
-		}
+	view := ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, snapshot))
+	if len(graph.Nodes) != 4 || strings.Count(view, "office.") < 4 {
+		t.Fatalf("scope view = %q, want four in-scope tables", view)
+	}
+	if strings.Contains(view, "1 : ") || strings.Contains(view, "→") {
+		t.Fatalf("outside reference rendered an edge: %q", view)
 	}
 }
 
-// TestScopeDiagram_postgresSchemaAndDatabaseScopes drives the PostgreSQL
-// scopes: the schema scope shows only its own tables and keeps the edge
-// to the archive table out; the database scope includes every table of
-// the connected database and draws that edge.
 func TestScopeDiagram_postgresSchemaAndDatabaseScopes(t *testing.T) {
 	foreignKeys, indexes := scopeDiagramPostgresCaches()
 	model := scopeDiagramModel(scopeDiagramPostgresObjects())
@@ -264,30 +197,19 @@ func TestScopeDiagram_postgresSchemaAndDatabaseScopes(t *testing.T) {
 			ForeignKeysAll:  foreignKeys,
 			IndexesAll:      indexes,
 		}
-		view := ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, snapshot))
-
-		for _, present := range []string{"public.accounts", "public.orders"} {
-			if !strings.Contains(view, present) {
-				t.Fatalf("schema scope view misses %q: %q", present, view)
-			}
+		graph, ok := model.scopeDiagramGraph(snapshot)
+		if !ok || len(graph.Nodes) != 2 || len(graph.Edges) != 1 {
+			t.Fatalf("schema scope graph = %#v", graph)
 		}
-		if strings.Contains(view, "archive.audit") {
-			t.Fatalf("schema scope view leaks the archive table: %q", view)
+		source := graph.Mermaid()
+		if !strings.Contains(source, "public.orders") || !strings.Contains(source, "public.accounts") || strings.Contains(source, "archive.audit") {
+			t.Fatalf("schema scope mermaid = %q", source)
 		}
-		if got := strings.Count(view, "┌"); got != 2 {
-			t.Fatalf("schema scope card count = %d, want 2 in %q", got, view)
+		if len(graph.Edges) != 1 || graph.Edges[0].From != "public.accounts" || graph.Edges[0].To != "public.orders" || graph.Edges[0].Cardinality != "1 : N" {
+			t.Fatalf("schema scope edges = %#v", graph.Edges)
 		}
-		// The internal orders→accounts edge renders with its label.
-		if !strings.Contains(view, "(N)") || !strings.Contains(view, "▼") {
-			t.Fatalf("schema scope view misses the internal edge labels: %q", view)
-		}
-		// orders→accounts is a single-child edge: the connector elbow
-		// still joins the parent center to the child stub, so the labels
-		// do not float unconnected. Both cards are centered single-card
-		// lanes, so the elbow collapses to a single ┴ stem (card borders
-		// also contain ┌/┐, hence the exact glyph).
-		if !strings.Contains(view, "┴") {
-			t.Fatalf("schema scope single-child edge drew no connector stem: %q", view)
+		if !strings.Contains(source, "account_id → accounts.id") || !strings.Contains(source, "1 : N") {
+			t.Fatalf("schema scope mermaid misses mapping/cardinality = %q", source)
 		}
 	})
 
@@ -298,151 +220,136 @@ func TestScopeDiagram_postgresSchemaAndDatabaseScopes(t *testing.T) {
 			ForeignKeysAll:  foreignKeys,
 			IndexesAll:      indexes,
 		}
-		view := ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, snapshot))
-
+		graph, ok := model.scopeDiagramGraph(snapshot)
+		if !ok || len(graph.Nodes) != 3 || len(graph.Edges) != 2 {
+			t.Fatalf("database scope graph = %#v", graph)
+		}
+		source := graph.Mermaid()
 		for _, present := range []string{"public.accounts", "public.orders", "archive.audit"} {
-			if !strings.Contains(view, present) {
-				t.Fatalf("database scope view misses %q: %q", present, view)
+			if !strings.Contains(source, present) {
+				t.Fatalf("database scope misses %q: %q", present, source)
 			}
 		}
-		if strings.Contains(view, "public.leaked") {
-			t.Fatalf("database scope leaks a different database card: %q", view)
-		}
-		if got := strings.Count(view, "┌"); got != 3 {
-			t.Fatalf("database scope card count = %d, want 3 in %q", got, view)
-		}
-		// The accounts→audit edge is internal at database scope.
-		if !strings.Contains(view, "▼") {
-			t.Fatalf("database scope view misses the archive edge: %q", view)
+		if strings.Contains(source, "public.leaked") {
+			t.Fatalf("database scope leaks another database: %q", source)
 		}
 	})
 }
 
-// TestScopeDiagram_cardinalityLabelsVerbatim pins the rendered labels: a
-// unique FK edge is 1:1, a non-unique one N:1, and a loaded-but-empty
-// index cache omits the label rows instead of guessing.
-func TestScopeDiagram_cardinalityLabelsVerbatim(t *testing.T) {
-	foreignKeys, indexes := scopeDiagramMySQLCaches()
-	// passports declares a unique FK to customers: its edge is 1:1.
+func TestScopeDiagram_cardinalityOmittedWithoutIndexCache(t *testing.T) {
+	foreignKeys, _ := scopeDiagramMySQLCaches()
 	model := scopeDiagramModel(scopeDiagramMySQLObjects())
 	snapshot := mysqlScopeSnapshot()
 	snapshot.ForeignKeysAll = foreignKeys
-	snapshot.IndexesAll = indexes
-
-	view := ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, snapshot))
-	if strings.Count(view, "(1)") < 1 || !strings.Contains(view, "(N)") {
-		t.Fatalf("cardinality labels = %q, want both (1) and (N)", view)
-	}
-
-	// Without the index cache the labels must not be guessed: an empty
-	// loaded map answers nothing and the label rows disappear.
 	snapshot.IndexesAll = map[string][]sharedsql.IndexInfo{}
-	view = ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, snapshot))
-	if strings.Contains(view, "(1)") || strings.Contains(view, "(N)") {
-		t.Fatalf("empty index cache still rendered labels: %q", view)
+	graph, ok := model.scopeDiagramGraph(snapshot)
+	if !ok {
+		t.Fatal("scope graph not built")
 	}
-	if !strings.Contains(view, "┌") {
-		t.Fatalf("empty index cache dropped the cards: %q", view)
+	source := graph.Mermaid()
+	if strings.Contains(source, "1 : ") {
+		t.Fatalf("unknown cardinality was guessed: %q", source)
+	}
+	if !strings.Contains(source, "customer_id → customers.id") {
+		t.Fatalf("mapping missing without index cache: %q", source)
 	}
 }
 
-// TestScopeDiagram_absentCachesShowLoading verifies the loading and empty
-// states: absent caches never produce guessed edges, and a scope without
-// tables shows the empty state instead of a blank pane.
+func TestScopeDiagram_selfReferenceStaysOnNode(t *testing.T) {
+	model := scopeDiagramModel([]sharedsql.SchemaObject{
+		{Database: "office", Type: "table", Name: "tree"},
+	})
+	snapshot := Snapshot{
+		Database:        sharedsql.DatabaseInfo{Product: "MySQL"},
+		WorkspaceTarget: core.WorkspaceTarget{Kind: core.WorkspaceDatabase, Database: "office"},
+		ForeignKeysAll: map[string][]sharedsql.ForeignKeyInfo{
+			"office.tree": {{Columns: []string{"parent_id"}, ReferenceTable: "office.tree", ReferenceColumns: []string{"id"}}},
+		},
+		IndexesAll: map[string][]sharedsql.IndexInfo{
+			"office.tree": {{Name: "PRIMARY", PrimaryKey: true, Columns: []string{"id"}}},
+		},
+	}
+	graph, ok := model.scopeDiagramGraph(snapshot)
+	if !ok {
+		t.Fatal("scope graph not built")
+	}
+	source := graph.Mermaid()
+	if len(graph.Edges) != 0 {
+		t.Fatalf("self reference became an edge: %q", source)
+	}
+	if !strings.Contains(source, "↺ parent_id → id") {
+		t.Fatalf("self reference row missing: %q", source)
+	}
+}
+
 func TestScopeDiagram_absentCachesShowLoading(t *testing.T) {
 	model := scopeDiagramModel(scopeDiagramMySQLObjects())
 	snapshot := mysqlScopeSnapshot()
 	snapshot.ForeignKeysAll = nil
 	snapshot.IndexesAll = nil
-
 	view := ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, snapshot))
 	if !strings.Contains(view, "loading schema") {
-		t.Fatalf("absent caches view = %q, want the loading state", view)
+		t.Fatalf("absent caches view = %q, want loading state", view)
 	}
-	if strings.Contains(view, "┌") {
-		t.Fatalf("absent caches view rendered cards: %q", view)
-	}
-
-	// One loaded cache is still loading: both are needed.
 	snapshot.ForeignKeysAll, _ = scopeDiagramMySQLCaches()
 	view = ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, snapshot))
 	if !strings.Contains(view, "loading schema") {
-		t.Fatalf("half-loaded caches view = %q, want the loading state", view)
+		t.Fatalf("half-loaded caches view = %q, want loading state", view)
 	}
 }
 
-// TestScopeDiagram_emptyScopeAndUnsupportedTargets verifies the empty
-// state: an object-less scope and targets without a scope diagram (table
-// targets, MongoDB scopes) render the empty state.
 func TestScopeDiagram_emptyScopeAndUnsupportedTargets(t *testing.T) {
 	foreignKeys, indexes := scopeDiagramMySQLCaches()
 	model := scopeDiagramModel(scopeDiagramPostgresObjects())
-
-	// The staging schema holds no tables in the fixture.
-	snapshot := Snapshot{
+	empty := Snapshot{
 		Database:        sharedsql.DatabaseInfo{Product: "PostgreSQL"},
 		WorkspaceTarget: core.WorkspaceTarget{Kind: core.WorkspaceSchema, Database: "main", Schema: "staging"},
 		ForeignKeysAll:  foreignKeys,
 		IndexesAll:      indexes,
 	}
-	view := ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, snapshot))
-	if !strings.Contains(view, "no tables in scope") {
-		t.Fatalf("empty scope view = %q, want the empty state", view)
+	if view := ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, empty)); !strings.Contains(view, "no tables in scope") {
+		t.Fatalf("empty scope view = %q", view)
 	}
-
-	// A table target has no scope diagram.
 	tableTarget := Snapshot{
 		Database:        sharedsql.DatabaseInfo{Product: "MySQL"},
 		WorkspaceTarget: core.WorkspaceTarget{Kind: core.WorkspaceTable, Table: "office.customers"},
 		ForeignKeysAll:  foreignKeys,
 		IndexesAll:      indexes,
 	}
-	view = ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, tableTarget))
-	if !strings.Contains(view, "no tables in scope") {
-		t.Fatalf("table target view = %q, want the empty state", view)
+	if view := ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, tableTarget)); !strings.Contains(view, "no tables in scope") {
+		t.Fatalf("table target view = %q", view)
 	}
-
-	// MongoDB has no relational scope diagram.
 	mongoTarget := Snapshot{
 		Database:        sharedsql.DatabaseInfo{Product: "MongoDB"},
 		WorkspaceTarget: core.WorkspaceTarget{Kind: core.WorkspaceDatabase, Database: "mydb"},
 		ForeignKeysAll:  foreignKeys,
 		IndexesAll:      indexes,
 	}
-	view = ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, mongoTarget))
-	if !strings.Contains(view, "no tables in scope") {
-		t.Fatalf("MongoDB target view = %q, want the empty state", view)
+	if view := ansiStrip(model.ScopeDiagramView(scopeDiagramLayout, mongoTarget)); !strings.Contains(view, "no tables in scope") {
+		t.Fatalf("mongo target view = %q", view)
 	}
 }
 
-// TestScopeDiagram_fallsBackToListWhenTooWide verifies the fit fallback:
-// a diagram wider than the workspace renders as a flat relationship list
-// with the full-screen affordance, like the focus diagrams.
 func TestScopeDiagram_fallsBackToListWhenTooWide(t *testing.T) {
 	model := scopeDiagramModel(scopeDiagramMySQLObjects())
 	layout := uikit.Layout{ViewportWidth: 40, Height: 24}
 	view := ansiStrip(model.ScopeDiagramView(layout, mysqlScopeSnapshot()))
-
 	if !strings.Contains(view, "relationships") {
-		t.Fatalf("fallback view = %q, want the relationship list", view)
+		t.Fatalf("fallback view = %q, want relationship list", view)
 	}
-	if !strings.Contains(view, "office.orders → office.custom") {
-		t.Fatalf("fallback view = %q, want the truncated internal edge line", view)
+	if !strings.Contains(view, "office.orders → office.customers") {
+		t.Fatalf("fallback view = %q, want relationship line", view)
 	}
 	if !strings.Contains(view, "Press f for full-screen diagram") {
-		t.Fatalf("fallback view = %q, want the full-screen affordance", view)
+		t.Fatalf("fallback view = %q, want full-screen hint", view)
 	}
 	for _, line := range strings.Split(view, "\n") {
-		if lineWidth := ansiWidth(line); lineWidth > layout.ViewportWidth {
-			t.Fatalf("fallback line width = %d, want <= %d: %q", lineWidth, layout.ViewportWidth, line)
+		if ansi.StringWidth(line) > layout.ViewportWidth {
+			t.Fatalf("fallback line width = %d > %d: %q", ansi.StringWidth(line), layout.ViewportWidth, line)
 		}
 	}
 }
 
 func ansiStrip(value string) string {
 	return strings.TrimRight(ansi.Strip(value), " ")
-}
-
-func ansiWidth(value string) int {
-	return ansi.StringWidth(value)
 }

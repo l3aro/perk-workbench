@@ -380,14 +380,21 @@ flowchart TB
 
 ### 9.1 Focus diagrams
 
-The Foreign Keys tab (`g`) toggles a **relationship diagram** and the
-Indexes tab an **index diagram**: the selected table is the hub card, tables
-referencing it render above, tables it references below. Edges read
-`(1)──▶(N)` from parent to child (cardinalities derived from FK columns and a
-cached whole-schema index map). Ring data comes from connection-level caches
-(`ListForeignKeysAll`/`ListIndexesAll`) refreshed on connect and after every
-DDL mutation, stamped with connection generation + revision so stale results
-are dropped. Diagrams too large fall back to a flat list.
+Diagrams share one canonical Mermaid flowchart source in
+`internal/workbench/diagram`: the terminal renders it with the pure-Go
+`mermaidascii` renderer and themed truecolor roles, while Tern embeds the
+same source in a `ui.Md` Mermaid fence (host-drawn SVG with Source/Copy/Open).
+The Foreign Keys tab (`g`) toggles a **relationship diagram** and the Indexes
+tab an **index diagram**: the selected table is the hub stadium node, rings
+within `{`/`}` depth form the node set, and foreign keys between selected
+tables are edges labeled `1 : 1`/`1 : N`. Column mappings are node rows
+(`column → table.reference`); the index diagram adds capped `PK`/`UQ`/`IDX`
+rows. Scope diagrams lay tables top-down. Ring data comes from connection-level
+caches (`ListForeignKeysAll`/`ListIndexesAll`) refreshed on connect and after
+every DDL mutation, stamped with connection generation + revision so stale
+results are dropped. Terminal diagrams too large fall back to a flat list with
+the full-screen `f` hint; Tern uses the same graph through its `TableDiagram`
+snapshot callback.
 
 ---
 

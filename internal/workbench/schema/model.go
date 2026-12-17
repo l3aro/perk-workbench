@@ -970,7 +970,6 @@ var (
 	schemaIdleRowStyle     lipgloss.Style
 	schemaOpenRowStyle     lipgloss.Style
 	schemaSelectedRowStyle lipgloss.Style
-	hubColumnStyle         lipgloss.Style
 	diagramAccentStyle     lipgloss.Style
 	diagramBorderStyle     lipgloss.Style
 )
@@ -979,8 +978,12 @@ func resetSchemaThemeStyles() {
 	schemaIdleRowStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(uikit.ColorMuted))
 	schemaOpenRowStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(uikit.ColorSecondary))
 	schemaSelectedRowStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(uikit.ColorPrimary))
-	hubColumnStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(uikit.ColorPrimary))
-	diagramAccentStyle = uikit.ActionSelectedStyle
+	// Arrowheads are plain foreground styling: action styles add horizontal
+	// padding and a background, which widens the arrow's cell run and pushes
+	// the facing border/text two columns out of alignment on that row.
+	diagramAccentStyle = lipgloss.NewStyle().
+		Foreground(lipgloss.Color(uikit.ColorPrimary)).
+		Bold(true)
 	diagramBorderStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(uikit.ColorPrimary))
 }
 

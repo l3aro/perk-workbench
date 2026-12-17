@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/l3aro/perk-workbench/internal/workbench/diagram"
 	"github.com/stencil-hq/tern-sdk/go/tern"
+	"github.com/stencil-hq/tern-sdk/go/tern/el"
 	"github.com/stencil-hq/tern-sdk/go/tern/ui"
 )
 
@@ -28,17 +30,18 @@ func TestScopeDiagramDuplicateNamesAndNavigation(t *testing.T) {
 	}
 	v.finishScopeDiagram(<-v.scopeDone)
 	view := v.scopeDiagramView()
-	found := false
-	for _, child := range view.Children {
-		if text, ok := child.(ui.Text); ok && strings.Contains(text.Text, "[one.users]") && strings.Contains(text.Text, "[db / two.users]") {
-			if !strings.Contains(text.Text, "1 : N") {
-				t.Fatalf("relationship cardinality missing: %q", text.Text)
-			}
-			found = true
-		}
+	scroll, ok := view.Children[1].(ui.Scroll)
+	if !ok || len(scroll.Children) != 1 {
+		t.Fatalf("diagram is not a scrollable Mermaid node: %#v", view.Children[1])
 	}
-	if !found {
-		t.Fatal("qualified relationship missing")
+	md, ok := scroll.Children[0].(ui.Md)
+	if !ok {
+		t.Fatalf("diagram child = %T, want ui.Md", scroll.Children[0])
+	}
+	for _, want := range []string{"```mermaid", "flowchart TD", "one.users", "two.users", "owner → users.id", "1 : N"} {
+		if !strings.Contains(md.Text, want) {
+			t.Fatalf("mermaid markdown = %q, want %q", md.Text, want)
+		}
 	}
 	for _, step := range []struct {
 		key   tern.Key
@@ -165,4 +168,88 @@ func TestScopeDiagramRevisionCancelsLoading(t *testing.T) {
 	if v.scopeOpen || v.scopeDone != nil || v.focus != 1 {
 		t.Fatal("revision did not cancel and discard pending load")
 	}
+}
+
+func TestTableDiagramToggleDepthAndMermaid(t *testing.T) {
+	ctx := context.Background()
+	item := SchemaItem{Name: "orders", Kind: "table"}
+	type call struct {
+		depth     int
+		indexMode bool
+	}
+	var calls []call
+	v := newViewer(Snapshot{
+		Schema: []SchemaItem{item},
+		TableDiagram: func(gotItem SchemaItem, depth int, indexMode bool) (diagram.Graph, bool) {
+			if gotItem != item {
+				t.Errorf("TableDiagram item = %#v, want %#v", gotItem, item)
+			}
+			calls = append(calls, call{depth, indexMode})
+			return diagram.Graph{
+				Direction: "LR",
+				Nodes: []diagram.Node{
+					{Key: "customers", Title: "customers"},
+					{Key: "orders", Title: "orders", Rows: []string{"PK id", "customer_id → customers.id"}, Hub: true},
+				},
+				Edges: []diagram.Edge{{From: "customers", To: "orders", Cardinality: "1 : N"}},
+			}, true
+		},
+	})
+	defer v.stop()
+	v.inspect = func(context.Context, SchemaItem, SchemaSection) (SchemaInspection, error) {
+		return SchemaInspection{}, nil
+	}
+	v.inspectOpen, v.inspectItem, v.inspectSection, v.focus = true, 0, SchemaIndexes, 1
+
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "g"}); !changed || !v.indexDiagram {
+		t.Fatal("g did not enable the index diagram")
+	}
+	md := diagramMarkdown(v.structureView())
+	for _, want := range []string{"```mermaid", "flowchart LR", "orders", "customers", "1 : N"} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("index diagram markdown = %q, want %q", md, want)
+		}
+	}
+	if len(calls) == 0 || calls[len(calls)-1].depth != 1 || !calls[len(calls)-1].indexMode {
+		t.Fatalf("table diagram calls = %#v, want depth 1 index mode", calls)
+	}
+
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "}"}); !changed || v.diagramDepth != 2 {
+		t.Fatalf("depth after }: %d", v.diagramDepth)
+	}
+	_ = diagramMarkdown(v.structureView())
+	if got := calls[len(calls)-1]; got.depth != 2 || !got.indexMode {
+		t.Fatalf("after depth bump: %#v", got)
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "{"}); !changed || v.diagramDepth != 1 {
+		t.Fatalf("depth after {: %d", v.diagramDepth)
+	}
+
+	v.inspectSection = SchemaForeignKeys
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "g"}); !changed || !v.relationshipDiagram || v.indexDiagram {
+		t.Fatalf("g on foreign keys: relationship=%t index=%t", v.relationshipDiagram, v.indexDiagram)
+	}
+	md = diagramMarkdown(v.structureView())
+	if !strings.Contains(md, "customer_id → customers.id") {
+		t.Fatalf("relationship diagram markdown = %q", md)
+	}
+	if got := calls[len(calls)-1]; got.depth != 1 || got.indexMode {
+		t.Fatalf("relationship diagram call = %#v, want depth 1 relationship mode", got)
+	}
+}
+
+func diagramMarkdown(view el.Div) string {
+	for _, child := range view.Children {
+		switch node := child.(type) {
+		case ui.Md:
+			return node.Text
+		case ui.Scroll:
+			for _, nested := range node.Children {
+				if md, ok := nested.(ui.Md); ok {
+					return md.Text
+				}
+			}
+		}
+	}
+	return ""
 }

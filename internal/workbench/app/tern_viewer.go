@@ -11,11 +11,20 @@ import (
 	"github.com/l3aro/perk-workbench/internal/log"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/browse"
+	"github.com/l3aro/perk-workbench/internal/workbench/diagram"
 	"github.com/l3aro/perk-workbench/internal/workbench/notification"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
 	"github.com/l3aro/perk-workbench/internal/workbench/ternview"
 	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
 )
+
+func ternDiagramTableName(item ternview.SchemaItem) string {
+	name := item.Name
+	if item.Database != "" && item.Database != name && !strings.Contains(name, ".") {
+		return item.Database + "." + name
+	}
+	return name
+}
 
 func ternDisplay(value string) string {
 	display := sharedsql.SanitizeDisplay(value, 300)
@@ -224,18 +233,31 @@ func ternSchemaInspector(service sharedsql.Service, info sharedsql.DatabaseInfo)
 func (m Model) ternViewerSnapshot() ternview.Snapshot {
 	product, version := m.databaseInfo.Product, m.databaseInfo.Version
 	snapshot := ternview.Snapshot{
-		ResultsStatus:               m.queryLog.resultsStatus,
-		ReadOnly:                    m.ReadOnly,
-		VimMode:                     m.vimMode,
-		Product:                     product,
-		Version:                     version,
-		EditorLabel:                 m.editorLanguage().EditorLabel,
-		Statement:                   m.queryLog.editor.value,
-		History:                     append([]string(nil), m.queryLog.history...),
-		QueryLogPageSize:            m.queryLog.component.PageSize,
-		SchemaForeignKeysRevision:   m.schema.foreignKeysRev,
-		SchemaIndexesRevision:       m.schema.indexesRev,
-		ScopeDiagramRevision:        m.schema.scopeDiagramRev,
+		ResultsStatus:             m.queryLog.resultsStatus,
+		ReadOnly:                  m.ReadOnly,
+		VimMode:                   m.vimMode,
+		Product:                   product,
+		Version:                   version,
+		EditorLabel:               m.editorLanguage().EditorLabel,
+		Statement:                 m.queryLog.editor.value,
+		History:                   append([]string(nil), m.queryLog.history...),
+		QueryLogPageSize:          m.queryLog.component.PageSize,
+		SchemaForeignKeysRevision: m.schema.foreignKeysRev,
+		SchemaIndexesRevision:     m.schema.indexesRev,
+		ScopeDiagramRevision:      m.schema.scopeDiagramRev,
+		TableDiagram: func(item ternview.SchemaItem, depth int, indexMode bool) (diagram.Graph, bool) {
+			snapshot := m.schemaSnapshot()
+			snapshot.SelectedTable = ternDiagramTableName(item)
+			component := m.schema.component
+			// The selected table's own structure data belongs to the TUI
+			// target, not necessarily this Tern item; derive the diagram from
+			// the connection-level caches instead.
+			component.Structure.Columns = nil
+			component.Structure.ForeignKeyInfo = nil
+			component.Structure.ReferencingForeignKeyInfo = nil
+			component.Structure.IndexInfo = nil
+			return component.FocusDiagramGraph(snapshot, depth, indexMode)
+		},
 		NotificationPopupGeneration: m.notifications.component.Generation,
 		ExplainOptions: func(statement string) []string {
 			if sharedsql.ValidateStatement(statement) != nil {

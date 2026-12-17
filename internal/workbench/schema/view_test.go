@@ -122,30 +122,9 @@ func TestDiagramHubKey_matchesCaseInsensitively(t *testing.T) {
 	if got := diagramHubKey(foreignKeys, "orders"); got != "ORDERS" {
 		t.Fatalf("diagramHubKey = %q, want ORDERS", got)
 	}
-	if got := diagramTableKey(foreignKeys, "orders"); got != "ORDERS" {
-		t.Fatalf("diagramTableKey = %q, want ORDERS", got)
-	}
 	indexes := map[string][]sharedsql.IndexInfo{"ORDERS": nil}
 	if got := diagramIndexKey(indexes, "orders"); got != "ORDERS" {
 		t.Fatalf("diagramIndexKey = %q, want ORDERS", got)
-	}
-}
-
-func TestMergeRow_marksEveryCenter(t *testing.T) {
-	// Two stubs merging into two centers: every center gets a stem, the
-	// bar spans the outermost columns.
-	got := mergeRow([]int{2, 8}, []int{4, 6}, 12, true)
-	want := "  └─┬─┬─┘   "
-	if got != want {
-		t.Fatalf("mergeRow = %q, want %q", got, want)
-	}
-}
-
-func TestMergeRow_singleStubJogsToNearestCenter(t *testing.T) {
-	got := mergeRow([]int{1}, []int{5}, 8, false)
-	want := " ┌───┴  "
-	if got != want {
-		t.Fatalf("mergeRow = %q, want %q", got, want)
 	}
 }
 
