@@ -312,35 +312,133 @@ type focusEdgeGroup struct {
 }
 
 func (m Model) cachedFocusGraph(snapshot Snapshot, hub string, indexMode bool) diagram.Graph {
+	sourceKeys := make([]string, 0, len(snapshot.ForeignKeysAll))
+	for source := range snapshot.ForeignKeysAll {
+		sourceKeys = append(sourceKeys, source)
+	}
+	sort.Strings(sourceKeys)
+
+	// Resolve every table reference against the cache's schema-qualified keys
+	// before computing rings so an unqualified reference does not become a
+	// second node for a table already present under schema.table.
+	known := map[string]string{}
+	addKnown := func(name string) {
+		if name == "" {
+			return
+		}
+		if _, exists := known[strings.ToLower(name)]; !exists {
+			known[strings.ToLower(name)] = name
+		}
+	}
+	for _, source := range sourceKeys {
+		addKnown(source)
+	}
 	hubKey := diagramHubKey(snapshot.ForeignKeysAll, hub)
+	if canonical, ok := known[strings.ToLower(hubKey)]; ok {
+		hubKey = canonical
+	}
+	addKnown(hubKey)
+	addKnown(hub)
+	bareKnown := map[string]map[string]struct{}{}
+	for _, canonical := range known {
+		bare := strings.ToLower(bareTableName(canonical))
+		if bareKnown[bare] == nil {
+			bareKnown[bare] = map[string]struct{}{}
+		}
+		bareKnown[bare][strings.ToLower(canonical)] = struct{}{}
+	}
+	resolveName := func(name, referenceSchema, sourceTable string) string {
+		if name == "" {
+			return ""
+		}
+		if strings.Contains(name, ".") {
+			if canonical, ok := known[strings.ToLower(name)]; ok {
+				return canonical
+			}
+			return name
+		}
+		schema := referenceSchema
+		if schema == "" {
+			schema = tableSchema(sourceTable)
+		}
+		if schema != "" {
+			if canonical, ok := known[strings.ToLower(schema+"."+name)]; ok {
+				return canonical
+			}
+		}
+		if canonical, ok := known[strings.ToLower(name)]; ok {
+			return canonical
+		}
+		if matches := bareKnown[strings.ToLower(name)]; len(matches) == 1 {
+			for match := range matches {
+				if canonical, ok := known[match]; ok {
+					return canonical
+				}
+			}
+		}
+		if schema != "" {
+			return schema + "." + name
+		}
+		return name
+	}
+	normalized := make(map[string][]sharedsql.ForeignKeyInfo, len(sourceKeys))
+	for _, source := range sourceKeys {
+		keys := snapshot.ForeignKeysAll[source]
+		if len(keys) == 0 {
+			continue
+		}
+		list := make([]sharedsql.ForeignKeyInfo, len(keys))
+		for index, foreignKey := range keys {
+			foreignKey.ReferenceTable = resolveName(foreignKey.ReferenceTable, foreignKey.ReferenceSchema, source)
+			list[index] = foreignKey
+		}
+		normalized[source] = list
+	}
+
 	depth := max(m.Structure.DiagramDepth, 1)
-	top, bottom := ringsFromMap(snapshot.ForeignKeysAll, hubKey, depth)
+	top, bottom := ringsFromMap(normalized, hubKey, depth)
 
 	hubNode := hub
 	order := []string{hubNode}
-	byLower := map[string]string{strings.ToLower(hubNode): hubNode, strings.ToLower(hubKey): hubNode}
-	if bare := bareTableName(hub); bare != hub {
-		if _, exists := byLower[strings.ToLower(bare)]; !exists {
-			byLower[strings.ToLower(bare)] = hubNode
-		}
+	byLower := map[string]string{strings.ToLower(hubNode): hubNode}
+	if hubKey != "" {
+		byLower[strings.ToLower(hubKey)] = hubNode
+	}
+	bareNodes := map[string]map[string]string{
+		strings.ToLower(bareTableName(hubNode)): {strings.ToLower(hubNode): hubNode},
 	}
 	addNode := func(name string) string {
 		if name == "" {
 			return ""
 		}
-		if key, ok := byLower[strings.ToLower(name)]; ok {
+		lower := strings.ToLower(name)
+		if key, ok := byLower[lower]; ok {
 			return key
 		}
-		byLower[strings.ToLower(name)] = name
+		byLower[lower] = name
 		order = append(order, name)
+		bare := strings.ToLower(bareTableName(name))
+		if bareNodes[bare] == nil {
+			bareNodes[bare] = map[string]string{}
+		}
+		bareNodes[bare][lower] = name
 		return name
 	}
 	lookup := func(name string) (string, bool) {
+		if name == "" {
+			return "", false
+		}
 		if key, ok := byLower[strings.ToLower(name)]; ok {
 			return key, true
 		}
-		if key, ok := byLower[strings.ToLower(bareTableName(name))]; ok {
-			return key, true
+		// Only an unqualified name may fall back to a unique bare-table
+		// match; a qualified name must never attach to another schema.
+		if !strings.Contains(name, ".") {
+			if matches := bareNodes[strings.ToLower(name)]; len(matches) == 1 {
+				for _, key := range matches {
+					return key, true
+				}
+			}
 		}
 		return "", false
 	}
@@ -357,6 +455,7 @@ func (m Model) cachedFocusGraph(snapshot Snapshot, hub string, indexMode bool) d
 
 	groups := map[string]*focusEdgeGroup{}
 	nodeRows := map[string][]string{}
+	var relations []diagram.Relation
 	addRelation := func(childTable string, foreignKey sharedsql.ForeignKeyInfo) {
 		childKey, ok := lookup(childTable)
 		if !ok {
@@ -366,6 +465,14 @@ func (m Model) cachedFocusGraph(snapshot Snapshot, hub string, indexMode bool) d
 		if !ok {
 			return
 		}
+		unique, answerable := fkCardinality(snapshot.IndexesAll, childTable, foreignKey.Columns)
+		relations = append(relations, diagram.Relation{
+			Parent:        parentKey,
+			Child:         childKey,
+			Cardinality:   diagram.Cardinality(unique, answerable),
+			ParentColumns: cloneDiagramColumns(foreignKey.ReferenceColumns),
+			ChildColumns:  cloneDiagramColumns(foreignKey.Columns),
+		})
 		if childKey == parentKey {
 			nodeRows[childKey] = appendUnique(nodeRows[childKey], selfMappingRows(foreignKey))
 			return
@@ -377,23 +484,19 @@ func (m Model) cachedFocusGraph(snapshot Snapshot, hub string, indexMode bool) d
 			group = &focusEdgeGroup{from: parentKey, to: childKey, unique: true}
 			groups[key] = group
 		}
-		unique, answerable := fkCardinality(snapshot.IndexesAll, childTable, foreignKey.Columns)
 		group.known = group.known || answerable
 		group.unique = group.unique && unique
 	}
 
-	sourceKeys := make([]string, 0, len(snapshot.ForeignKeysAll))
-	for source := range snapshot.ForeignKeysAll {
-		sourceKeys = append(sourceKeys, source)
-	}
-	sort.Strings(sourceKeys)
 	for _, source := range sourceKeys {
-		for _, foreignKey := range snapshot.ForeignKeysAll[source] {
+		for _, foreignKey := range normalized[source] {
 			addRelation(source, foreignKey)
 		}
 	}
 
-	return m.finishFocusGraph(snapshot, order, hubNode, indexMode, nodeRows, groups)
+	graph := m.finishFocusGraph(snapshot, order, hubNode, indexMode, nodeRows, groups)
+	graph.Relations = relations
+	return graph
 }
 
 func (m Model) uncachedFocusGraph(snapshot Snapshot, hub string, indexMode bool) diagram.Graph {
@@ -410,6 +513,7 @@ func (m Model) uncachedFocusGraph(snapshot Snapshot, hub string, indexMode bool)
 		order = append(order, name)
 		return name
 	}
+	hubSchema := tableSchema(hub)
 	groups := map[string]*focusEdgeGroup{}
 	nodeRows := map[string][]string{}
 	addGroup := func(parent, child string, unique, known bool) {
@@ -422,26 +526,43 @@ func (m Model) uncachedFocusGraph(snapshot Snapshot, hub string, indexMode bool)
 		group.known = group.known || known
 		group.unique = group.unique && unique
 	}
+	var relations []diagram.Relation
 	for _, foreignKey := range m.Structure.ForeignKeyInfo {
-		if strings.EqualFold(foreignKey.ReferenceTable, hub) {
-			nodeRows[hub] = appendUnique(nodeRows[hub], selfMappingRows(foreignKey))
-			continue
-		}
-		parent := ensure(foreignKey.ReferenceTable)
-		nodeRows[hub] = appendUnique(nodeRows[hub], foreignKeyMappingRows(foreignKey, parent))
+		parent := ensure(diagramQualifiedName(foreignKey.ReferenceTable, foreignKey.ReferenceSchema, hubSchema))
 		unique, known := fkCardinality(snapshot.IndexesAll, hub, foreignKey.Columns)
-		addGroup(parent, hub, unique, known)
+		if parent == hub {
+			nodeRows[hub] = appendUnique(nodeRows[hub], selfMappingRows(foreignKey))
+		} else {
+			nodeRows[hub] = appendUnique(nodeRows[hub], foreignKeyMappingRows(foreignKey, parent))
+			addGroup(parent, hub, unique, known)
+		}
+		relations = append(relations, diagram.Relation{
+			Parent:        parent,
+			Child:         hub,
+			Cardinality:   diagram.Cardinality(unique, known),
+			ParentColumns: cloneDiagramColumns(foreignKey.ReferenceColumns),
+			ChildColumns:  cloneDiagramColumns(foreignKey.Columns),
+		})
 	}
 	for _, referencing := range m.Structure.ReferencingForeignKeyInfo {
-		if strings.EqualFold(referencing.Table, hub) {
+		child := ensure(diagramQualifiedName(referencing.Table, "", hubSchema))
+		if child == hub {
 			continue
 		}
-		child := ensure(referencing.Table)
 		nodeRows[child] = appendUnique(nodeRows[child], foreignKeyMappingRows(referencing.ForeignKeyInfo, hub))
-		unique, known := fkCardinality(snapshot.IndexesAll, referencing.Table, referencing.ForeignKeyInfo.Columns)
+		unique, known := fkCardinality(snapshot.IndexesAll, child, referencing.ForeignKeyInfo.Columns)
 		addGroup(hub, child, unique, known)
+		relations = append(relations, diagram.Relation{
+			Parent:        hub,
+			Child:         child,
+			Cardinality:   diagram.Cardinality(unique, known),
+			ParentColumns: cloneDiagramColumns(referencing.ForeignKeyInfo.ReferenceColumns),
+			ChildColumns:  cloneDiagramColumns(referencing.ForeignKeyInfo.Columns),
+		})
 	}
-	return m.finishFocusGraph(snapshot, order, hub, indexMode, nodeRows, groups)
+	graph := m.finishFocusGraph(snapshot, order, hub, indexMode, nodeRows, groups)
+	graph.Relations = relations
+	return graph
 }
 
 func (m Model) finishFocusGraph(snapshot Snapshot, order []string, hub string, indexMode bool, nodeRows map[string][]string, groups map[string]*focusEdgeGroup) diagram.Graph {
@@ -674,6 +795,40 @@ func bareTableName(name string) string {
 	return name
 }
 
+func tableSchema(name string) string {
+	if dot := strings.LastIndex(name, "."); dot >= 0 {
+		return name[:dot]
+	}
+	return ""
+}
+
+// diagramQualifiedName adds the referenced schema or the declaring table's
+// schema to an unqualified foreign-key target. Already-qualified names keep
+// their explicit schema so duplicate bare table names across schemas stay
+// distinct.
+func diagramQualifiedName(name, referenceSchema, fallbackSchema string) string {
+	if name == "" || strings.Contains(name, ".") {
+		return name
+	}
+	schema := referenceSchema
+	if schema == "" {
+		schema = fallbackSchema
+	}
+	if schema == "" {
+		return name
+	}
+	return schema + "." + name
+}
+
+func cloneDiagramColumns(values []string) []string {
+	if values == nil {
+		return nil
+	}
+	out := make([]string, len(values))
+	copy(out, values)
+	return out
+}
+
 func appendUnique(values []string, additions []string) []string {
 	for _, addition := range additions {
 		duplicate := false
@@ -692,14 +847,17 @@ func appendUnique(values []string, additions []string) []string {
 
 // fkCardinality reports whether the referencing table's foreign-key columns
 // are unique — a unique or primary index over exactly those columns — which
-// turns the N:1 edge into 1:1. ok is false only when the index cache is not
-// loaded.
+// turns the N:1 edge into 1:1. ok is false when the index cache is not
+// loaded or the table name cannot be resolved to one cache entry.
 func fkCardinality(indexes map[string][]sharedsql.IndexInfo, table string, columns []string) (unique, ok bool) {
 	if len(indexes) == 0 {
 		return false, false
 	}
-	key := diagramIndexKey(indexes, table)
-	if key == "" {
+	key, found, ambiguous := diagramIndexKeyResolved(indexes, table)
+	if ambiguous {
+		return false, false
+	}
+	if !found {
 		return false, true
 	}
 	for _, index := range indexes[key] {
@@ -816,46 +974,130 @@ func mapValues(set map[string]string) []string {
 }
 
 func diagramHubKey(foreignKeys map[string][]sharedsql.ForeignKeyInfo, table string) string {
+	if table == "" {
+		return table
+	}
 	if _, ok := foreignKeys[table]; ok {
 		return table
 	}
+	matchFold := make([]string, 0, 1)
+	for key := range foreignKeys {
+		if strings.EqualFold(key, table) {
+			matchFold = append(matchFold, key)
+		}
+	}
+	if len(matchFold) > 0 {
+		sort.Strings(matchFold)
+		return matchFold[0]
+	}
 	bare := table
+	qualified := false
 	if dot := strings.LastIndex(table, "."); dot >= 0 {
 		bare = table[dot+1:]
+		qualified = true
 		if _, ok := foreignKeys[bare]; ok {
 			return bare
 		}
 	}
+	matchBare := make([]string, 0, 1)
 	for key := range foreignKeys {
-		if strings.EqualFold(key, table) || strings.EqualFold(key, bare) {
-			return key
+		if qualified {
+			if strings.EqualFold(key, bare) {
+				matchBare = append(matchBare, key)
+			}
+		} else if strings.EqualFold(bareTableName(key), table) {
+			matchBare = append(matchBare, key)
 		}
 	}
+	if len(matchBare) > 0 {
+		if qualified || len(matchBare) == 1 {
+			sort.Strings(matchBare)
+			return matchBare[0]
+		}
+		// Several schemas hold this bare name; do not attach the hub to an
+		// arbitrary one.
+		return table
+	}
+	refFold := map[string]struct{}{}
+	refBare := map[string]struct{}{}
 	for _, keys := range foreignKeys {
 		for _, key := range keys {
-			if strings.EqualFold(key.ReferenceTable, table) || strings.EqualFold(key.ReferenceTable, bare) {
-				return key.ReferenceTable
+			switch {
+			case strings.EqualFold(key.ReferenceTable, table):
+				refFold[key.ReferenceTable] = struct{}{}
+			case qualified && strings.EqualFold(key.ReferenceTable, bare):
+				refBare[key.ReferenceTable] = struct{}{}
+			case !qualified && strings.EqualFold(bareTableName(key.ReferenceTable), table):
+				refBare[key.ReferenceTable] = struct{}{}
 			}
+		}
+	}
+	if len(refFold) > 0 {
+		refs := make([]string, 0, len(refFold))
+		for ref := range refFold {
+			refs = append(refs, ref)
+		}
+		sort.Strings(refs)
+		return refs[0]
+	}
+	if len(refBare) == 1 {
+		for ref := range refBare {
+			return ref
 		}
 	}
 	return table
 }
 
 func diagramIndexKey(indexes map[string][]sharedsql.IndexInfo, table string) string {
+	key, found, ambiguous := diagramIndexKeyResolved(indexes, table)
+	if !found || ambiguous {
+		return ""
+	}
+	return key
+}
+
+func diagramIndexKeyResolved(indexes map[string][]sharedsql.IndexInfo, table string) (key string, found, ambiguous bool) {
+	if table == "" {
+		return "", false, false
+	}
 	if _, ok := indexes[table]; ok {
-		return table
+		return table, true, false
+	}
+	matchFold := make([]string, 0, 1)
+	for candidate := range indexes {
+		if strings.EqualFold(candidate, table) {
+			matchFold = append(matchFold, candidate)
+		}
+	}
+	if len(matchFold) > 0 {
+		sort.Strings(matchFold)
+		return matchFold[0], true, false
 	}
 	bare := table
+	qualified := false
 	if dot := strings.LastIndex(table, "."); dot >= 0 {
 		bare = table[dot+1:]
+		qualified = true
 		if _, ok := indexes[bare]; ok {
-			return bare
+			return bare, true, false
 		}
 	}
-	for key := range indexes {
-		if strings.EqualFold(key, table) || strings.EqualFold(key, bare) {
-			return key
+	matchBare := make([]string, 0, 1)
+	for candidate := range indexes {
+		if qualified {
+			if strings.EqualFold(candidate, bare) {
+				matchBare = append(matchBare, candidate)
+			}
+		} else if strings.EqualFold(bareTableName(candidate), table) {
+			matchBare = append(matchBare, candidate)
 		}
 	}
-	return ""
+	if len(matchBare) > 0 {
+		if qualified || len(matchBare) == 1 {
+			sort.Strings(matchBare)
+			return matchBare[0], true, false
+		}
+		return "", false, true
+	}
+	return "", false, false
 }

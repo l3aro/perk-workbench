@@ -380,21 +380,26 @@ flowchart TB
 
 ### 9.1 Focus diagrams
 
-Diagrams share one canonical Mermaid flowchart source in
+Diagrams share one canonical graph and Mermaid flowchart source in
 `internal/workbench/diagram`: the terminal renders it with the pure-Go
-`mermaidascii` renderer and themed truecolor roles, while Tern embeds the
-same source in a `ui.Md` Mermaid fence (host-drawn SVG with Source/Copy/Open).
-The Foreign Keys tab (`g`) toggles a **relationship diagram** and the Indexes
-tab an **index diagram**: the selected table is the hub stadium node, rings
-within `{`/`}` depth form the node set, and foreign keys between selected
-tables are edges labeled `1 : 1`/`1 : N`. Column mappings are node rows
-(`column → table.reference`); the index diagram adds capped `PK`/`UQ`/`IDX`
-rows. Scope diagrams lay tables top-down. Ring data comes from connection-level
-caches (`ListForeignKeysAll`/`ListIndexesAll`) refreshed on connect and after
-every DDL mutation, stamped with connection generation + revision so stale
-results are dropped. Terminal diagrams too large fall back to a flat list with
-the full-screen `f` hint; Tern uses the same graph through its `TableDiagram`
-snapshot callback.
+`mermaidascii` renderer and themed truecolor roles, while Tern renders a
+native explorer from the same graph and structured `Graph.Relations`.
+The Foreign Keys tab (`g`) toggles a **relationship explorer** and the Indexes
+tab an **index explorer**; the Table/Diagram switch returns to the list.
+Each page aligns two cards for one relationship or index with mapped-column
+connectors, data types, key badges, and current-card accents. Composite keys,
+multiple keys between a pair, and self references keep their ordered column
+pairs; index pages list every index column instead of Mermaid's capped rows.
+Depth, paging, column expansion, Fit/zoom/pan, source export, card selection
+and table drill-down with Back/Esc restore the previous explorer state.
+Column metadata is fetched only for the visible pair; canceled responses cannot
+populate the cache. The scope Diagram tab uses the same explorer above the
+object list. Ring data comes from connection-level caches
+(`ListForeignKeysAll`/`ListIndexesAll`) refreshed on connect and after every
+DDL mutation, stamped with connection generation + revision so stale results
+are dropped. Terminal diagrams keep their compact triangle/box rendering and
+flat-list fallback; Tern uses the same graph through its `TableDiagram`
+snapshot callback and `Graph.Relations`.
 
 ---
 
@@ -674,6 +679,7 @@ persists uniquely-resolved plugin IDs.
 | **Structure tab** | `/` filter · `r` reset · `enter`/`i` edit column · `a` add · `d` delete |
 | **Browse tab** | `enter`/`e` edit row · `a` insert row · `d` delete row · `i` edit cell · `v` view cell · `/` filter+limit · `r` reset · `s` sort · `n`/`p` next/prev page · `y` copy cell · `,` context menu |
 | **Indexes / FK tabs** | `/` filter · `r` reset · `g` diagram toggle · `n` new · `enter`/`i` edit · `d` delete · `}`/`{` diagram depth ± |
+| **Tern diagram explorer** | `↑`/`↓` select row · `←`/`→` select card · `space` all columns · `enter` open card · `pgup`/`pgdn` page · `[`/`]` zoom · `shift+←`/`shift+→` pan when zoomed · `esc` back from card/source · `o` overview in scope |
 | **Query log** | `y` copy · `e` explain · `enter` detail · `,` context menu · `g`/`G` top/bottom · `n`/`p` page · `ctrl+d` delete chat · `ctrl+l` clear chats · `ctrl+a` apply SQL |
 | **Detail overlay** | `y` copy · `e` explain · `enter`/`esc` close |
 | **Connection** | `2` form · `1` profiles · `/` filter · `a` add · `e`/`enter` edit · `d` delete · `,` context menu · `f5`/`ctrl+enter` connect |

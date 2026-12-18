@@ -1,8 +1,7 @@
-// Package diagram builds presentation-neutral schema diagrams and renders
-// them as Mermaid flowchart source. Both the terminal UI and the Tern surface
-// consume the same source: the terminal renders it to Unicode/ANSI art with
-// mermaidascii, while Tern's Markdown node draws it with Mermaid and exposes
-// the source toggle, copy and open actions.
+// Package diagram builds presentation-neutral schema graphs and renders
+// them as Mermaid flowchart source. The terminal renders that source to
+// Unicode/ANSI art with mermaidascii, while Tern explores the same graph as
+// native cards and exposes the Mermaid source as a secondary export.
 package diagram
 
 import (
@@ -36,12 +35,28 @@ type Edge struct {
 	Cardinality string
 }
 
+// Relation is one foreign key between two nodes. Parent and Child match
+// Node.Key; ParentColumns are the referenced columns on the parent and
+// ChildColumns are the referencing columns on the child, in declaration order.
+type Relation struct {
+	Parent        string
+	Child         string
+	Cardinality   string
+	ParentColumns []string
+	ChildColumns  []string
+}
+
 // Graph is one schema diagram.
 type Graph struct {
 	// Direction is the Mermaid flowchart direction; empty means LR.
 	Direction string
 	Nodes     []Node
 	Edges     []Edge
+	// Relations lists every foreign key behind the diagram, including self
+	// references and each key when several join the same pair of nodes. Edges
+	// keep the aggregated terminal/Mermaid view; Relations give consumers the
+	// per-foreign-key column pairs.
+	Relations []Relation
 }
 
 // Mermaid returns the canonical Mermaid flowchart source for the graph.

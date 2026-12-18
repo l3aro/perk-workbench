@@ -2,7 +2,9 @@ package ternview
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -30,19 +32,25 @@ func TestScopeDiagramDuplicateNamesAndNavigation(t *testing.T) {
 	}
 	v.finishScopeDiagram(<-v.scopeDone)
 	view := v.scopeDiagramView()
-	scroll, ok := view.Children[1].(ui.Scroll)
-	if !ok || len(scroll.Children) != 1 {
-		t.Fatalf("diagram is not a scrollable Mermaid node: %#v", view.Children[1])
-	}
-	md, ok := scroll.Children[0].(ui.Md)
-	if !ok {
-		t.Fatalf("diagram child = %T, want ui.Md", scroll.Children[0])
-	}
-	for _, want := range []string{"```mermaid", "flowchart TD", "one.users", "two.users", "owner → users.id", "1 : N"} {
-		if !strings.Contains(md.Text, want) {
-			t.Fatalf("mermaid markdown = %q, want %q", md.Text, want)
+	diagram := diagramJSON(t, view.Children[1:]...)
+	for _, want := range []string{"one.users", "two.users", "owner", "id", "1 : N", "erd-pick-0--1", "erd-open-1-0"} {
+		if !strings.Contains(diagram, want) {
+			t.Fatalf("native diagram missing %q: %s", want, diagram)
 		}
 	}
+	if changed, _ := v.input(ctx, nil, &tern.Action{Act: "erd-export"}); !changed {
+		t.Fatal("export did not open Mermaid source")
+	}
+	source := diagramSource(v.scopeDiagramView())
+	for _, want := range []string{"flowchart TD", "one.users", "two.users", "owner → users.id", "1 : N"} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("mermaid source = %q, want %q", source, want)
+		}
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "escape"}); !changed || v.explorer.export {
+		t.Fatal("escape did not return from source to cards")
+	}
+	view = v.scopeDiagramView()
 	for _, step := range []struct {
 		key   tern.Key
 		focus int
@@ -200,14 +208,15 @@ func TestTableDiagramToggleDepthAndMermaid(t *testing.T) {
 		return SchemaInspection{}, nil
 	}
 	v.inspectOpen, v.inspectItem, v.inspectSection, v.focus = true, 0, SchemaIndexes, 1
+	v.inspection.Indexes = []SchemaIndex{{Name: "idx_orders_customer", Unique: true, Columns: []string{"customer_id"}}}
 
 	if changed, _ := v.input(ctx, nil, tern.Key{Name: "g"}); !changed || !v.indexDiagram {
 		t.Fatal("g did not enable the index diagram")
 	}
-	md := diagramMarkdown(v.structureView())
-	for _, want := range []string{"```mermaid", "flowchart LR", "orders", "customers", "1 : N"} {
-		if !strings.Contains(md, want) {
-			t.Fatalf("index diagram markdown = %q, want %q", md, want)
+	diagram := diagramJSON(t, v.structureView().Children...)
+	for _, want := range []string{"orders", "idx_orders_customer", "customer_id", "01", "erd-pick-0--1"} {
+		if !strings.Contains(diagram, want) {
+			t.Fatalf("native index diagram missing %q: %s", want, diagram)
 		}
 	}
 	if len(calls) == 0 || calls[len(calls)-1].depth != 1 || !calls[len(calls)-1].indexMode {
@@ -217,7 +226,7 @@ func TestTableDiagramToggleDepthAndMermaid(t *testing.T) {
 	if changed, _ := v.input(ctx, nil, tern.Key{Name: "}"}); !changed || v.diagramDepth != 2 {
 		t.Fatalf("depth after }: %d", v.diagramDepth)
 	}
-	_ = diagramMarkdown(v.structureView())
+	_ = v.structureView()
 	if got := calls[len(calls)-1]; got.depth != 2 || !got.indexMode {
 		t.Fatalf("after depth bump: %#v", got)
 	}
@@ -229,26 +238,78 @@ func TestTableDiagramToggleDepthAndMermaid(t *testing.T) {
 	if changed, _ := v.input(ctx, nil, tern.Key{Name: "g"}); !changed || !v.relationshipDiagram || v.indexDiagram {
 		t.Fatalf("g on foreign keys: relationship=%t index=%t", v.relationshipDiagram, v.indexDiagram)
 	}
-	md = diagramMarkdown(v.structureView())
-	if !strings.Contains(md, "customer_id → customers.id") {
-		t.Fatalf("relationship diagram markdown = %q", md)
+	diagram = diagramJSON(t, v.structureView().Children...)
+	for _, want := range []string{"customers", "orders", "customer_id", "1 : N"} {
+		if !strings.Contains(diagram, want) {
+			t.Fatalf("native relationship diagram missing %q: %s", want, diagram)
+		}
+	}
+	if changed, _ := v.input(ctx, nil, &tern.Action{Act: "erd-export"}); !changed {
+		t.Fatal("source did not open")
+	}
+	source := diagramSource(v.structureView())
+	for _, want := range []string{"flowchart LR", "customer_id → customers.id", "1 : N"} {
+		if !strings.Contains(source, want) {
+			t.Fatalf("relationship Mermaid source = %q, want %q", source, want)
+		}
 	}
 	if got := calls[len(calls)-1]; got.depth != 1 || got.indexMode {
 		t.Fatalf("relationship diagram call = %#v, want depth 1 relationship mode", got)
 	}
 }
 
-func diagramMarkdown(view el.Div) string {
-	for _, child := range view.Children {
-		switch node := child.(type) {
-		case ui.Md:
-			return node.Text
-		case ui.Scroll:
-			for _, nested := range node.Children {
-				if md, ok := nested.(ui.Md); ok {
-					return md.Text
-				}
+func diagramJSON(t *testing.T, elements ...tern.Element) string {
+	t.Helper()
+	var b strings.Builder
+	var walk func(tern.Element)
+	walk = func(element tern.Element) {
+		if element == nil {
+			return
+		}
+		node := element.Node()
+		encoded, err := json.Marshal(node.Props)
+		if err != nil {
+			t.Fatalf("encode diagram node: %v", err)
+		}
+		fmt.Fprintf(&b, "%s:%s\n", node.Kind, encoded)
+		for _, child := range node.Children {
+			walk(child)
+		}
+		for _, child := range node.Slots {
+			walk(child)
+		}
+	}
+	for _, element := range elements {
+		walk(element)
+	}
+	return b.String()
+}
+
+func diagramSource(view el.Div) string {
+	var find func(tern.Element) string
+	find = func(element tern.Element) string {
+		if element == nil {
+			return ""
+		}
+		if code, ok := element.(ui.Code); ok {
+			return code.Text
+		}
+		node := element.Node()
+		for _, child := range node.Children {
+			if source := find(child); source != "" {
+				return source
 			}
+		}
+		for _, child := range node.Slots {
+			if source := find(child); source != "" {
+				return source
+			}
+		}
+		return ""
+	}
+	for _, child := range view.Children {
+		if source := find(child); source != "" {
+			return source
 		}
 	}
 	return ""

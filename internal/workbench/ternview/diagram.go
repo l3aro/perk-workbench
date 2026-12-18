@@ -21,6 +21,7 @@ func (v *viewer) closeScopeDiagram() {
 	v.scopeCancel, v.scopeDone = nil, nil
 	v.scopeOpen = false
 	v.scopeData, v.scopeErr = ScopeDiagramData{}, nil
+	v.explorer.reset()
 }
 
 func (v *viewer) startScopeDiagram(ctx context.Context) bool {
@@ -106,15 +107,7 @@ func (v *viewer) scopeDiagramView() el.Div {
 	case len(v.scopeData.Items) == 0:
 		content.Children = append(content.Children, ui.Text{Text: "No objects in this scope"})
 	default:
-		source := scopeDiagramGraph(v.scopeData).Mermaid()
-		content.Children = append(content.Children,
-			ui.Scroll{
-				Common: ui.Common{Key: "mermaid", Max: &ui.Bounds{H: ui.Lines(20)}},
-				Children: tern.Nodes{ui.Md{
-					Common: ui.Common{Key: "diagram"},
-					Text:   "```mermaid\n" + source + "\n```",
-				}},
-			})
+		content.Children = append(content.Children, v.diagramContent("")...)
 		list := ui.List{CommonWithoutMax: ui.CommonWithoutMax{Key: "objects"}, Empty: ui.T("No objects"), Max: ui.MaxFrac(0.8)}
 		for i, item := range v.scopeData.Items {
 			entry := schemaObjectItem(i, item)
@@ -124,16 +117,15 @@ func (v *viewer) scopeDiagramView() el.Div {
 		list.Selected = fmt.Sprintf("main.scope-diagram.objects.item-%d-%d", v.scopeGeneration, v.scopeRow)
 		content.Children = append(content.Children,
 			ui.Text{Text: "Objects · Up/Down: select · Enter: show in schema · Tab/Shift+Tab: cycle focus"}, list,
-			ui.Button{Common: ui.Common{Key: "open"}, Text: "Show selected object"},
-			ui.Text{Text: "Diagram is Mermaid source rendered by Tern: use Source for syntax, Copy, or Open for a larger view."})
+			ui.Button{Common: ui.Common{Key: "open"}, Text: "Show selected object"})
 	}
 	content.Children = append(content.Children, ui.Button{Common: ui.Common{Key: "close"}, Text: "Close diagram (Esc)"})
 	return content
 }
 
-// scopeDiagramGraph converts the loaded scope data into the shared flowchart
-// model. The same graph source is drawn by Tern's Mermaid renderer, so the
-// raw source toggle matches the diagram exactly.
+// scopeDiagramGraph converts the loaded scope data into the shared graph
+// model. Tern explores its structured relations as native cards and renders
+// the same Mermaid source only when the user asks for it.
 func scopeDiagramGraph(data ScopeDiagramData) diagram.Graph {
 	graph := diagram.Graph{Direction: "TD"}
 	indexByKey := map[string]int{}
@@ -211,6 +203,11 @@ func scopeDiagramGraph(data ScopeDiagramData) diagram.Graph {
 			parentKey, _ = addNode(parentItem)
 		}
 		addRelation(parentKey, childKey, relationship.Key, relationship.Cardinality)
+		graph.Relations = append(graph.Relations, diagram.Relation{
+			Parent: parentKey, Child: childKey, Cardinality: relationship.Cardinality,
+			ParentColumns: append([]string(nil), relationship.Key.ReferenceColumns...),
+			ChildColumns:  append([]string(nil), relationship.Key.Columns...),
+		})
 	}
 	keys := make([]string, 0, len(groups))
 	for key := range groups {
@@ -311,39 +308,14 @@ func (v *viewer) tableDiagramActive() bool {
 	return active
 }
 
-// tableDiagramContent renders the selected table's focus diagram through
-// Tern's Mermaid Markdown node, sharing the canonical flowchart source with
-// the terminal surface. Source/Copy/Open come from Tern's figure head.
+// tableDiagramContent uses native Tern cards for exploration. Mermaid is kept
+// as the canonical terminal/export source, shown only when requested.
 func (v *viewer) tableDiagramContent(indexMode bool) []tern.Element {
 	title := "Relationship diagram"
 	if indexMode {
 		title = "Indexes diagram"
 	}
-	depth := max(v.diagramDepth, 1)
-	header := fmt.Sprintf("%s · depth %d · g table view · { } depth", title, depth)
-	item := v.targetItem
-	if v.inspectOpen && v.inspectItem >= 0 && v.inspectItem < len(v.snapshot.Schema) {
-		item = v.snapshot.Schema[v.inspectItem]
-	}
-	graph, ok := v.snapshot.TableDiagram(item, depth, indexMode)
-	if !ok || len(graph.Nodes) == 0 {
-		empty := "No relationships"
-		if indexMode {
-			empty = "No indexes"
-		}
-		return []tern.Element{ui.Text{Text: header}, ui.Text{Text: empty}}
-	}
-	return []tern.Element{
-		ui.Text{Text: header},
-		ui.Scroll{
-			Common: ui.Common{Key: "mermaid", Max: &ui.Bounds{H: ui.Lines(20)}},
-			Children: tern.Nodes{ui.Md{
-				Common: ui.Common{Key: "diagram"},
-				Text:   "```mermaid\n" + graph.Mermaid() + "\n```",
-			}},
-		},
-		ui.Text{Text: "Legend: 1 : N parent → child · PK primary key · FK foreign key · UQ unique index · IDX index"},
-	}
+	return v.diagramContent(title)
 }
 
 func diagramName(name string) string {

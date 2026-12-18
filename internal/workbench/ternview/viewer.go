@@ -442,6 +442,7 @@ type viewer struct {
 	relationshipDiagram  bool
 	indexDiagram         bool
 	diagramDepth         int
+	explorer             diagramExplorer
 	scopeOpen            bool
 	scopeItem            SchemaItem
 	scopeData            ScopeDiagramData
@@ -574,6 +575,7 @@ func (v *viewer) updateSnapshot(snapshot Snapshot) {
 			}
 			v.inspectCancel, v.inspectDone = nil, nil
 			v.inspection = SchemaInspection{}
+			v.explorer.reset()
 			if v.inspectReload != "" {
 				v.inspectReloadPending, v.inspectReload, v.inspectErr = v.inspectReload, "", nil
 			} else {
@@ -4675,6 +4677,7 @@ func (v *viewer) closeInspect() {
 	v.inspectCancel, v.inspectDone = nil, nil
 	v.inspectOpen = false
 	v.inspection, v.inspectErr = SchemaInspection{}, nil
+	v.explorer.reset()
 }
 
 func (v *viewer) startInspect(ctx context.Context) bool {
@@ -4743,6 +4746,15 @@ func (v *viewer) structureView() el.Div {
 	item := v.snapshot.Schema[v.inspectItem]
 	content := el.Div{Common: ui.Common{Key: "structure"}}
 	content.Children = append(content.Children, ui.Text{Spans: []ui.Span{{T: item.Name, S: "muted"}}})
+	if v.explorer.back != nil {
+		content.Children = append(content.Children, compactButton(ui.Button{
+			Common: ui.Common{Key: "erd-back", Actions: &ui.Actions{Click: "erd-back"}},
+			Text:   "← Back to diagram", Keys: []string{"esc"},
+		}))
+	}
+	if v.snapshot.TableDiagram != nil && (v.inspectSection == SchemaIndexes || v.inspectSection == SchemaForeignKeys) {
+		content.Children = append(content.Children, v.diagramSwitch())
+	}
 	if active, indexMode := v.activeTableDiagram(); active {
 		content.Children = append(content.Children, v.tableDiagramContent(indexMode)...)
 		return content
@@ -6890,6 +6902,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			return changed, false
 		}
 		if v.scopeOpen && v.focus == 9 {
+			if changed, handled := v.diagramKey(ctx, e); handled {
+				return changed, false
+			}
 			switch {
 			case e.Is("escape"):
 				v.closeScopeDiagram()
@@ -6923,6 +6938,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			v.notificationsOpen = false
 			v.browseView, v.results, v.logView, v.focus = true, false, false, 2
 			return true, false
+		}
+		if changed, handled := v.diagramKey(ctx, e); handled {
+			return changed, false
 		}
 		if v.focus == 6 {
 			if !e.Is("escape") && !e.Is("tab") && !e.Is("shift+tab") {
@@ -6970,6 +6988,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				return true, false
 			}
 			if v.inspectOpen {
+				if v.explorer.back != nil && v.restoreDiagram(ctx) {
+					return true, false
+				}
 				v.closeInspect()
 				return true, false
 			}
@@ -7078,6 +7099,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			} else {
 				v.diagramDepth = max(v.diagramDepth-1, 1)
 			}
+			v.explorer.reload()
 			return true, false
 		case v.inspectOpen && v.focus == 1 && !v.results && !v.logView && !v.browseView && (e.Is("left") || e.Is("right")):
 			sections := [...]SchemaSection{SchemaColumns, SchemaIndexes, SchemaForeignKeys}
@@ -7399,6 +7421,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		}
 		return false, false
 	case *tern.Action:
+		if changed, handled := v.diagramAction(ctx, e.Act); handled {
+			return changed, false
+		}
 		if e.Act == "toggle-vim" {
 			v.toggleVimMode()
 			return true, false
@@ -7924,9 +7949,10 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 		return draft, fmt.Errorf("open Tern viewer: %w", err)
 	}
 	defer func() { err = errors.Join(err, surface.Close()) }()
-	if err := surface.Stylesheet("perk-workbench", nativeGridCSS); err != nil {
+	if err := surface.Stylesheet("perk-workbench", nativeGridCSS+diagramCardsCSS+diagramPanCSS); err != nil {
 		return draft, fmt.Errorf("style Tern viewer: %w", err)
 	}
+	v.syncDiagramColumns(ctx)
 	if err := surface.Render(v.view()); err != nil {
 		return draft, fmt.Errorf("render Tern viewer: %w", err)
 	}
@@ -8062,6 +8088,9 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 		case result := <-v.scopeDone:
 			v.finishScopeDiagram(result)
 			changed = true
+		case result := <-v.explorer.done:
+			v.explorer.finishColumns(result)
+			changed = true
 		case result := <-v.browseDone:
 			v.finishBrowse(result)
 			changed = true
@@ -8156,6 +8185,7 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 			}
 		}
 		if changed {
+			v.syncDiagramColumns(ctx)
 			if err := surface.Render(v.view()); err != nil {
 				return draft, fmt.Errorf("render Tern viewer: %w", err)
 			}
