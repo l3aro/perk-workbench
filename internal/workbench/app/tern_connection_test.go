@@ -150,6 +150,39 @@ func TestNativeConnectionInitialSessionBelongsToUpdatedModel(t *testing.T) {
 	m.ternActive.cancel()
 }
 
+func TestNativeConnectionQuickConnectProfileConfirmationAndFailure(t *testing.T) {
+	m := nativeConnectionModel(t)
+	m.connection.component.SetProfiles([]profile.Profile{{
+		ID: "remote", Plugin: "postgres", Driver: profile.DriverPostgreSQL, Name: "Remote",
+		Host: "db.example", Port: "5432", User: "user", Pass: "private-secret",
+	}})
+	req := ternview.ConnectionRequest{RequestID: 1, Action: "connect-profile", ProfileID: "remote"}
+	updated, cmd := m.ternConnectionRequest(ternConnectionRequestMsg{session: 7, ctx: context.Background(), request: req})
+	m = updated.(Model)
+	if cmd != nil || !strings.Contains(m.ternActive.connectionConfirm, "does not use TLS") || strings.Contains(m.ternActive.connectionConfirm, "private-secret") {
+		t.Fatal("quick connect did not safely confirm the saved remote profile")
+	}
+	if m.connection.component.Form.Values.ID != "remote" || m.connection.component.Form.Values.Host != "db.example" {
+		t.Fatal("quick connect did not load the selected saved profile")
+	}
+	// Confirmation is tied to the saved profile identity, not stale form
+	// values left in the connection screen.
+	req.RequestID, req.Confirmed = 2, true
+	req.Values = map[string]string{"host": "attacker.example"}
+	_, cmd = m.ternConnectionRequest(ternConnectionRequestMsg{session: 7, ctx: context.Background(), request: req})
+	if cmd == nil || m.connection.component.Form.Values.Host != "db.example" {
+		t.Fatal("confirmed quick connect did not proceed with the saved profile")
+	}
+
+	missing := nativeConnectionModel(t)
+	updated, cmd = missing.ternConnectionRequest(ternConnectionRequestMsg{session: 7, ctx: context.Background(), request: ternview.ConnectionRequest{
+		RequestID: 1, Action: "connect-profile", ProfileID: "deleted",
+	}})
+	if cmd != nil || !strings.Contains(updated.(Model).ternActive.connectionMessage, "not found") {
+		t.Fatal("quick connect accepted a missing profile")
+	}
+}
+
 func TestNativeConnectionSelectKeepsActivePlugin(t *testing.T) {
 	m := nativeConnectionModel(t)
 	m.connectionPlugin = "postgres"

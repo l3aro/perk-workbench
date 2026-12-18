@@ -52,9 +52,14 @@ type connectionUI struct {
 	pendingVersion, version       uint64
 	statusVersion                 uint64
 	confirmAction, confirmProfile string
+	confirmReturn                 string
+	editAfterSelect               bool
+	selectControl, selectActive   string
 	picker                        bool
 	directory                     string
 	entries                       []os.DirEntry
+	pickerFilter                  []rune
+	pickerFilterCursor            int
 	pickerError                   string
 	toastKey                      uint64
 	toastText                     string
@@ -69,20 +74,40 @@ func (v *viewer) initConnection(s *ConnectionSnapshot) {
 		v.loadConnectionFields(s)
 	}
 }
-func (v *viewer) loadConnectionFields(s *ConnectionSnapshot) {
+func (v *viewer) loadConnectionValues(s *ConnectionSnapshot) {
 	v.connection.values = make(map[string]string, len(s.Fields))
 	v.connection.secretEdited = make(map[string]bool)
+	v.connection.selectControl, v.connection.selectActive = "", ""
 	for _, f := range s.Fields {
 		if !f.Secret {
 			v.connection.values[f.Key] = f.Value
 		}
 	}
 	v.connection.cursor = 0
+}
+
+func (v *viewer) loadConnectionFields(s *ConnectionSnapshot) {
+	v.loadConnectionValues(s)
 	v.connection.control = "new"
 	if len(s.Profiles) > 0 {
-		v.connection.control = "profile-0"
+		v.connection.control = fmt.Sprintf("profile-%d", max(0, s.Selected))
 	} else if control := connectionDefaultControl(s.Fields); control != "" {
 		v.connection.control = control
+	}
+}
+
+// focusConnectionEditControl puts the caret on the first editable form field
+// after a profile is loaded for editing or a new profile is created.
+func (v *viewer) focusConnectionEditControl(s *ConnectionSnapshot) {
+	control := connectionDefaultControl(s.Fields)
+	if control == "" {
+		return
+	}
+	v.connection.control = control
+	if p, ok := strings.CutPrefix(control, "field-"); ok {
+		if i, err := strconv.Atoi(p); err == nil && i >= 0 && i < len(s.Fields) {
+			v.connection.cursor = len([]rune(v.connection.values[s.Fields[i].Key]))
+		}
 	}
 }
 
@@ -170,7 +195,7 @@ func connectionFieldFocusID(generation uint64, fields []ConnectionField, index i
 // for the connection screen, or "" when a button, select or modal has focus.
 func (v *viewer) connectionFocusTarget() string {
 	s, c := v.snapshot.Connection, &v.connection
-	if s == nil || v.quitDialog || !s.Open || s.Busy || c.picker || c.confirmAction != "" || s.Confirm != "" {
+	if s == nil || v.quitDialog || v.helpOpen || !s.Open || s.Busy || c.picker || c.confirmAction != "" || s.Confirm != "" {
 		return ""
 	}
 	if c.control == "profile-filter" {
@@ -241,13 +266,16 @@ func (v *viewer) remapConnection(s *ConnectionSnapshot) {
 	}
 	if c.pending != 0 && s.RequestID == c.pending && !s.Busy {
 		c.statusVersion = c.pendingVersion
-		if s.Confirm != "" && (c.pendingAction == "delete" || c.pendingAction == "connect" || c.pendingAction == "test") {
+		if s.Confirm != "" && (c.pendingAction == "delete" || c.pendingAction == "connect" || c.pendingAction == "connect-profile" || c.pendingAction == "test") {
 			// A subsequent confirmation may replace the previous one without an
 			// intervening empty snapshot. Never reuse its activation IDs.
 			if old != nil && old.Confirm != "" {
 				c.generation++
 			}
 			c.confirmAction, c.confirmProfile = c.pendingAction, c.pendingProfile
+			if c.control != "confirm" {
+				c.confirmReturn = c.control
+			}
 			c.control = "confirm"
 		}
 		if s.Accepted {
@@ -256,10 +284,8 @@ func (v *viewer) remapConnection(s *ConnectionSnapshot) {
 				if c.version == c.pendingVersion {
 					v.loadConnectionFields(s)
 				}
-				if c.pendingAction == "new" {
-					if control := connectionDefaultControl(s.Fields); control != "" {
-						c.control = control
-					}
+				if c.pendingAction == "new" || (c.pendingAction == "select" && c.editAfterSelect) {
+					v.focusConnectionEditControl(s)
 				}
 			case "delete":
 				if c.pendingConfirmed && s.Confirm == "" {
@@ -272,20 +298,48 @@ func (v *viewer) remapConnection(s *ConnectionSnapshot) {
 						c.values[f.Key] = f.Value
 					}
 				}
-				if c.control == "field-0" {
-					c.control = connectionDefaultControl(s.Fields)
+				if p, ok := strings.CutPrefix(c.control, "field-"); ok {
+					i, err := strconv.Atoi(p)
+					if err != nil || i < 0 || i >= len(s.Fields) || s.Fields[i].ReadOnly {
+						v.focusConnectionEditControl(s)
+					}
 				}
 			}
 		}
 		if c.pendingAction == "select" || c.pendingAction == "new" || c.pendingAction == "change" || c.pendingAction == "delete" {
 			c.generation++
 		}
+		if c.pendingAction == "connect-profile" || (c.pendingAction == "cancel-confirm" && s.Accepted) {
+			v.loadConnectionValues(s)
+		}
+		c.editAfterSelect = false
 		c.pending = 0
+	}
+	if c.control == "confirm" && s.Confirm == "" && !s.Busy && c.confirmReturn != "" {
+		c.control, c.confirmReturn = c.confirmReturn, ""
 	}
 	if old != nil && !slices.Equal(old.Profiles, s.Profiles) {
 		c.generation++
 	}
+	if old != nil && !connectionFieldsEqual(old.Fields, s.Fields) {
+		c.selectControl, c.selectActive = "", ""
+	}
 	v.captureConnectionToast(s)
+}
+
+func connectionFieldsEqual(a, b []ConnectionField) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Key != b[i].Key || a[i].Label != b[i].Label || a[i].Value != b[i].Value ||
+			a[i].Placeholder != b[i].Placeholder || a[i].Secret != b[i].Secret ||
+			a[i].ReadOnly != b[i].ReadOnly || a[i].Picker != b[i].Picker ||
+			!slices.Equal(a[i].Options, b[i].Options) {
+			return false
+		}
+	}
+	return true
 }
 
 // captureConnectionToast turns a fresh connection status message into a
@@ -371,11 +425,7 @@ func (v *viewer) connectionControls() []string {
 		return []string{"cancel"}
 	}
 	if c.picker {
-		controls := []string{"picker-parent"}
-		for i := range c.entries {
-			controls = append(controls, fmt.Sprintf("picker-%d", i))
-		}
-		return append(controls, "picker-cancel")
+		return v.connectionPickerControls()
 	}
 	if c.confirmAction != "" || s.Confirm != "" {
 		return []string{"confirm", "cancel-confirm"}
@@ -417,6 +467,77 @@ func connectionProfileFocused(c *connectionUI) bool {
 	return c.control == "new" || c.control == "profile-filter" || strings.HasPrefix(c.control, "profile-")
 }
 
+func connectionFocusRole(control, id string) string {
+	if control == id {
+		return "connection-control-focused"
+	}
+	return "connection-control"
+}
+
+// connectionProfileControls is the arrow-navigation ring on the left pane:
+// the filter, visible profiles, then New profile. It is deliberately distinct
+// from the Tab order, which treats the profile pane as one stop.
+func (v *viewer) connectionProfileControls() []string {
+	s := v.snapshot.Connection
+	if s == nil {
+		return []string{"profile-filter"}
+	}
+	controls := []string{"profile-filter"}
+	for i := range s.Profiles {
+		if v.connectionProfileMatches(i) {
+			controls = append(controls, fmt.Sprintf("profile-%d", i))
+		}
+	}
+	return append(controls, "new")
+}
+
+// connectionTabControls keeps every form field and action keyboard reachable
+// while making the profile pane a single Tab stop. Up/Down on the left pane
+// moves between profiles; Tab returns to the form.
+func (v *viewer) connectionTabControls() []string {
+	s, c := v.snapshot.Connection, &v.connection
+	if s == nil {
+		return nil
+	}
+	if c.picker {
+		return v.connectionControls()
+	}
+	if s.Busy {
+		return []string{"cancel"}
+	}
+	if c.confirmAction != "" || s.Confirm != "" {
+		return []string{"confirm", "cancel-confirm"}
+	}
+	controls := []string{"profile-filter"}
+	for _, id := range v.connectionControls() {
+		if id == "profile-filter" || id == "new" || strings.HasPrefix(id, "profile-") {
+			continue
+		}
+		controls = append(controls, id)
+	}
+	return controls
+}
+
+func (v *viewer) connectionTextControl() bool {
+	s, c := v.snapshot.Connection, &v.connection
+	if s == nil {
+		return false
+	}
+	if c.control == "profile-filter" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(c.control, "field-")
+	if !ok {
+		return false
+	}
+	i, err := strconv.Atoi(rest)
+	if err != nil || i < 0 || i >= len(s.Fields) {
+		return false
+	}
+	f := s.Fields[i]
+	return !f.ReadOnly && len(f.Options) == 0
+}
+
 // connectionProfileMatches filters saved profiles by name or driver.
 func (v *viewer) connectionProfileMatches(i int) bool {
 	s, c := v.snapshot.Connection, &v.connection
@@ -449,7 +570,7 @@ func (v *viewer) connectionFirstProfile() int {
 func (v *viewer) normalizeConnectionControl() {
 	c := &v.connection
 	i, ok := strings.CutPrefix(c.control, "profile-")
-	if !ok {
+	if !ok || i == "filter" {
 		return
 	}
 	index, err := strconv.Atoi(i)
@@ -467,8 +588,12 @@ func (v *viewer) normalizeConnectionControl() {
 // input or select, sized for its row.
 func connectionFieldView(i int, f ConnectionField, row []int, c *connectionUI) ui.Col {
 	id := fmt.Sprintf("field-%d", i)
+	role := "connection-field"
+	if c.control == id {
+		role = "connection-field-focused"
+	}
 	wrap := ui.Col{
-		Common: ui.Common{Key: fmt.Sprintf("wrap-%d", i), Role: "connection-field", Grow: connectionFieldGrow(row, f.Key), Min: &ui.Bounds{W: ui.Ch(18)}},
+		Common: ui.Common{Key: fmt.Sprintf("wrap-%d", i), Role: role, Grow: connectionFieldGrow(row, f.Key), Min: &ui.Bounds{W: ui.Ch(18)}},
 		Gap:    ui.GapXS,
 	}
 	header := ui.Row{
@@ -481,13 +606,13 @@ func connectionFieldView(i int, f ConnectionField, row []int, c *connectionUI) u
 	}
 	if f.Secret && !f.ReadOnly {
 		header.Children = append(header.Children, compactButton(ui.Button{
-			Common: ui.Common{Key: fmt.Sprintf("clear-secret-%d", i), Title: "Clear saved " + f.Label},
+			Common: ui.Common{Key: fmt.Sprintf("clear-secret-%d", i), Title: "Clear saved " + f.Label, Role: connectionFocusRole(c.control, fmt.Sprintf("clear-secret-%d", i))},
 			Text:   "Clear saved",
 		}))
 	}
 	if f.Picker {
 		header.Children = append(header.Children, compactButton(ui.Button{
-			Common: ui.Common{Key: "pick-file"},
+			Common: ui.Common{Key: "pick-file", Role: connectionFocusRole(c.control, "pick-file")},
 			Text:   "Choose file…",
 			Icon:   ui.IconFolder,
 		}))
@@ -498,11 +623,17 @@ func connectionFieldView(i int, f ConnectionField, row []int, c *connectionUI) u
 		for j, option := range f.Options {
 			options[j] = ui.SelectOption{Value: option, Label: option}
 		}
+		active := c.values[f.Key]
+		if c.selectControl == id && c.selectActive != "" {
+			active = c.selectActive
+		}
 		wrap.Children = append(wrap.Children, ui.Select{
 			Common:   ui.Common{Key: id, Aria: f.Label, Grow: 1},
 			Value:    c.values[f.Key],
 			Options:  options,
 			Disabled: disabledUnless(!f.ReadOnly),
+			Open:     c.selectControl == id,
+			Active:   active,
 		})
 		return wrap
 	}
@@ -553,13 +684,21 @@ func (v *viewer) connectionView() tern.View {
 			continue
 		}
 		visible++
-		variant := ui.ButtonQuiet
+		label := p.Name
 		if i == s.Selected {
+			label = "● " + p.Name
+		}
+		highlighted := c.control == fmt.Sprintf("profile-%d", i)
+		if c.control == "profile-filter" && len(c.filter) > 0 && i == v.connectionFirstProfile() {
+			highlighted = true
+		}
+		variant := ui.ButtonQuiet
+		if highlighted {
 			variant = ui.ButtonPrimary
 		}
 		profiles.Children = append(profiles.Children, ui.Button{
-			Common:  ui.Common{Key: fmt.Sprintf("profile-%d", i)},
-			Text:    p.Name,
+			Common:  ui.Common{Key: fmt.Sprintf("profile-%d", i), Role: connectionFocusRole(c.control, fmt.Sprintf("profile-%d", i))},
+			Text:    label,
 			Variant: variant,
 			Size:    ui.SizeSM,
 			Keys:    driverKey(p.Driver),
@@ -570,12 +709,12 @@ func (v *viewer) connectionView() tern.View {
 	} else if visible == 0 {
 		profiles.Children = append(profiles.Children, ui.Text{Spans: []ui.Span{{T: "No matching profiles", S: "muted"}}})
 	}
-	profiles.Children = append(profiles.Children, compactButton(ui.Button{Common: ui.Common{Key: "new"}, Text: "New profile", Icon: ui.IconPlus}))
+	profiles.Children = append(profiles.Children, compactButton(ui.Button{Common: ui.Common{Key: "new", Role: connectionFocusRole(c.control, "new")}, Text: "New profile", Icon: ui.IconPlus}))
 
 	form := ui.Col{Common: ui.Common{Key: "form", Grow: 1}, Gap: ui.GapSM}
 	formHead := tern.Nodes{paneTitle("Connection", 2, !connectionProfileFocused(c))}
 	if !v.narrow {
-		formHead = append(formHead, ui.Text{Spans: []ui.Span{{T: "Tab moves controls", S: "muted"}}})
+		formHead = append(formHead, ui.Text{Spans: []ui.Span{{T: "Enter connects · e edits · n new", S: "muted"}}})
 	}
 	form.Children = append(form.Children, ui.Row{
 		Common:   ui.Common{Key: "head"},
@@ -590,25 +729,41 @@ func (v *viewer) connectionView() tern.View {
 		if s.Message != "" {
 			form.Children = append(form.Children, ui.Text{Text: s.Message})
 		}
-		form.Children = append(form.Children, ui.Button{Common: ui.Common{Key: "cancel"}, Text: "Cancel", Variant: ui.ButtonDanger})
+		form.Children = append(form.Children, ui.Button{Common: ui.Common{Key: "cancel", Role: connectionFocusRole(c.control, "cancel")}, Text: "Cancel", Variant: ui.ButtonDanger})
 	case c.picker:
 		form.Children = append(form.Children, ui.Text{Text: "Choose SQLite file"}, ui.Text{Spans: []ui.Span{{T: c.directory, S: "muted"}}})
+		cursor := len(utf16.Encode(c.pickerFilter))
+		form.Children = append(form.Children, ui.Input{
+			Common: ui.Common{Key: "picker-filter", Aria: "Filter SQLite files"},
+			Field:  ui.Field{Text: string(c.pickerFilter), Cursor: &cursor, Placeholder: ui.T("Filter files"), Variant: ui.InputWell},
+			Icon:   ui.IconSearch,
+			Clear:  true,
+			Mono:   true,
+		})
 		if c.pickerError != "" {
 			form.Children = append(form.Children, ui.Text{Spans: []ui.Span{{T: c.pickerError, S: "error"}}})
 		}
 		files := ui.Col{Common: ui.Common{Key: "picker", Grow: 1}, Gap: ui.GapXS}
-		files.Children = append(files.Children, compactButton(ui.Button{Common: ui.Common{Key: "picker-parent"}, Text: "Parent directory", Icon: ui.IconArrowUp}))
-		for i, entry := range c.entries {
+		files.Children = append(files.Children, compactButton(ui.Button{Common: ui.Common{Key: "picker-parent", Role: connectionFocusRole(c.control, "picker-parent")}, Text: "Parent directory", Icon: ui.IconArrowUp}))
+		entries := v.connectionPickerEntries()
+		for i, entry := range entries {
 			label := entry.Name()
 			icon := ui.IconFile
 			if entry.IsDir() {
 				label += "/"
 				icon = ui.IconFolder
 			}
-			files.Children = append(files.Children, compactButton(ui.Button{Common: ui.Common{Key: fmt.Sprintf("picker-%d", i)}, Text: label, Icon: icon}))
+			button := compactButton(ui.Button{Common: ui.Common{Key: fmt.Sprintf("picker-%d", i), Role: connectionFocusRole(c.control, fmt.Sprintf("picker-%d", i))}, Text: label, Icon: icon})
+			if c.control == "picker-filter" && len(c.pickerFilter) > 0 && i == 0 {
+				button.Variant = ui.ButtonPrimary
+			}
+			files.Children = append(files.Children, button)
+		}
+		if len(entries) == 0 && len(c.entries) > 0 {
+			files.Children = append(files.Children, ui.Text{Spans: []ui.Span{{T: "No matching files", S: "muted"}}})
 		}
 		form.Children = append(form.Children, files)
-		form.Children = append(form.Children, ui.Button{Common: ui.Common{Key: "picker-cancel"}, Text: "Cancel", Variant: ui.ButtonQuiet})
+		form.Children = append(form.Children, ui.Button{Common: ui.Common{Key: "picker-cancel", Role: connectionFocusRole(c.control, "picker-cancel")}, Text: "Cancel", Variant: ui.ButtonQuiet})
 	default:
 		fields := ui.Card{Common: ui.Common{Key: "fields", Max: &ui.Bounds{W: ui.Ch(86)}}}
 		for _, row := range connectionFieldRows(s.Fields) {
@@ -622,16 +777,16 @@ func (v *viewer) connectionView() tern.View {
 
 		left := ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter, Wrap: true}
 		left.Children = append(left.Children,
-			compactButton(ui.Button{Common: ui.Common{Key: "save"}, Text: "Save profile", Icon: ui.IconSave}),
-			compactButton(ui.Button{Common: ui.Common{Key: "test"}, Text: "Test connection", Icon: ui.IconStethoscope}))
+			compactButton(ui.Button{Common: ui.Common{Key: "save", Role: connectionFocusRole(c.control, "save")}, Text: "Save profile", Icon: ui.IconSave}),
+			compactButton(ui.Button{Common: ui.Common{Key: "test", Role: connectionFocusRole(c.control, "test")}, Text: "Test connection", Icon: ui.IconStethoscope}))
 		if s.Selected >= 0 {
-			left.Children = append(left.Children, compactButton(ui.Button{Common: ui.Common{Key: "delete"}, Text: "Delete profile", Icon: ui.IconTrash}))
+			left.Children = append(left.Children, compactButton(ui.Button{Common: ui.Common{Key: "delete", Role: connectionFocusRole(c.control, "delete")}, Text: "Delete profile", Icon: ui.IconTrash}))
 		}
 		right := ui.Row{Gap: ui.GapSM, Align: ui.AlignCenter, Wrap: true}
 		if s.Connected {
-			right.Children = append(right.Children, compactButton(ui.Button{Common: ui.Common{Key: "close"}, Text: "Return to workspace"}))
+			right.Children = append(right.Children, compactButton(ui.Button{Common: ui.Common{Key: "close", Role: connectionFocusRole(c.control, "close")}, Text: "Return to workspace"}))
 		}
-		right.Children = append(right.Children, ui.Button{Common: ui.Common{Key: "connect"}, Text: "Connect", Icon: ui.IconLogIn, Variant: ui.ButtonPrimary})
+		right.Children = append(right.Children, ui.Button{Common: ui.Common{Key: "connect", Role: connectionFocusRole(c.control, "connect")}, Text: "Connect", Icon: ui.IconLogIn, Variant: ui.ButtonPrimary})
 		actions := ui.Row{
 			Common:   ui.Common{Key: "actions", Max: &ui.Bounds{W: ui.Ch(86)}},
 			Justify:  ui.JustifyBetween,
@@ -703,25 +858,66 @@ func (v *viewer) connectionDock() tern.Nodes {
 	s, c := v.snapshot.Connection, &v.connection
 	status := ""
 	if c.picker {
-		status = "Choose a SQLite database file"
+		if len(c.pickerFilter) > 0 {
+			status = "Enter opens the highlighted file"
+		} else {
+			status = "Choose a SQLite database file"
+		}
 	} else if s.Busy {
 		status = "Working…"
 	}
 	if status == "" {
-		status = "Select a saved connection or enter a new one"
+		if c.control == "profile-filter" && len(c.filter) > 0 && connectionProfileFocused(c) {
+			status = "Enter connects the highlighted match"
+		} else if connectionProfileFocused(c) {
+			status = "Select a profile · Enter connects"
+		} else {
+			status = "Edit the connection fields or switch to Profiles"
+		}
 	}
 	children := tern.Nodes{ui.Text{Spans: []ui.Span{{T: status, S: "muted"}}}}
-	if !v.narrow {
-		legend := []ui.Span{
-			{T: "Tab", S: "key"}, {T: " controls  ", S: "muted"},
-			{T: "Enter", S: "key"}, {T: " activate  ", S: "muted"},
-			{T: "Esc", S: "key"}, {T: " back", S: "muted"},
-		}
-		if v.snapshot.Quit != nil {
-			legend = append(legend, ui.Span{T: "  Ctrl+Q", S: "key"}, ui.Span{T: " quit", S: "muted"})
-		}
-		children = append(children, ui.Text{Spans: legend})
+	legend := []ui.Span{
+		{T: "Tab", S: "key"}, {T: " controls  ", S: "muted"},
+		{T: "Enter", S: "key"}, {T: " activate  ", S: "muted"},
+		{T: "Esc", S: "key"}, {T: " back", S: "muted"},
 	}
+	switch {
+	case s.Busy:
+		legend = []ui.Span{{T: "Esc", S: "key"}, {T: " cancel", S: "muted"}}
+	case c.confirmAction != "" || s.Confirm != "":
+		legend = []ui.Span{{T: "↑↓", S: "key"}, {T: " move  ", S: "muted"}, {T: "Enter", S: "key"}, {T: " confirm  ", S: "muted"}, {T: "Esc", S: "key"}, {T: " cancel", S: "muted"}}
+	case c.picker:
+		legend = []ui.Span{
+			{T: "↑↓", S: "key"}, {T: " move  ", S: "muted"},
+			{T: "/", S: "key"}, {T: " filter  ", S: "muted"},
+			{T: "Enter", S: "key"}, {T: " choose  ", S: "muted"},
+			{T: "Esc", S: "key"}, {T: " clear/cancel", S: "muted"},
+		}
+	case connectionProfileFocused(c):
+		legend = []ui.Span{
+			{T: "↑↓", S: "key"}, {T: " move  ", S: "muted"},
+			{T: "Enter", S: "key"}, {T: " connect  ", S: "muted"},
+			{T: "e", S: "key"}, {T: " edit  ", S: "muted"},
+			{T: "n", S: "key"}, {T: " new  ", S: "muted"},
+			{T: "/", S: "key"}, {T: " filter  ", S: "muted"},
+			{T: "Tab", S: "key"}, {T: " form", S: "muted"},
+		}
+	default:
+		legend = []ui.Span{
+			{T: "Tab", S: "key"}, {T: " controls  ", S: "muted"},
+			{T: "Ctrl+Enter", S: "key"}, {T: " connect  ", S: "muted"},
+			{T: "Ctrl+S", S: "key"}, {T: " save  ", S: "muted"},
+			{T: "Ctrl+T", S: "key"}, {T: " test  ", S: "muted"},
+			{T: "↑↓", S: "key"}, {T: " select", S: "muted"},
+		}
+	}
+	if v.snapshot.Quit != nil {
+		legend = append(legend, ui.Span{T: "  Ctrl+Q", S: "key"}, ui.Span{T: " quit", S: "muted"})
+	}
+	if v.narrow {
+		legend = legend[:min(len(legend), 4)]
+	}
+	children = append(children, ui.Text{Spans: legend})
 	return tern.Nodes{ui.Row{
 		Common:   ui.Common{Key: "status"},
 		Justify:  ui.JustifyBetween,
@@ -741,7 +937,7 @@ func (v *viewer) connectionLayer() tern.Element {
 	switch c.confirmAction {
 	case "delete":
 		title, icon, accept, danger = "Delete connection?", ui.IconTrash, "Delete", true
-	case "connect":
+	case "connect", "connect-profile":
 		title = "Connect to database?"
 	case "test":
 		title = "Test connection?"
@@ -782,12 +978,145 @@ func (v *viewer) connectionPicker(dir string) {
 	c := &v.connection
 	entries, err := os.ReadDir(dir)
 	c.directory, c.entries, c.pickerError, c.picker = dir, entries, "", true
+	c.pickerFilter, c.pickerFilterCursor = nil, 0
 	if err != nil {
 		c.pickerError = err.Error()
 	}
 	c.generation++
 	c.control = "picker-parent"
 }
+
+func (v *viewer) connectionPickerEntries() []os.DirEntry {
+	entries := v.connection.entries
+	query := strings.ToLower(strings.TrimSpace(string(v.connection.pickerFilter)))
+	if query == "" {
+		return entries
+	}
+	visible := make([]os.DirEntry, 0, len(entries))
+	for _, entry := range entries {
+		if strings.Contains(strings.ToLower(entry.Name()), query) {
+			visible = append(visible, entry)
+		}
+	}
+	return visible
+}
+
+// connectionPickerControls is the keyboard ring for the SQLite file picker:
+// filter, parent directory, visible entries, then cancel.
+func (v *viewer) connectionPickerControls() []string {
+	controls := []string{"picker-filter", "picker-parent"}
+	for i := range v.connectionPickerEntries() {
+		controls = append(controls, fmt.Sprintf("picker-%d", i))
+	}
+	return append(controls, "picker-cancel")
+}
+
+func (v *viewer) connectionEditProfile(ctx context.Context, i int) bool {
+	s, c := v.snapshot.Connection, &v.connection
+	if s == nil || s.Busy || c.pending != 0 || c.picker || c.confirmAction != "" || s.Confirm != "" {
+		return false
+	}
+	if i < 0 || i >= len(s.Profiles) {
+		return false
+	}
+	c.editAfterSelect = true
+	if !v.connectionAction(ctx, "profile-"+strconv.Itoa(i)) {
+		c.editAfterSelect = false
+		return false
+	}
+	return true
+}
+func (v *viewer) connectionQuickConnect(ctx context.Context, profileID string) bool {
+	s, c := v.snapshot.Connection, &v.connection
+	if s == nil || s.Busy || c.pending != 0 || c.picker || c.confirmAction != "" || s.Confirm != "" {
+		return false
+	}
+	if slices.IndexFunc(s.Profiles, func(p ConnectionProfile) bool { return p.ID == profileID }) < 0 {
+		return false
+	}
+	v.connectionSend(ctx, "connect-profile", profileID, false)
+	return true
+}
+
+// openConnectionSelect opens a select's menu with its current value as the
+// active option, or closes it when it is already open.
+func (v *viewer) openConnectionSelect(id string, f ConnectionField) {
+	c := &v.connection
+	if c.selectControl == id {
+		c.selectControl, c.selectActive = "", ""
+		return
+	}
+	c.selectControl = id
+	c.selectActive = c.values[f.Key]
+	if !slices.Contains(f.Options, c.selectActive) && len(f.Options) > 0 {
+		c.selectActive = f.Options[0]
+	}
+}
+
+// connectionSelectKey drives an option field's select menu from the keyboard:
+// Enter/Space/↓ opens it, arrows move the highlight, Enter commits it and Esc
+// closes it without changing the value.
+func (v *viewer) connectionSelectKey(ctx context.Context, e tern.Key) bool {
+	s, c := v.snapshot.Connection, &v.connection
+	p, ok := strings.CutPrefix(c.control, "field-")
+	if !ok {
+		return false
+	}
+	i, err := strconv.Atoi(p)
+	if err != nil || i < 0 || i >= len(s.Fields) {
+		return false
+	}
+	f := s.Fields[i]
+	if f.ReadOnly || len(f.Options) == 0 {
+		return false
+	}
+	id := "field-" + p
+	if c.selectControl != id {
+		switch {
+		case e.Is("enter"), e.Is("space"), e.Is("down"):
+			v.openConnectionSelect(id, f)
+			return true
+		}
+		return false
+	}
+	switch {
+	case e.Is("up"), e.Is("down"):
+		at := slices.Index(f.Options, c.selectActive)
+		if at < 0 {
+			at = slices.Index(f.Options, c.values[f.Key])
+		}
+		if at < 0 {
+			at = 0
+		}
+		if e.Is("up") {
+			at = max(0, at-1)
+		} else {
+			at = min(len(f.Options)-1, at+1)
+		}
+		c.selectActive = f.Options[at]
+		return true
+	case e.Is("enter"), e.Is("space"):
+		active := c.selectActive
+		if !slices.Contains(f.Options, active) {
+			active = c.values[f.Key]
+		}
+		c.selectControl, c.selectActive = "", ""
+		if slices.Contains(f.Options, active) && active != c.values[f.Key] {
+			c.values[f.Key] = active
+			c.version++
+			v.connectionSend(ctx, "change", "", false)
+		}
+		return true
+	case e.Is("escape"):
+		c.selectControl, c.selectActive = "", ""
+		return true
+	case e.Is("tab"), e.Is("shift+tab"):
+		c.selectControl, c.selectActive = "", ""
+		return false
+	}
+	return false
+}
+
 func (v *viewer) connectionAction(ctx context.Context, id string) bool {
 	s, c := v.snapshot.Connection, &v.connection
 	if s.Busy {
@@ -812,10 +1141,11 @@ func (v *viewer) connectionAction(ctx context.Context, id string) bool {
 		}
 		if p, ok := strings.CutPrefix(id, "picker-"); ok {
 			i, err := strconv.Atoi(p)
-			if err != nil || i < 0 || i >= len(c.entries) {
+			entries := v.connectionPickerEntries()
+			if err != nil || i < 0 || i >= len(entries) {
 				return false
 			}
-			entry := c.entries[i]
+			entry := entries[i]
 			path := filepath.Join(c.directory, entry.Name())
 			isDir := entry.IsDir()
 			if entry.Type()&os.ModeSymlink != 0 {
@@ -847,10 +1177,16 @@ func (v *viewer) connectionAction(ctx context.Context, id string) bool {
 				action = "connect"
 			}
 			c.confirmAction, c.confirmProfile = "", ""
+			if c.confirmReturn != "" {
+				c.control, c.confirmReturn = c.confirmReturn, ""
+			}
 			v.connectionSend(ctx, action, profile, true)
 			return true
 		case "cancel-confirm":
 			c.confirmAction, c.confirmProfile = "", ""
+			if c.confirmReturn != "" {
+				c.control, c.confirmReturn = c.confirmReturn, ""
+			}
 			if s.Confirm != "" {
 				v.connectionSend(ctx, "cancel-confirm", "", false)
 			}
@@ -888,10 +1224,7 @@ func (v *viewer) connectionAction(ctx context.Context, id string) bool {
 		c.control = id
 		c.cursor = len([]rune(c.values[f.Key]))
 		if len(f.Options) > 0 {
-			n := slices.Index(f.Options, c.values[f.Key])
-			c.values[f.Key] = f.Options[(n+1)%len(f.Options)]
-			c.version++
-			v.connectionSend(ctx, "change", "", false)
+			v.openConnectionSelect(id, f)
 		}
 		return true
 	}
@@ -949,6 +1282,10 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 				v.normalizeConnectionControl()
 				return true, false
 			}
+			if id == "picker-filter" && e.Act == "clear" {
+				c.pickerFilter, c.pickerFilterCursor, c.control = nil, 0, "picker-filter"
+				return true, false
+			}
 			return v.connectionAction(ctx, id), false
 		}
 	case *tern.Change:
@@ -965,12 +1302,39 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 			return false, false
 		}
 		c.values[s.Fields[i].Key], c.control = value, id
+		c.selectControl, c.selectActive = "", ""
 		c.version++
 		v.connectionSend(ctx, "change", "", false)
+		return true, false
+	case *tern.Toggle:
+		id, ok := connectionRest(e.ID, prefix)
+		if !ok || !strings.HasPrefix(id, "field-") || s.Busy || c.picker || c.confirmAction != "" || s.Confirm != "" {
+			return false, false
+		}
+		i, err := strconv.Atoi(strings.TrimPrefix(id, "field-"))
+		if err != nil || i < 0 || i >= len(s.Fields) || s.Fields[i].ReadOnly || len(s.Fields[i].Options) == 0 {
+			return false, false
+		}
+		c.control = id
+		if e.Open {
+			c.selectControl = id
+			c.selectActive = c.values[s.Fields[i].Key]
+			if !slices.Contains(s.Fields[i].Options, c.selectActive) {
+				c.selectActive = s.Fields[i].Options[0]
+			}
+		} else if c.selectControl == id {
+			c.selectControl, c.selectActive = "", ""
+		}
 		return true, false
 	case *tern.Focus:
 		if id, ok := connectionRest(e.ID, prefix); ok && slices.Contains(v.connectionControls(), id) {
 			c.control = id
+			if c.selectControl != "" && c.selectControl != id {
+				c.selectControl, c.selectActive = "", ""
+			}
+			if id == "picker-filter" {
+				c.pickerFilterCursor = len(c.pickerFilter)
+			}
 			if p, ok := strings.CutPrefix(id, "field-"); ok {
 				i, err := strconv.Atoi(p)
 				if err == nil && i >= 0 && i < len(s.Fields) {
@@ -980,15 +1344,35 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 			return true, false
 		}
 	case *tern.Edit:
-		if transition || s.Busy || c.picker || c.confirmAction != "" || s.Confirm != "" {
+		if transition || s.Busy || c.confirmAction != "" || s.Confirm != "" {
 			return false, false
 		}
 		rest, ok := connectionRest(e.ID, prefix)
 		if !ok {
 			return false, false
 		}
+		if rest == "picker-filter" {
+			if !c.picker || e.Len != len(utf16.Encode(c.pickerFilter)) {
+				return false, false
+			}
+			from, ok := runeOffset(c.pickerFilter, e.From)
+			if !ok {
+				return false, false
+			}
+			to, ok := runeOffset(c.pickerFilter, e.To)
+			if !ok || to < from {
+				return false, false
+			}
+			next := append(append(append([]rune(nil), c.pickerFilter[:from]...), []rune(e.Text)...), c.pickerFilter[to:]...)
+			cursor, ok := runeOffset(next, e.Cursor)
+			if !ok {
+				return false, false
+			}
+			c.pickerFilter, c.pickerFilterCursor, c.control = next, cursor, "picker-filter"
+			return true, false
+		}
 		if rest == "profile-filter" {
-			if e.Len != len(utf16.Encode(c.filter)) {
+			if c.picker || e.Len != len(utf16.Encode(c.filter)) {
 				return false, false
 			}
 			from, ok := runeOffset(c.filter, e.From)
@@ -1007,6 +1391,9 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 			c.filter, c.filterCursor, c.control = next, cursor, "profile-filter"
 			v.normalizeConnectionControl()
 			return true, false
+		}
+		if c.picker {
+			return false, false
 		}
 		id, ok := strings.CutPrefix(rest, "field-")
 		if !ok {
@@ -1052,17 +1439,138 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 		if transition && !s.Busy {
 			return false, false
 		}
-		if c.control == "profile-filter" && !s.Busy && !c.picker && c.confirmAction == "" && s.Confirm == "" {
+		ready := !s.Busy && !c.picker && c.confirmAction == "" && s.Confirm == ""
+		if !s.Busy && (c.confirmAction != "" || s.Confirm != "") {
+			if e.Is("up") || e.Is("down") || e.Is("left") || e.Is("right") {
+				tabs := v.connectionTabControls()
+				at := slices.Index(tabs, c.control)
+				if at < 0 {
+					at = 0
+				} else if e.Is("up") || e.Is("left") {
+					at = (at - 1 + len(tabs)) % len(tabs)
+				} else {
+					at = (at + 1) % len(tabs)
+				}
+				c.control = tabs[at]
+				return true, false
+			}
+		}
+		if ready {
+			switch {
+			case e.Is("ctrl+n"):
+				return v.connectionAction(ctx, "new"), false
+			case e.Is("ctrl+s"):
+				return v.connectionAction(ctx, "save"), false
+			case e.Is("ctrl+t"):
+				return v.connectionAction(ctx, "test"), false
+			case e.Is("ctrl+enter"):
+				if p, ok := strings.CutPrefix(c.control, "profile-"); ok {
+					if i, err := strconv.Atoi(p); err == nil && i >= 0 && i < len(s.Profiles) {
+						return v.connectionQuickConnect(ctx, s.Profiles[i].ID), false
+					}
+				}
+				if c.control == "profile-filter" {
+					if first := v.connectionFirstProfile(); first >= 0 {
+						if len(c.filter) > 0 {
+							return v.connectionQuickConnect(ctx, s.Profiles[first].ID), false
+						}
+						if s.Selected >= 0 && s.Selected < len(s.Profiles) {
+							return v.connectionQuickConnect(ctx, s.Profiles[s.Selected].ID), false
+						}
+						return v.connectionQuickConnect(ctx, s.Profiles[first].ID), false
+					}
+					return false, false
+				}
+				return v.connectionAction(ctx, "connect"), false
+			case e.Is("/") && !v.connectionTextControl() && c.selectControl == "":
+				c.control = "profile-filter"
+				c.filterCursor = len(c.filter)
+				return true, false
+			}
+		}
+		if ready && v.connectionSelectKey(ctx, e) {
+			return true, false
+		}
+		if c.control == "picker-filter" && c.picker && !s.Busy {
 			switch {
 			case e.Is("tab"), e.Is("shift+tab"):
 				// Fall through to the control cycle below.
+			case e.Is("up"), e.Is("down"):
+				// Fall through to the picker ring below.
 			case e.Is("escape"):
-				c.filter, c.filterCursor = nil, 0
-				v.normalizeConnectionControl()
+				if len(c.pickerFilter) > 0 {
+					c.pickerFilter, c.pickerFilterCursor = nil, 0
+					return true, false
+				}
+				return v.connectionAction(ctx, "picker-cancel"), false
+			case e.Is("enter"):
+				if len(v.connectionPickerEntries()) > 0 {
+					return v.connectionAction(ctx, "picker-0"), false
+				}
+				return true, false
+			case e.Is("left"):
+				c.pickerFilterCursor = max(0, c.pickerFilterCursor-1)
+				return true, false
+			case e.Is("right"):
+				c.pickerFilterCursor = min(len(c.pickerFilter), c.pickerFilterCursor+1)
+				return true, false
+			case e.Is("home"):
+				c.pickerFilterCursor = 0
+				return true, false
+			case e.Is("end"):
+				c.pickerFilterCursor = len(c.pickerFilter)
+				return true, false
+			case e.Is("backspace") && c.pickerFilterCursor > 0:
+				c.pickerFilter = append(c.pickerFilter[:c.pickerFilterCursor-1], c.pickerFilter[c.pickerFilterCursor:]...)
+				c.pickerFilterCursor--
+				return true, false
+			case e.Is("delete") && c.pickerFilterCursor < len(c.pickerFilter):
+				c.pickerFilter = append(c.pickerFilter[:c.pickerFilterCursor], c.pickerFilter[c.pickerFilterCursor+1:]...)
+				return true, false
+			case e.Name == "paste" || e.Text != "" && !e.Ctrl && !e.Alt && !e.Meta:
+				insert := []rune(strings.ReplaceAll(strings.ReplaceAll(e.Text, "\n", ""), "\r", ""))
+				c.pickerFilter = append(append(append([]rune(nil), c.pickerFilter[:c.pickerFilterCursor]...), insert...), c.pickerFilter[c.pickerFilterCursor:]...)
+				c.pickerFilterCursor += len(insert)
+				return true, false
+			default:
+				return false, false
+			}
+		}
+		if c.control == "profile-filter" && ready {
+			switch {
+			case e.Is("tab"), e.Is("shift+tab"):
+				// Fall through to the control cycle below.
+			case e.Is("up"), e.Is("down"):
+				ring := v.connectionProfileControls()
+				if at := slices.Index(ring, c.control); at >= 0 {
+					if e.Is("up") {
+						at = (at - 1 + len(ring)) % len(ring)
+					} else {
+						at = (at + 1) % len(ring)
+					}
+					c.control = ring[at]
+				}
+				return true, false
+			case e.Is("escape"):
+				if len(c.filter) > 0 {
+					c.filter, c.filterCursor = nil, 0
+					v.normalizeConnectionControl()
+					return true, false
+				}
+				if s.Selected >= 0 && s.Selected < len(s.Profiles) && v.connectionProfileMatches(s.Selected) {
+					c.control = fmt.Sprintf("profile-%d", s.Selected)
+				} else if first := v.connectionFirstProfile(); first >= 0 {
+					c.control = fmt.Sprintf("profile-%d", first)
+				} else {
+					c.control = "new"
+				}
 				return true, false
 			case e.Is("enter"):
 				if first := v.connectionFirstProfile(); first >= 0 {
 					c.control = fmt.Sprintf("profile-%d", first)
+					if len(c.filter) > 0 {
+						return v.connectionQuickConnect(ctx, s.Profiles[first].ID), false
+					}
 				}
 				return true, false
 			case e.Is("left"):
@@ -1100,21 +1608,123 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 		if len(controls) == 0 {
 			return false, false
 		}
+		if ready && (strings.HasPrefix(c.control, "profile-") || c.control == "new") && c.control != "profile-filter" {
+			move := e.Is("up") || e.Is("down") || e.Is("k") || e.Is("j")
+			if move {
+				ring := v.connectionProfileControls()
+				at := slices.Index(ring, c.control)
+				if at < 0 {
+					at = 0
+				} else if e.Is("up") || e.Is("k") {
+					at = (at - 1 + len(ring)) % len(ring)
+				} else {
+					at = (at + 1) % len(ring)
+				}
+				c.control = ring[at]
+				return true, false
+			}
+			if p, ok := strings.CutPrefix(c.control, "profile-"); ok {
+				i, err := strconv.Atoi(p)
+				if err != nil || i < 0 || i >= len(s.Profiles) {
+					return false, false
+				}
+				switch {
+				case e.Is("enter"):
+					return v.connectionQuickConnect(ctx, s.Profiles[i].ID), false
+				case e.Is("e"):
+					return v.connectionEditProfile(ctx, i), false
+				case e.Is("n"):
+					return v.connectionAction(ctx, "new"), false
+				}
+			} else if c.control == "new" && e.Is("enter") {
+				return v.connectionAction(ctx, "new"), false
+			}
+		}
+		if !s.Busy && c.picker && c.control != "picker-filter" {
+			switch {
+			case e.Is("/"):
+				c.control = "picker-filter"
+				c.pickerFilterCursor = len(c.pickerFilter)
+				return true, false
+			case e.Is("j"):
+				at := slices.Index(controls, c.control)
+				if at < 0 {
+					at = 0
+				} else {
+					at = (at + 1) % len(controls)
+				}
+				c.control = controls[at]
+				return true, false
+			case e.Is("k"):
+				at := slices.Index(controls, c.control)
+				if at < 0 {
+					at = 0
+				} else {
+					at = (at - 1 + len(controls)) % len(controls)
+				}
+				c.control = controls[at]
+				return true, false
+			case e.Is("home"):
+				c.control = controls[0]
+				return true, false
+			case e.Is("end"):
+				c.control = controls[len(controls)-1]
+				return true, false
+			case e.Is("page_up"), e.Is("page_down"):
+				at := slices.Index(controls, c.control)
+				if at < 0 {
+					at = 0
+				} else if e.Is("page_up") {
+					at = max(0, at-8)
+				} else {
+					at = min(len(controls)-1, at+8)
+				}
+				c.control = controls[at]
+				return true, false
+			}
+		}
+		if !s.Busy && c.picker && (e.Is("up") || e.Is("down")) {
+			at := slices.Index(controls, c.control)
+			if at < 0 {
+				at = 0
+			} else if e.Is("up") {
+				at = (at - 1 + len(controls)) % len(controls)
+			} else {
+				at = (at + 1) % len(controls)
+			}
+			c.control = controls[at]
+			return true, false
+		}
 		index := slices.Index(controls, c.control)
 		if index < 0 {
 			index, c.control = 0, controls[0]
 		}
 		switch {
 		case e.Is("tab"), e.Is("shift+tab"):
+			tabs := v.connectionTabControls()
+			if len(tabs) == 0 {
+				return false, false
+			}
+			at := slices.Index(tabs, c.control)
 			if e.Is("shift+tab") {
-				index--
-				if index < 0 {
-					index = len(controls) - 1
+				if at < 0 || at == 0 {
+					at = len(tabs) - 1
+				} else {
+					at--
+				}
+			} else if at < 0 {
+				at = 1
+				if at >= len(tabs) {
+					at = 0
 				}
 			} else {
-				index = (index + 1) % len(controls)
+				at = (at + 1) % len(tabs)
+				if at == 0 && len(tabs) > 1 {
+					at = 1
+				}
 			}
-			c.control = controls[index]
+			c.selectControl, c.selectActive = "", ""
+			c.control = tabs[at]
 			if p, ok := strings.CutPrefix(c.control, "field-"); ok {
 				i, _ := strconv.Atoi(p)
 				c.cursor = len([]rune(c.values[s.Fields[i].Key]))
@@ -1141,6 +1751,9 @@ func (v *viewer) connectionInput(ctx context.Context, input tern.Input) (bool, b
 			return v.connectionAction(ctx, c.control), false
 		}
 		if s.Busy || c.picker || c.confirmAction != "" || s.Confirm != "" {
+			return false, false
+		}
+		if transition {
 			return false, false
 		}
 		if p, ok := strings.CutPrefix(c.control, "field-"); ok {

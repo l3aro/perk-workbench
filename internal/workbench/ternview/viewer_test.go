@@ -108,6 +108,65 @@ func TestWorkspaceTabShortcutsCycle(t *testing.T) {
 	}
 }
 
+func TestGlobalNavigationShortcuts(t *testing.T) {
+	ctx := context.Background()
+	var requests []ConnectionRequest
+	v := newViewer(Snapshot{
+		Schema: []SchemaItem{{Name: "items", Kind: "table"}},
+		Browse: func(context.Context, SchemaItem, sharedsql.BrowseOptions) (Snapshot, bool, error) {
+			return Snapshot{}, false, nil
+		},
+		ConnectionRequest: func(_ context.Context, request ConnectionRequest) {
+			requests = append(requests, request)
+		},
+	})
+	defer v.stop()
+	v.inspect = func(context.Context, SchemaItem, SchemaSection) (SchemaInspection, error) {
+		return SchemaInspection{}, nil
+	}
+	v.targetOpen, v.targetItem = true, v.snapshot.Schema[0]
+	v.inspectOpen, v.inspectItem, v.inspectSection = true, 0, SchemaColumns
+	v.browseOpen, v.browseView = true, true
+	v.focus = 0
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "1", Alt: true}); !changed || v.focus != 1 {
+		t.Fatalf("Alt+1 focus = %d, changed=%t", v.focus, changed)
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "2", Alt: true}); !changed || v.focus != 2 {
+		t.Fatalf("Alt+2 focus = %d, changed=%t", v.focus, changed)
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "3", Alt: true}); !changed || v.focus != 3 {
+		t.Fatalf("Alt+3 focus = %d, changed=%t", v.focus, changed)
+	}
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "o", Ctrl: true}); !changed {
+		t.Fatal("Ctrl+O was ignored")
+	}
+	if len(requests) != 1 || requests[0].Action != "open" {
+		t.Fatalf("Ctrl+O request = %#v", requests)
+	}
+	v.browseView, v.results, v.logView = true, false, false
+	v.inspectOpen, v.inspectItem, v.inspectSection = true, 0, SchemaColumns
+	v.focus = 0
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "l", Alt: true}); !changed || v.viewTabs().Active != string(SchemaColumns) {
+		t.Fatalf("Alt+L active = %q, changed=%t", v.viewTabs().Active, changed)
+	}
+	v.focus = 0
+	if changed, _ := v.input(ctx, nil, tern.Key{Name: "h", Alt: true}); !changed || v.viewTabs().Active != "browse" {
+		t.Fatalf("Alt+H active = %q, changed=%t", v.viewTabs().Active, changed)
+	}
+	rendered := fmt.Sprintf("%#v", v.helpOverlay())
+	if !strings.Contains(rendered, "Alt+H / Alt+L") || !strings.Contains(rendered, "Ctrl+O") {
+		t.Fatal("workspace help is missing global shortcuts")
+	}
+	if strings.Contains(rendered, "edit profile") {
+		t.Fatal("workspace help still shows connection-only guidance")
+	}
+	v.snapshot.Connection = &ConnectionSnapshot{Open: true, Fields: []ConnectionField{{Key: "name", Label: "Name"}}}
+	rendered = fmt.Sprintf("%#v", v.helpOverlay())
+	if !strings.Contains(rendered, "edit profile") || strings.Contains(rendered, "command palette") {
+		t.Fatal("connection help mixed workspace guidance or omitted connection keys")
+	}
+}
+
 func TestBrowseSupersededPageAndIndependentResults(t *testing.T) {
 	ctx := context.Background()
 	firstStarted, releaseFirst := make(chan struct{}), make(chan struct{})

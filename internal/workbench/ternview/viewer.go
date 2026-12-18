@@ -718,8 +718,10 @@ const nativeGridCSS = `
 /* Tern paints gutter split panes with --sf-card-bg (an opaque card color); keep them clear over a glass window. */
 .sf-split[data-variant="gutter"] .sf-split-pane { background: transparent !important; box-shadow: none !important; }
 /* Connection form selects match the full-width inputs beside them. */
-[data-role="connection-field"] .sf-select, [data-role="connection-field"] .sf-select-btn { width: 100%; box-sizing: border-box; }
-[data-role="connection-field"] .sf-select-btn { justify-content: space-between; }
+[data-role^="connection-field"] .sf-select, [data-role^="connection-field"] .sf-select-btn { width: 100%; box-sizing: border-box; }
+[data-role^="connection-field"] .sf-select-btn { justify-content: space-between; }
+[data-role="connection-control-focused"] { outline: 2px solid var(--accent) !important; outline-offset: 2px; border-radius: 7px; }
+[data-role^="connection-field-focused"] .sf-select, [data-role^="connection-field-focused"] .sf-select-btn { outline: 2px solid var(--accent) !important; outline-offset: 1px; border-radius: 7px; }
 [data-role="connection-toast"].sf-row { position: absolute !important; top: 12px !important; right: 16px !important; left: auto !important; bottom: auto !important; z-index: 95 !important; width: auto !important; max-width: min(440px, calc(100vw - 32px)) !important; min-height: 40px; padding: 9px 16px 9px 12px; border-radius: 12px; background: var(--pop-fill); backdrop-filter: var(--pop-filter); box-shadow: var(--pop-shadow); color: var(--t1); font-size: var(--fs-chrome); line-height: 1.35; pointer-events: none; animation: connection-toast-in 0.18s ease-out; }
 [data-role="connection-toast"] svg { color: var(--tc); flex: none; width: 16px; height: 16px; }
 [data-role="connection-toast"] .sf-text { white-space: normal; overflow-wrap: anywhere; }
@@ -1393,7 +1395,7 @@ func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 	pane := ui.Col{Common: ui.Common{Key: "workspace", Grow: 1}, Gap: ui.GapSM}
 	head := tern.Nodes{paneTitle("Workspace", 2, v.inWorkspace())}
 	if !v.narrow {
-		head = append(head, ui.Text{Spans: []ui.Span{{T: "Ctrl+Enter runs · Tab moves focus", S: "muted"}}})
+		head = append(head, ui.Text{Spans: []ui.Span{{T: "Ctrl+Enter runs · Tab cycles log → schema → workspace", S: "muted"}}})
 	}
 	pane.Children = append(pane.Children, ui.Row{
 		Common:   ui.Common{Key: "head"},
@@ -2048,7 +2050,7 @@ func (v *viewer) paletteCommands() []paletteCommand {
 		}
 	}
 	if v.snapshot.Connection != nil && v.snapshot.ConnectionRequest != nil {
-		commands = append(commands, paletteCommand{"Connections", "", "connections"})
+		commands = append(commands, paletteCommand{"Connections", "Ctrl+O", "connections"})
 	}
 	if v.snapshot.Plugin != nil && v.snapshot.PluginRequest != nil {
 		commands = append(commands, paletteCommand{"Plugins", "Ctrl+Shift+P", "plugins"})
@@ -2075,8 +2077,8 @@ func (v *viewer) paletteCommands() []paletteCommand {
 		paletteCommand{"Complete at caret", "Ctrl+Space", "complete"},
 		paletteCommand{"Previous query", "Ctrl+P", "history-prev"},
 		paletteCommand{"Next query", "Ctrl+N", "history-next"},
-		paletteCommand{"Next tab", "H", "tab-next"},
-		paletteCommand{"Previous tab", "L", "tab-prev"})
+		paletteCommand{"Next tab", "Shift+L", "tab-next"},
+		paletteCommand{"Previous tab", "Shift+H", "tab-prev"})
 	if len(v.snapshot.Rows) > 0 {
 		commands = append(commands, paletteCommand{"View cell", "Enter on results", "view-cell"})
 	}
@@ -2935,28 +2937,46 @@ func (v *viewer) settingsOverlay() tern.Element {
 
 // helpOverlay is the native keyboard reference and session facts.
 func (v *viewer) helpOverlay() tern.Element {
-	lines := []string{
-		"Tab / Shift+Tab   move focus",
-		"H / L             previous / next tab",
-		"Ctrl+Enter / F5   run query",
-		"Ctrl+C            cancel query",
-		"Ctrl+E            external editor",
-		"Ctrl+P / Ctrl+N   previous / next query",
-		"/                 filter schema",
-		"Enter             inspect object, open cell or log detail",
-		"Ctrl+K            command palette",
-		"Ctrl+Space        complete at caret",
-		"1 / 2 / 3 / 4     focus schema / workspace / log / assistant",
-		"f                 fullscreen pane",
-		"Ctrl+Q            quit or disconnect",
-		"F1                this help",
-	}
-	if v.vimMode {
-		lines = append(lines,
-			"i / Esc           insert / normal mode",
-			"h j k l 0 $ w b   move the caret",
-			"x                 delete the character at the caret",
-		)
+	var lines []string
+	if v.snapshot.Connection != nil && v.snapshot.Connection.Open {
+		lines = []string{
+			"↑/↓ or j/k   move profile",
+			"Enter        connect profile",
+			"e            edit profile",
+			"n            new profile",
+			"/ filter",
+			"Ctrl+Enter connect",
+			"Ctrl+S       save profile",
+			"Ctrl+T       test connection",
+			"Tab          switch pane or control",
+			"Esc          clear, cancel or go back",
+			"F1           close help",
+		}
+	} else {
+		lines = []string{
+			"Tab / Shift+Tab   move focus; from editor: log → schema → workspace",
+			"Alt+1/2/3/4       focus schema / workspace / log / assistant",
+			"Alt+H / Alt+L     previous / next workspace tab",
+			"Ctrl+O            Connections",
+			"Ctrl+Enter / F5   run query",
+			"Ctrl+C            cancel query",
+			"Ctrl+E            external editor",
+			"Ctrl+P / Ctrl+N   previous / next query",
+			"/                 filter schema",
+			"Enter             inspect object, open cell or log detail",
+			"Ctrl+K            command palette",
+			"Ctrl+Space        complete at caret",
+			"f                 fullscreen pane",
+			"Ctrl+Q            quit or disconnect",
+			"F1                this help",
+		}
+		if v.vimMode {
+			lines = append(lines,
+				"i / Esc           insert / normal mode",
+				"h j k l 0 $ w b   move the caret",
+				"x                 delete the character at the caret",
+			)
+		}
 	}
 	body := tern.Nodes{}
 	for _, line := range lines {
@@ -6705,6 +6725,29 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 	}
 	if v.snapshot.Plugin != nil && v.snapshot.Plugin.Open {
 		return v.pluginInput(ctx, input)
+	}
+	if key, ok := input.(tern.Key); ok {
+		switch {
+		case key.Is("ctrl+o") && v.snapshot.ConnectionRequest != nil:
+			v.connectionSend(ctx, "open", "", false)
+			return true, false
+		case key.Is("alt+1"):
+			v.paneFocus(1)
+			return true, false
+		case key.Is("alt+2"):
+			v.paneFocus(2)
+			return true, false
+		case key.Is("alt+3"):
+			v.paneFocus(3)
+			return true, false
+		case key.Is("alt+4"):
+			v.paneFocus(4)
+			return true, false
+		case key.Is("alt+h"):
+			return v.cycleWorkspaceTab(ctx, false), false
+		case key.Is("alt+l"):
+			return v.cycleWorkspaceTab(ctx, true), false
+		}
 	}
 	if action, ok := input.(*tern.Action); ok && action.ID == "dock.notifications" {
 		v.openNotifications(false)

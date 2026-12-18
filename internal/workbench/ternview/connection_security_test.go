@@ -163,7 +163,8 @@ func TestConnectionTransitionsRejectPendingEdits(t *testing.T) {
 			case "new":
 				v.connectionAction(ctx, "new")
 			case "change":
-				v.connectionAction(ctx, "field-1")
+				v.connection.control = "field-1"
+				v.connectionInput(ctx, &tern.Change{ID: fmt.Sprintf("main.connection-%d.field-1", v.connection.generation), Value: "two"})
 			}
 			v.connection.control = "field-0"
 			v.connection.cursor = 3

@@ -140,6 +140,10 @@ On Tern, the native interface is the whole app: it opens automatically, without
 a terminal UI behind it, and Escape closes its dialogs but never the app.
 Ctrl+Q opens the quit dialog: D disconnects and returns to Connections, Q
 quits, C cancels. Run a query with F5 or Ctrl+Enter and cancel it with Ctrl+C.
+Open Connections with Ctrl+O; in its profile list use ↑/↓ or j/k to move,
+Enter to connect, e to edit, n for a new profile, and / to filter. In the
+workspace, Alt+1/2/3/4 focuses a pane and Alt+H/L switches tabs; F1 shows the
+shortcuts for the current surface.
 Vim mode (`vim_mode`, on by default) makes the text fields modal — the query
 editor, both filters and the row form: the NORMAL/INSERT badge at the dock's
 left switches modes by click, `i`/`a`/`o` start insert, and Escape returns to

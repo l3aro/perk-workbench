@@ -11,9 +11,10 @@ Tài liệu này đối chiếu action thực tế từ command registry / featu
 | Action | Native Tern | Phím | Chuột | Ghi chú / bằng chứng |
 |---|---|---|---|---|
 | Command palette | Palette overlay | `Ctrl+K` | Nút `Commands` | Live mở palette, lọc, chọn action; test `ternview`. |
-| Focus pane schema/workspace/log/assistant | `focus=1/2/3/10` | `1`,`2`,`3`,`4`,`Tab`/`Shift+Tab` | Click vùng pane | Live chat focus qua palette `Assistant`; test shell/chat. |
+| Focus pane schema/workspace/log/assistant | `focus=1/2/3/10` | `Alt+1`..`Alt+4` (toàn cục), `1`..`4`, `Tab`/`Shift+Tab` | Click vùng pane | Live chat focus qua palette `Assistant`; test shell/chat/global shortcuts. |
+| Switch workspace tab | Tab strip | `Alt+H`/`Alt+L` (toàn cục), `Shift+H`/`Shift+L` khi pane giữ phím | Click tab | Test `viewer_test.go`. |
 | Fullscreen pane | `f` / nút expand | `f` | Nút header/chat | Test shell/chat; live trạng thái dock/fullscreen trước đó. |
-| Help / Settings overlay | Overlay `helpOpen`, `settingsOpen` | `F1`, palette | Nút | Tests `viewer`; native settings chỉ hiển thị session facts. |
+| Help / Settings overlay | Overlay `helpOpen`, `settingsOpen` | `F1`, palette | Nút | F1 theo context (Connections/workspace); tests `viewer`; native settings chỉ hiển thị session facts. |
 | Quit / quit confirm | Hộp confirm native | `Ctrl+C`, `Ctrl+Q` | Nút | Test `app` quit/read-only; `--pin` chặn quit. |
 | Read-only / pinned session | Badge `READONLY`, chặn ghi | — | — | Tests `app`/`ternview`; live `--pin` giữ target. |
 
@@ -22,7 +23,8 @@ Tài liệu này đối chiếu action thực tế từ command registry / featu
 | Action | Native Tern | Phím | Chuột | Ghi chú / bằng chứng |
 |---|---|---|---|---|
 | Mở connection từ target CLI | Tự kết nối | — | — | Live SQLite, MySQL, PostgreSQL, MongoDB; test `parseTarget`. |
-| Connection screen: profile list, add/edit/test/delete/connect | Form native | Điều hướng form | Nút/ô nhập | Tests `connection_native_test.go`, `connection_security_test.go`. |
+| Connection screen: profile list, add/edit/test/delete/connect | Form native | `Ctrl+O` mở; `↑/↓`/`j/k`, `Enter` connect, `e` edit, `n` new, `/` filter, `Ctrl+Enter` connect, `Ctrl+S` save, `Ctrl+T` test, `Esc` back | Nút/ô nhập | Tests `connection_native_test.go` (Enter/search/edit/picker filter), `connection_security_test.go`. |
+| SQLite file picker | Form native | `↑/↓`/`j/k`, `/` filter, `Home`/`End`, `PgUp`/`PgDn`, `Enter` choose, `Esc` clear/cancel | Nút/ô nhập | Tests `connection_native_test.go` (`TestConnectionSQLitePicker*`). |
 | Credential che + reveal | Trường secret có nút Show/Hide | — | Nút | Tests và live AI settings secret; connection form tests. |
 | Plugin list/status/refresh/inspect/enable/remove | Plugin manager native | `Ctrl+Shift+P` | Nút sidebar | Tests `plugin_native_test.go`; live mở Plugins, chọn mysql, thấy Restart/Remove. |
 | Plugin restart + reconnect | Confirm modal, tự reconnect target | — | Nút `Restart plugin…` → `Restart` | Live MySQL: PID plugin đổi `117129 → 117556`, sidebar `office(8)` load lại; test `plugin_control_test.go`. |

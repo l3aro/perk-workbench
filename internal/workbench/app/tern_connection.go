@@ -222,6 +222,9 @@ func (m Model) nativeConnectionInsecureRemote() bool {
 }
 
 func ternConnectionHash(request ternview.ConnectionRequest) [32]byte {
+	if request.Action == "connect-profile" {
+		request.Values = nil
+	}
 	data, _ := json.Marshal(struct {
 		Action, ProfileID string
 		Values            map[string]string
@@ -249,7 +252,7 @@ func (m Model) ternConnectionRequest(message ternConnectionRequestMsg) (tea.Mode
 		return m, nil
 	}
 	s.connectionRequestID = r.RequestID
-	if r.Action != "connect" && r.Action != "delete" && r.Action != "test" {
+	if r.Action != "connect" && r.Action != "connect-profile" && r.Action != "delete" && r.Action != "test" {
 		s.connectionConfirm = ""
 	}
 	s.connectionMessage = ""
@@ -291,17 +294,41 @@ func (m Model) ternConnectionRequest(message ternConnectionRequestMsg) (tea.Mode
 		}
 	case "change":
 		m.ternApplyConnectionValues(r.Values)
-	case "delete", "connect":
+	case "delete", "connect", "connect-profile":
+		if r.Action == "connect-profile" {
+			found := false
+			for _, p := range m.connection.component.Profiles {
+				if p.ID == r.ProfileID {
+					m.connection.component.LoadValues(p)
+					found = true
+					break
+				}
+			}
+			if !found {
+				s.connectionAccepted = false
+				s.connectionMessage = "Connection profile not found"
+				s.connectionConfirm = ""
+				return m, nil
+			}
+		}
 		if r.Action == "connect" {
 			m.ternApplyConnectionValues(r.Values)
+		}
+		if r.Action == "connect" || r.Action == "connect-profile" {
 			if err := m.connection.component.Form.Validate(); err != nil {
 				s.connectionAccepted = false
 				s.connectionMessage = safeText(err.Error())
+				if r.Action == "connect-profile" {
+					s.connectionConfirm = ""
+				}
 				return m, nil
 			}
 			if m.nativeConnectionConflict() {
 				s.connectionAccepted = false
 				s.connectionMessage = "Another connection profile already uses this name or target"
+				if r.Action == "connect-profile" {
+					s.connectionConfirm = ""
+				}
 				return m, nil
 			}
 		}
