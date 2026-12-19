@@ -27,6 +27,11 @@ func (Factory) Capabilities() driver.Capabilities {
 					{Label: "Encrypt, don't verify certificate", Value: "skip-verify"},
 					{Label: "Don't encrypt", Value: "false"},
 				}},
+				{Key: "ssh_host", Title: "SSH host (optional)", Kind: driver.FormFieldInput, Placeholder: "Optional"},
+				{Key: "ssh_port", Title: "SSH port", Kind: driver.FormFieldInput, Placeholder: "22", Validate: driver.FormValidationPort, Error: "port must be between 1 and 65535"},
+				{Key: "ssh_user", Title: "SSH user", Kind: driver.FormFieldInput},
+				{Key: "ssh_password", Title: "SSH password", Kind: driver.FormFieldPassword},
+				{Key: "ssh_key", Title: "SSH key file", Kind: driver.FormFieldInput, Placeholder: "~/.ssh/id_ed25519"},
 			},
 		},
 		QueryLanguage: &driver.QueryLanguage{

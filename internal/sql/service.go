@@ -151,6 +151,11 @@ type SchemaObject struct {
 	// (PostgreSQL pg_class.reltuples, MySQL information_schema.table_rows);
 	// nil when unknown or when only an exact count exists (SQLite, views).
 	RowCount *int64 `json:"row_count"`
+	// Definition carries the object's SQL source for objects that have one
+	// (views, triggers, routines, sequences). It is empty when the engine
+	// does not expose it or the object is a plain table/collection. The
+	// workbench displays it read-only and never executes it blindly.
+	Definition string `json:"definition,omitempty"`
 }
 
 type IndexKind uint8

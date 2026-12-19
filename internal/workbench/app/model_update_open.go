@@ -45,9 +45,15 @@ func (m Model) updateOpen(message databaseOpenedMsg) (tea.Model, tea.Cmd) {
 				log.Error("close superseded database", err)
 			}
 		}
+		if message.tunnel != nil {
+			message.tunnel.Close()
+		}
 		return m, nil
 	}
 	if message.err != nil {
+		if message.tunnel != nil {
+			message.tunnel.Close()
+		}
 		// Redact credential material before it reaches the event log,
 		// notification history, status line, or failure screen.
 		redacted := redactCredentials(message.err.Error(), m.connectionSecrets(message.requested))
@@ -80,6 +86,17 @@ func (m Model) updateOpen(message databaseOpenedMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.reconnectPending = false
+	if message.tunnel != nil {
+		if m.tunnel != nil && m.tunnel != message.tunnel {
+			m.tunnel.Close()
+		}
+		m.tunnel = message.tunnel
+	} else if !message.reconnect {
+		// A direct (non-tunnelled) new connection replaces any previous
+		// tunnel; a reconnect keeps the existing tunnel alive for database
+		// switches and plugin restarts.
+		m.closeTunnel()
+	}
 	previous := m.Database
 	product := message.info.Product
 	if product == "" && message.reconnect {

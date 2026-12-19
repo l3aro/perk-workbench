@@ -12,15 +12,15 @@ import (
 	"time"
 	"unicode"
 
+	"charm.land/lipgloss/v2"
+	"github.com/atotto/clipboard"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/l3aro/perk-workbench/third_party/bubbles/cursor"
 	"github.com/l3aro/perk-workbench/third_party/bubbles/internal/memoization"
 	"github.com/l3aro/perk-workbench/third_party/bubbles/internal/runeutil"
 	"github.com/l3aro/perk-workbench/third_party/bubbles/key"
 	"github.com/l3aro/perk-workbench/third_party/bubbles/viewport"
 	tea "github.com/l3aro/perk-workbench/third_party/bubbletea"
-	"charm.land/lipgloss/v2"
-	"github.com/atotto/clipboard"
-	"github.com/charmbracelet/x/ansi"
 	rw "github.com/mattn/go-runewidth"
 	"github.com/rivo/uniseg"
 )
@@ -735,6 +735,21 @@ func (m *Model) CursorStart() {
 // CursorEnd moves the cursor to the end of the input field.
 func (m *Model) CursorEnd() {
 	m.SetCursorColumn(len(m.value[m.row]))
+}
+
+// SetCursorPosition moves the cursor to an absolute (row, column) position,
+// clamping out-of-range values to the nearest valid rune position and
+// keeping the viewport scrolled to the cursor. It resets the remembered
+// vertical column the same way horizontal movement does.
+func (m *Model) SetCursorPosition(row, col int) {
+	if len(m.value) == 0 {
+		m.row, m.col = 0, 0
+		m.lastCharOffset = 0
+		return
+	}
+	m.row = clamp(row, 0, len(m.value)-1)
+	m.SetCursorColumn(clamp(col, 0, len(m.value[m.row])))
+	m.repositionView()
 }
 
 // Focused returns the focus state on the model.

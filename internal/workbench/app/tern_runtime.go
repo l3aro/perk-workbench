@@ -332,6 +332,18 @@ func (m *Model) ternPublish() ternview.Snapshot {
 		if program := runtime.program; program != nil {
 			snapshot.Quit = func() { program.Send(ternQuitRequestMsg{session: s.id}) }
 			snapshot.Disconnect = func() { program.Send(ternDisconnectRequestMsg{session: s.id}) }
+			snapshot.DataAction = func(ctx context.Context, request ternview.DataActionRequest) (string, error) {
+				reply := make(chan ternDataReply, 1)
+				program.Send(ternDataActionMsg{session: s.id, ctx: ctx, request: request, reply: reply})
+				select {
+				case result := <-reply:
+					return result.text, result.err
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-s.ctx.Done():
+					return "", context.Canceled
+				}
+			}
 		}
 	}
 	snapshot.ConnectionRequest = func(ctx context.Context, request ternview.ConnectionRequest) {

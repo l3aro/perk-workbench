@@ -71,6 +71,11 @@ func (m Model) Update(msg tea.Msg, layout uikit.Layout, keys uikit.KeyMatcher, s
 				return m, DeleteTableRequested{Database: item.Database, Table: item.Table}, nil
 			}
 			return m, nil, nil
+		case uikit.MatchPrepared(keys, prepared, "schema.definition", []uikit.Scope{uikit.ScopeView, uikit.ScopeGlobal}):
+			if item, ok := m.List.SelectedItem().(Item); ok && !item.Root && item.Kind != "schema" {
+				return m, ObjectDefinitionRequested{Object: sharedsql.SchemaObject{Database: item.Database, Type: item.Kind, Name: item.Table, Definition: item.Definition}}, nil
+			}
+			return m, nil, nil
 		case uikit.MatchPrepared(keys, prepared, "schema.select_table", []uikit.Scope{uikit.ScopeView, uikit.ScopeGlobal}):
 			return m.SchemaSelect(snapshot)
 		case uikit.MatchPrepared(keys, prepared, "schema.expand", []uikit.Scope{uikit.ScopeView, uikit.ScopeGlobal}):
@@ -314,7 +319,12 @@ func (m Model) SchemaSelect(snapshot Snapshot) (Model, Event, tea.Cmd) {
 		}
 		return m, DatabaseSelected{Database: item.Database}, cmd
 	}
-	return m, TableSelected{Table: m.TableName(item, snapshot), Database: item.Database, Schema: item.Schema}, nil
+	switch item.Kind {
+	case "", "table", "view", "collection":
+		return m, TableSelected{Table: m.TableName(item, snapshot), Database: item.Database, Schema: item.Schema}, nil
+	default:
+		return m, ObjectDefinitionRequested{Object: sharedsql.SchemaObject{Database: item.Database, Type: item.Kind, Name: item.Table, Definition: item.Definition}}, nil
+	}
 }
 
 // databaseRootSelectable reports whether a database root can become the
@@ -463,7 +473,12 @@ func (m Model) HandleSchemaClick(x, contentY int, layout uikit.Layout, snapshot 
 		}
 		return m, DatabaseSelected{Database: item.Database}, cmd
 	}
-	return m, TableSelected{Table: m.TableName(item, snapshot), Database: item.Database, Schema: item.Schema}, nil
+	switch item.Kind {
+	case "", "table", "view", "collection":
+		return m, TableSelected{Table: m.TableName(item, snapshot), Database: item.Database, Schema: item.Schema}, nil
+	default:
+		return m, ObjectDefinitionRequested{Object: sharedsql.SchemaObject{Database: item.Database, Type: item.Kind, Name: item.Table, Definition: item.Definition}}, nil
+	}
 }
 
 // ClickClock is the root's shared click-tracking state for the workspace

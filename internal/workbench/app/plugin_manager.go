@@ -330,7 +330,7 @@ func (m Model) updatePluginManager(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.overlay.pluginManager = nil
 			m.connectionPlugin = msg.pluginID
 			m.setStatus("plugin restarted; reconnecting")
-			return m, m.openTarget(msg.target)
+			return m, m.reopenTarget(msg.target)
 		}
 		manager.err = ""
 		manager.statuses = m.pluginStatuses()

@@ -153,6 +153,11 @@ type Menu struct {
 // ContextMenuRequested asks the root to open a schema context menu.
 type ContextMenuRequested struct{ Menu Menu }
 
+// ObjectDefinitionRequested asks the root to show the SQL source of one
+// schema object (view, trigger, routine, sequence). Object carries the
+// database, kind, qualified name, and definition when already loaded.
+type ObjectDefinitionRequested struct{ Object sharedsql.SchemaObject }
+
 // Snapshot is the root-owned session state the component reads for one
 // update or render: the open table, the connected database info and target
 // (for PostgreSQL/MySQL product rules), the workspace scope target, and
@@ -279,8 +284,11 @@ type Item struct {
 	Kind            string
 	Root            bool
 	Open            bool   // on the path from the root to the open table
-	Count           int    // child tables/views; -1 = unknown (not rendered)
+	Count           int    // child objects; -1 = unknown (not rendered)
 	RowCount        *int64 // estimated rows for tables; nil = unknown
+	// Definition is the object's SQL source when the engine exposes one
+	// (views, triggers, routines, sequences); other items leave it empty.
+	Definition string
 }
 
 func (i Item) FilterValue() string {
@@ -487,7 +495,7 @@ func (m *Model) RebuildTree(snapshot Snapshot) tea.Cmd {
 					continue
 				}
 			}
-			item := Item{Name: table, Detail: object.Type, Database: object.Database, Schema: schema, Table: object.Name, Kind: object.Type}
+			item := Item{Name: table, Detail: object.Type, Database: object.Database, Schema: schema, Table: object.Name, Kind: object.Type, Definition: object.Definition}
 			if object.Type == "table" {
 				item.RowCount = object.RowCount
 			}
@@ -703,19 +711,20 @@ func (m Model) schemaOpenPath(item Item, snapshot Snapshot) bool {
 	return false
 }
 
-// schemaChildCounts tallies the table/view objects under each database and
+// schemaChildCounts tallies the non-group objects under each database and
 // schema so expander rows can show child counts from data already loaded.
 func (m Model) schemaChildCounts(snapshot Snapshot) (schemaCounts, databaseCounts map[string]int) {
 	schemaCounts = map[string]int{}
 	databaseCounts = map[string]int{}
 	for _, object := range m.Objects {
 		switch object.Type {
-		case "table", "view", "collection":
-			databaseCounts[object.Database]++
-			if snapshot.Database.Product == "PostgreSQL" {
-				if schema, _, ok := strings.Cut(object.Name, "."); ok {
-					schemaCounts[m.schemaExpansionKey(object.Database, schema)]++
-				}
+		case "database", "schema":
+			continue
+		}
+		databaseCounts[object.Database]++
+		if snapshot.Database.Product == "PostgreSQL" {
+			if schema, _, ok := strings.Cut(object.Name, "."); ok {
+				schemaCounts[m.schemaExpansionKey(object.Database, schema)]++
 			}
 		}
 	}
@@ -908,6 +917,14 @@ func (m Model) ItemMenu(item Item, x, y int, snapshot Snapshot) (Menu, bool) {
 			}
 		}
 		return Menu{Options: options, X: x, Y: y, Database: menuDatabase, Table: item.Table}, true
+	case item.Table != "" && item.Definition != "":
+		return Menu{
+			Options: []MenuOption{
+				{Label: "Show definition", Action: "show_definition", Keys: "v"},
+				{Label: "Open definition in editor", Action: "open_definition", Keys: "o"},
+			},
+			X: x, Y: y, Database: item.Database, Schema: item.Schema, Table: item.Table,
+		}, true
 	}
 	return Menu{}, false
 }

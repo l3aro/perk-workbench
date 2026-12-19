@@ -74,9 +74,13 @@ type Model struct {
 	// of the current connection, captured at open time.
 	connectionTarget string
 	connectionPlugin string
-	databaseInfo     sharedsql.DatabaseInfo
-	queryLanguage    sharedsql.QueryLanguage
-	keybindings      Keybindings
+	// tunnel owns the active SSH tunnel, when the connection runs through
+	// one. It outlives individual service opens during PostgreSQL database
+	// switches and is closed on disconnect or replaced by a new connection.
+	tunnel        *sshTunnelHandle
+	databaseInfo  sharedsql.DatabaseInfo
+	queryLanguage sharedsql.QueryLanguage
+	keybindings   Keybindings
 	// noQuit locks the session: every in-app quit affordance (Ctrl+C,
 	// Ctrl+Q, the header quit button, the palette quit entry, and the
 	// footer hints) is disabled. The program still exits when its context
@@ -254,6 +258,9 @@ type notificationState struct {
 // controller.
 type overlayState struct {
 	commandPalette          *commandPalette
+	dataTransfer            *dataTransferForm
+	sqlFile                 *sqlFilePicker
+	schemaDiff              *schemaDiffForm
 	themePicker             *themePicker
 	appearancePicker        *appearancePicker
 	tableTargetPicker       *tableTargetPicker
@@ -332,6 +339,7 @@ type databaseOpenedMsg struct {
 	openTag       uint64
 	err           error
 	nativeOpen    *ternPendingOpen
+	tunnel        *sshTunnelHandle
 }
 
 type directoryReadMsg struct {
@@ -436,10 +444,17 @@ func (m Model) openTarget(target string) tea.Cmd { return m.openTargetWith(targe
 func (m Model) reopenTarget(target string) tea.Cmd { return m.openTargetWith(target, true) }
 
 func (m Model) openTargetWith(target string, reconnect bool) tea.Cmd {
+	return m.openTargetWithTunnel(target, reconnect, nil)
+}
+
+// openTargetWithTunnel mirrors openTargetWith, optionally opening through
+// the SSH tunnel described by plan. The plan's target builder points the
+// driver at the tunnel's loopback listener.
+func (m Model) openTargetWithTunnel(target string, reconnect bool, plan *tunnelPlan) tea.Cmd {
 	tag := m.openTag
 	pluginID := m.connectionPlugin
 	return func() tea.Msg {
-		opened, err := m.openDatabase(m.appContext, pluginID, target)
+		opened, tunnel, err := openWithTunnelPlan(m.appContext, m.openDatabase, pluginID, target, plan)
 		if err != nil {
 			return databaseOpenedMsg{pluginID: pluginID, requested: target, err: err, reconnect: reconnect, openTag: tag}
 		}
@@ -454,6 +469,7 @@ func (m Model) openTargetWith(target string, reconnect bool) tea.Cmd {
 			workspace:     opened.Workspace,
 			reconnect:     reconnect,
 			openTag:       tag,
+			tunnel:        tunnel,
 		}
 	}
 }
@@ -576,6 +592,7 @@ func (m *Model) disconnect() {
 	if m.Database != nil {
 		_ = m.Database.Close()
 	}
+	m.closeTunnel()
 	m.notifications.reset()
 	m.State = stateConnection
 	m.reconnectPending = false
@@ -830,6 +847,9 @@ func (m Model) applySchemaEvent(event schema.Event, cmd tea.Cmd) (tea.Model, tea
 	case schema.ContextMenuRequested:
 		m.openSchemaComponentMenu(e.Menu)
 		return m, cmd
+	case schema.ObjectDefinitionRequested:
+		cmd := m.openDefinitionViewer(e.Object)
+		return m, cmd
 	}
 	return m, cmd
 }
@@ -918,6 +938,9 @@ func (m *Model) selectSchemaTarget(database, schema string) tea.Cmd {
 // are preserved so table-scoped custom workspace views receive the full
 // structured target.
 func (m *Model) selectScopeObject(object sharedsql.SchemaObject) tea.Cmd {
+	if object.Type != "table" && object.Type != "view" && object.Type != "collection" {
+		return m.openDefinitionViewer(object)
+	}
 	database, schema := object.Database, ""
 	if database == "" {
 		database = m.WorkspaceTarget.Database
@@ -964,7 +987,7 @@ func (m Model) scopeObjects(objects []sharedsql.SchemaObject) []sharedsql.Schema
 			})
 		case "PostgreSQL":
 			return filterSchemaObjects(objects, func(object sharedsql.SchemaObject) bool {
-				return object.Type == "table" || object.Type == "view"
+				return object.Type != "database" && object.Type != "schema"
 			})
 		default:
 			// Non-legacy products (SQLite excluded) scope only when the
@@ -980,7 +1003,7 @@ func (m Model) scopeObjects(objects []sharedsql.SchemaObject) []sharedsql.Schema
 		if m.databaseInfo.Product == "PostgreSQL" {
 			prefix := m.WorkspaceTarget.Schema + "."
 			return filterSchemaObjects(objects, func(object sharedsql.SchemaObject) bool {
-				return (object.Type == "table" || object.Type == "view") && strings.HasPrefix(object.Name, prefix)
+				return object.Type != "database" && object.Type != "schema" && strings.HasPrefix(object.Name, prefix)
 			})
 		}
 	}

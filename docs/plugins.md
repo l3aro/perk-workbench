@@ -858,12 +858,15 @@ state.
 are display-only; the workbench does not branch driver behavior on them.
 
 **`SchemaObject`** — `{database: string, type: string, name: string,
-row_count?: number | null}`. `row_count` is an estimate where the engine
-exposes one; `null` (or absent) when unknown. Plugins may return flat
-objects — every database's tables and views without a database root. The
-host synthesizes one missing `type: 'database'` root per distinct
-non-empty `database` for its internal rendering, prepended in first-seen
-database order; plugins need not emit UI-only roots.
+row_count?: number | null, definition?: string}`. `row_count` is an
+estimate where the engine exposes one; `null` (or absent) when unknown.
+`definition` carries SQL source for views, triggers, routines, and
+sequences when the engine exposes it; tables and collections omit it.
+Plugins may return flat objects — every database's tables and views
+without a database root. The host synthesizes one missing
+`type: 'database'` root per distinct non-empty `database` for its
+internal rendering, prepended in first-seen database order; plugins need
+not emit UI-only roots.
 
 **`Result`** — the execution and browse result:
 

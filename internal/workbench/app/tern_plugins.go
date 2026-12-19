@@ -281,7 +281,7 @@ func (m Model) ternPluginFinished(msg ternPluginResultMsg) (tea.Model, tea.Cmd) 
 			p.open = false
 			m.connectionPlugin = result.pluginID
 			m.setStatus("plugin restarted; reconnecting")
-			return m, m.openTarget(result.target)
+			return m, m.reopenTarget(result.target)
 		}
 		p.message = "plugin restarted"
 		m.setStatus("plugin restarted")

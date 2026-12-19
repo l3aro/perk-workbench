@@ -367,6 +367,15 @@ func (m *Model) applyTheme(name appTheme) {
 	if m.overlay.explainPicker != nil {
 		applyFormTheme(m.overlay.explainPicker.form)
 	}
+	if m.overlay.dataTransfer != nil {
+		applyFormTheme(m.overlay.dataTransfer.form)
+	}
+	if m.overlay.sqlFile != nil {
+		applyFormTheme(m.overlay.sqlFile.form)
+	}
+	if m.overlay.schemaDiff != nil {
+		applyFormTheme(m.overlay.schemaDiff.form)
+	}
 	if m.layout.width > 0 {
 		m.applyLayout(m.layout.width, m.layout.height)
 	}

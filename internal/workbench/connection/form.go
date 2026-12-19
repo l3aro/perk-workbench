@@ -65,6 +65,17 @@ type Form struct {
 	extras map[string]*string
 }
 
+// SSH field keys advertised by the built-in MySQL/PostgreSQL connection
+// forms. They live in the profile Extras map; the password is encrypted at
+// rest with the other literal secrets.
+const (
+	FieldSSHHost     = "ssh_host"
+	FieldSSHPort     = "ssh_port"
+	FieldSSHUser     = "ssh_user"
+	FieldSSHPassword = "ssh_password"
+	FieldSSHKey      = "ssh_key"
+)
+
 // FormValues holds the editable connection fields. Plugin is the selected
 // plugin instance; Driver remains its non-unique database family.
 type FormValues struct {
@@ -632,13 +643,25 @@ func (f Form) fieldValue(key string) string {
 // TargetValue builds the selected plugin's opener target body from the form
 // values, resolving secret references.
 func (f Form) TargetValue() string {
+	return f.targetValueForHostPort(f.HostValue(), f.PortValue())
+}
+
+// TargetValueForHostPort builds the opener target body with the server host
+// and port replaced, keeping every other connection field intact. The SSH
+// tunnel uses it to point the driver at the local forwarded address without
+// touching driver-specific target grammar in the workbench.
+func (f Form) TargetValueForHostPort(host, port string) string {
+	return f.targetValueForHostPort(host, port)
+}
+
+func (f Form) targetValueForHostPort(host, port string) string {
 	spec, ok := f.selectedSpec()
 	if !ok || spec.Form == nil {
 		return strings.TrimSpace(f.Values.Target)
 	}
 	target, ok := database.BuildTarget(spec, database.FormValues{
-		Host:     f.HostValue(),
-		Port:     f.PortValue(),
+		Host:     host,
+		Port:     port,
 		User:     f.Values.User,
 		Pass:     profile.ResolveSecretRef(f.Values.Pass),
 		Database: f.Values.Target,
@@ -721,6 +744,50 @@ func (f Form) Validate() error {
 			return err
 		}
 	}
+	if specHasField(spec.Form.Fields, FieldSSHHost) || specHasField(spec.Form.Fields, FieldSSHKey) {
+		if err := validateSSHExtras(f.Values.Extras); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func specHasField(fields []database.FormField, key string) bool {
+	for _, field := range fields {
+		if field.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// validateSSHExtras enforces the optional SSH tunnel settings: either every
+// SSH field is blank (tunnel disabled), or the host, user, and one credential
+// are present.
+func validateSSHExtras(extras map[string]string) error {
+	value := func(key string) string {
+		if extras == nil {
+			return ""
+		}
+		return strings.TrimSpace(extras[key])
+	}
+	host := value(FieldSSHHost)
+	port := value(FieldSSHPort)
+	user := value(FieldSSHUser)
+	password := value(FieldSSHPassword)
+	key := value(FieldSSHKey)
+	if host == "" {
+		if port != "" || user != "" || password != "" || key != "" {
+			return errors.New("SSH host is required when SSH settings are provided")
+		}
+		return nil
+	}
+	if user == "" {
+		return errors.New("SSH user is required")
+	}
+	if password == "" && key == "" {
+		return errors.New("SSH password or key file is required")
+	}
 	return nil
 }
 
@@ -735,11 +802,53 @@ func (f Form) ConnectionName() string {
 // ConnectionTarget returns the full opener target for the current values:
 // the selected plugin's form prefix remains intact for explicit routing.
 func (f Form) ConnectionTarget() string {
-	target := f.TargetValue()
-	if spec, ok := f.selectedSpec(); ok && spec.Form != nil {
-		return spec.Form.Prefix + target
+	return f.connectionTargetForBody(f.TargetValue())
+}
+
+// ConnectionTargetForHostPort builds the full opener target with the server
+// host and port replaced, used when the connection runs through an SSH
+// tunnel.
+func (f Form) ConnectionTargetForHostPort(host, port string) string {
+	return f.connectionTargetForBody(f.TargetValueForHostPort(host, port))
+}
+
+// ConnectionTargetBuilder captures the current form values and returns a
+// pure target builder with the server host and port replaced. The SSH
+// tunnel starts asynchronously, so the captured builder rebuilds the target
+// with the forwarded loopback port without reading mutable form state.
+func (f Form) ConnectionTargetBuilder() func(host, port string) string {
+	spec, ok := f.selectedSpec()
+	if !ok || spec.Form == nil {
+		body := strings.TrimSpace(f.Values.Target)
+		return func(string, string) string { return body }
 	}
-	return target
+	values := database.FormValues{
+		Host:     f.HostValue(),
+		Port:     f.PortValue(),
+		User:     f.Values.User,
+		Pass:     profile.ResolveSecretRef(f.Values.Pass),
+		Database: f.Values.Target,
+		TLS:      f.tlsValue(),
+		Extras:   resolveExtras(f.Values.Extras),
+	}
+	prefix := spec.Form.Prefix
+	fallback := strings.TrimSpace(f.Values.Target)
+	return func(host, port string) string {
+		candidate := values
+		candidate.Host, candidate.Port = host, port
+		body, ok := database.BuildTarget(spec, candidate)
+		if !ok {
+			return fallback
+		}
+		return prefix + body
+	}
+}
+
+func (f Form) connectionTargetForBody(body string) string {
+	if spec, ok := f.selectedSpec(); ok && spec.Form != nil {
+		return spec.Form.Prefix + body
+	}
+	return body
 }
 
 // Profile builds the persisted profile for the current form values,

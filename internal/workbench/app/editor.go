@@ -44,6 +44,19 @@ func (e *editor) setValue(value string) {
 
 func (e *editor) ExternalEditorValue() string { return e.value }
 
+// SelectedText returns the active editor selection, if any.
+func (e *editor) SelectedText() (string, bool) { return e.text.SelectedText() }
+
+// selectedOrValue returns the selected text when the selection is non-blank,
+// otherwise the complete editor value. Executing with a selection runs only
+// the highlighted statement; otherwise the whole buffer runs as before.
+func (e *editor) selectedOrValue() string {
+	if selected, ok := e.text.SelectedText(); ok && strings.TrimSpace(selected) != "" {
+		return selected
+	}
+	return e.value
+}
+
 func (e *editor) SetExternalEditorValue(value string) { e.setValue(value) }
 
 func (e *editor) Focus() tea.Cmd { return e.text.Focus() }

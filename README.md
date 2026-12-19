@@ -130,11 +130,15 @@ transient key problem cannot silently destroy your stored ciphertext.
 
 | | |
 |---|---|
-| **Browse schemas** | Tables, views, columns, types, indexes, foreign keys |
-| **Run queries** | Write, execute, and cancel SQL or mongosh-style queries |
+| **Browse schemas** | Tables, views, columns, types, indexes, foreign keys, triggers, routines, sequences with source definitions |
+| **Schema tools** | Schema diff between saved connections and table/column lineage across view, trigger, and routine definitions |
+| **Run queries** | Write, execute, and cancel SQL or mongosh-style queries; run only a selected editor range |
+| **SQL files** | Run `.sql` files statement by statement with confirmation and cancel support |
+| **Export & import** | Export query/browse results to CSV, TSV, or JSON; copy the whole result set; import rows or documents from files |
 | **AI assist** | Natural language to SQL (OpenAI, Claude, Gemini) |
 | **4 backends** | SQLite, MySQL, PostgreSQL, MongoDB via a shared query interface |
-| **Configurable** | TLS support for MySQL/Postgres, custom keybindings, `config.json` defaults |
+| **Connectivity** | TLS support for MySQL/Postgres, optional SSH tunnel (host, password or key) for MySQL/PostgreSQL |
+| **Configurable** | Custom keybindings, `config.json` defaults |
 
 On Tern, the native interface is the whole app: it opens automatically, without
 a terminal UI behind it, and Escape closes its dialogs but never the app.
@@ -143,7 +147,11 @@ quits, C cancels. Run a query with F5 or Ctrl+Enter and cancel it with Ctrl+C.
 Open Connections with Ctrl+O; in its profile list use ↑/↓ or j/k to move,
 Enter to connect, e to edit, n for a new profile, and / to filter. In the
 workspace, Alt+1/2/3/4 focuses a pane and Alt+H/L switches tabs; F1 shows the
-shortcuts for the current surface.
+shortcuts for the current surface. In both interfaces highlight editor text to
+run only that selection. Export/copy/import and SQL-file actions are also in
+the command palette; in native Tern use the same palette (Ctrl+K) for schema
+definitions, lineage, result-set copy, file export/import, SQL files, and
+schema diff.
 Vim mode (`vim_mode`, on by default) makes the text fields modal — the query
 editor, both filters and the row form: the NORMAL/INSERT badge at the dock's
 left switches modes by click, `i`/`a`/`o` start insert, and Escape returns to

@@ -132,10 +132,11 @@ type DatabaseInfo struct {
 	Version string `json:"version"`
 }
 type SchemaObject struct {
-	Database string `json:"database"`
-	Type     string `json:"type"`
-	Name     string `json:"name"`
-	RowCount *int64 `json:"row_count,omitempty"`
+	Database   string `json:"database"`
+	Type       string `json:"type"`
+	Name       string `json:"name"`
+	RowCount   *int64 `json:"row_count,omitempty"`
+	Definition string `json:"definition,omitempty"`
 }
 type DocumentPayload struct {
 	Format DocumentFormat `json:"format"`

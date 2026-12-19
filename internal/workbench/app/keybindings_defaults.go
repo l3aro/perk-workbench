@@ -12,8 +12,11 @@ var defaultDefs = []commandDef{
 	{id: "editor.complete", scope: scopeForm, keys: []string{"ctrl+space"}, label: "complete"},
 	{id: "query.complete", scope: scopeEditor, keys: []string{"ctrl+space"}, label: "complete"},
 	{id: "query.execute", scope: scopeGlobal, keys: []string{"f5", "ctrl+enter", "ctrl+s"}, label: "run"},
+	{id: "query.run_file", scope: scopeGlobal, keys: []string{"alt+o"}, label: "run SQL file"},
 	{id: "query.cancel", scope: scopeGlobal, keys: []string{"esc"}, label: "cancel"},
 	{id: "query.history", scope: scopeGlobal, keys: []string{"ctrl+r"}, label: "recall query"},
+	{id: "schema.diff", scope: scopeGlobal, label: "schema diff"},
+	{id: "schema.lineage", scope: scopeGlobal, label: "column lineage"},
 	{id: "focus.schema", scope: scopeGlobal, keys: []string{"1"}, label: "schema"},
 	{id: "app.palette", scope: scopeGlobal, keys: []string{"ctrl+k"}, label: "palette"},
 	{id: "focus.workspace", scope: scopeGlobal, keys: []string{"2"}, label: "workspace"},
@@ -36,6 +39,7 @@ var defaultDefs = []commandDef{
 	{id: "schema.select_table", scope: scopeView, keys: []string{"enter"}, label: "open"},
 	{id: "schema.expand", scope: scopeView, keys: []string{"right", "l"}, label: "expand level"},
 	{id: "schema.collapse", scope: scopeView, keys: []string{"left", "h"}, label: "collapse level"},
+	{id: "schema.definition", scope: scopeView, keys: []string{"v"}, label: "definition"},
 	{id: "schema.add_table", scope: scopeView, keys: []string{"a"}, label: "add table"},
 	{id: "schema.create_database", scope: scopeView, keys: []string{"A"}, label: "create database"},
 	{id: "schema.rename_table", scope: scopeView, keys: []string{"m", "r"}, label: "rename table"},
@@ -48,6 +52,11 @@ var defaultDefs = []commandDef{
 	{id: "structure.edit", scope: scopeView, keys: []string{"enter", "i"}, label: "edit column"},
 	{id: "structure.add", scope: scopeView, keys: []string{"a"}, label: "add column"},
 	{id: "structure.delete", scope: scopeView, keys: []string{"d"}, label: "delete column"},
+
+	// ── Data transfer (view) ────────────────────────────────────
+	{id: "data.export", scope: scopeView, keys: []string{"ctrl+x"}, label: "export result"},
+	{id: "data.copy", scope: scopeView, keys: []string{"ctrl+y"}, label: "copy result set"},
+	{id: "browse.import", scope: scopeView, keys: []string{"alt+i"}, label: "import file"},
 
 	// ── Browse tab (view) ───────────────────────────────────────
 	{id: "browse.edit", scope: scopeView, keys: []string{"enter", "e"}, label: "edit row"},

@@ -228,7 +228,173 @@ func (s *Service) listCurrentDatabase(ctx context.Context, current string) ([]dr
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("closing schema rows: %w", err)
 	}
-	return objects, nil
+	if err := s.attachViewDefinitions(ctx, objects); err != nil {
+		return nil, err
+	}
+	extras, err := s.schemaDefinitions(ctx, current)
+	if err != nil {
+		return nil, err
+	}
+	return interleaveSchemaExtras(objects, extras), nil
+}
+
+// attachViewDefinitions fills Definition on the listed views from pg_views.
+func (s *Service) attachViewDefinitions(ctx context.Context, objects []driver.SchemaObject) error {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT schemaname, viewname, definition
+		FROM pg_catalog.pg_views
+		WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
+			AND schemaname NOT LIKE 'pg_toast%'
+			AND schemaname NOT LIKE 'pg_temp%'`)
+	if err != nil {
+		return fmt.Errorf("listing view definitions: %w", err)
+	}
+	definitions := map[string]string{}
+	for rows.Next() {
+		var schema, name string
+		var definition stdsql.NullString
+		if err := rows.Scan(&schema, &name, &definition); err != nil {
+			return closeRows(rows, "scanning view definitions", err)
+		}
+		if !definition.Valid || strings.TrimSpace(definition.String) == "" {
+			continue
+		}
+		schema, name = sanitizeDisplay(schema), sanitizeDisplay(name)
+		definitions[schema+"."+name] = "CREATE OR REPLACE VIEW " + name + " AS\n" + strings.TrimSpace(definition.String)
+	}
+	if err := rows.Err(); err != nil {
+		return closeRows(rows, "iterating view definitions", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("closing view definitions: %w", err)
+	}
+	for index := range objects {
+		if objects[index].Type != "view" {
+			continue
+		}
+		if definition, ok := definitions[objects[index].Name]; ok {
+			objects[index].Definition = definition
+		}
+	}
+	return nil
+}
+
+// schemaDefinitions lists triggers, routines, and sequences of the connected
+// database per schema. Distribution objects keep their source definition.
+func (s *Service) schemaDefinitions(ctx context.Context, current string) (map[string][]driver.SchemaObject, error) {
+	extras := map[string][]driver.SchemaObject{}
+	triggerRows, err := s.db.QueryContext(ctx, `
+		SELECT n.nspname, c.relname, t.tgname, pg_catalog.pg_get_triggerdef(t.oid)
+		FROM pg_catalog.pg_trigger AS t
+		JOIN pg_catalog.pg_class AS c ON c.oid = t.tgrelid
+		JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+		WHERE NOT t.tgisinternal
+			AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+			AND n.nspname NOT LIKE 'pg_toast%'
+			AND n.nspname NOT LIKE 'pg_temp%'
+		ORDER BY n.nspname, c.relname, t.tgname`)
+	if err != nil {
+		return nil, fmt.Errorf("listing triggers: %w", err)
+	}
+	for triggerRows.Next() {
+		var schema, table, name, definition string
+		if err := triggerRows.Scan(&schema, &table, &name, &definition); err != nil {
+			return nil, closeRows(triggerRows, "scanning triggers", err)
+		}
+		schema, table, name = sanitizeDisplay(schema), sanitizeDisplay(table), sanitizeDisplay(name)
+		objectName := schema + "." + table + "." + name
+		extras[schema] = append(extras[schema], driver.SchemaObject{Database: current, Type: "trigger", Name: objectName, Definition: strings.TrimSpace(definition)})
+	}
+	if err := triggerRows.Err(); err != nil {
+		return nil, closeRows(triggerRows, "iterating triggers", err)
+	}
+	if err := triggerRows.Close(); err != nil {
+		return nil, fmt.Errorf("closing triggers: %w", err)
+	}
+
+	routineRows, err := s.db.QueryContext(ctx, `
+		SELECT n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid), p.prokind::text, pg_catalog.pg_get_functiondef(p.oid)
+		FROM pg_catalog.pg_proc AS p
+		JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
+		WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+			AND n.nspname NOT LIKE 'pg_toast%'
+			AND n.nspname NOT LIKE 'pg_temp%'
+			AND p.prokind IN ('f', 'p')
+		ORDER BY n.nspname, p.proname, 3`)
+	if err != nil {
+		return nil, fmt.Errorf("listing routines: %w", err)
+	}
+	for routineRows.Next() {
+		var schema, name, args, kind, definition string
+		if err := routineRows.Scan(&schema, &name, &args, &kind, &definition); err != nil {
+			return nil, closeRows(routineRows, "scanning routines", err)
+		}
+		schema, name, args = sanitizeDisplay(schema), sanitizeDisplay(name), sanitizeDisplay(args)
+		objectType := "function"
+		if kind == "p" {
+			objectType = "procedure"
+		}
+		objectName := schema + "." + name + "(" + args + ")"
+		extras[schema] = append(extras[schema], driver.SchemaObject{Database: current, Type: objectType, Name: objectName, Definition: strings.TrimSpace(definition)})
+	}
+	if err := routineRows.Err(); err != nil {
+		return nil, closeRows(routineRows, "iterating routines", err)
+	}
+	if err := routineRows.Close(); err != nil {
+		return nil, fmt.Errorf("closing routines: %w", err)
+	}
+
+	sequenceRows, err := s.db.QueryContext(ctx, `
+		SELECT schemaname, sequencename
+		FROM pg_catalog.pg_sequences
+		WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
+			AND schemaname NOT LIKE 'pg_toast%'
+			AND schemaname NOT LIKE 'pg_temp%'
+		ORDER BY schemaname, sequencename`)
+	if err != nil {
+		return nil, fmt.Errorf("listing sequences: %w", err)
+	}
+	for sequenceRows.Next() {
+		var schema, name string
+		if err := sequenceRows.Scan(&schema, &name); err != nil {
+			return nil, closeRows(sequenceRows, "scanning sequences", err)
+		}
+		schema, name = sanitizeDisplay(schema), sanitizeDisplay(name)
+		extras[schema] = append(extras[schema], driver.SchemaObject{Database: current, Type: "sequence", Name: schema + "." + name})
+	}
+	if err := sequenceRows.Err(); err != nil {
+		return nil, closeRows(sequenceRows, "iterating sequences", err)
+	}
+	if err := sequenceRows.Close(); err != nil {
+		return nil, fmt.Errorf("closing sequences: %w", err)
+	}
+	return extras, nil
+}
+
+// interleaveSchemaExtras appends each schema's supplementary objects after
+// the schema's table/view rows so the sidebar tree renders them inside the
+// right collapsed group.
+func interleaveSchemaExtras(objects []driver.SchemaObject, extras map[string][]driver.SchemaObject) []driver.SchemaObject {
+	if len(extras) == 0 {
+		return objects
+	}
+	result := make([]driver.SchemaObject, 0, len(objects))
+	for index := 0; index < len(objects); {
+		if objects[index].Type != "schema" {
+			result = append(result, objects[index])
+			index++
+			continue
+		}
+		schema := objects[index].Name
+		result = append(result, objects[index])
+		index++
+		for index < len(objects) && objects[index].Type != "schema" {
+			result = append(result, objects[index])
+			index++
+		}
+		result = append(result, extras[schema]...)
+	}
+	return result
 }
 
 func (s *Service) Execute(ctx context.Context, statement string) (result driver.Result, err error) {

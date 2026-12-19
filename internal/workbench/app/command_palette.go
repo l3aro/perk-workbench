@@ -297,8 +297,16 @@ func commandAvailable(id CommandID, def commandDef, m Model) bool {
 		return m.State == stateReady && !m.formActive() && !m.schema.component.Filter.Focused()
 	case "query.execute":
 		return m.State == stateReady && m.Focus == focusWorkspace && m.Tab == tabQuery
+	case "query.run_file":
+		return m.State == stateReady && !m.formActive() && !m.Running()
 	case "query.history", "app.quit_dialog":
 		return false
+	case "data.export", "data.copy":
+		columns, _, _, ok := m.currentExportResult()
+		return m.State == stateReady && m.Focus == focusWorkspace && !m.formActive() && ok && len(columns) > 0
+	case "browse.import":
+		capabilities := m.writeCapabilities()
+		return m.State == stateReady && m.Focus == focusWorkspace && m.Tab == tabBrowse && !m.browse.component.ObjectListMode() && !m.formActive() && !m.ReadOnly && (capabilities.RowWriter || capabilities.Document != nil)
 	}
 	if def.scope == scopeGlobal {
 		return false
@@ -306,8 +314,12 @@ func commandAvailable(id CommandID, def commandDef, m Model) bool {
 	switch id {
 	case "workspace.escape_to_schema", "workspace.tab_next", "workspace.tab_prev":
 		return m.State == stateReady && m.Focus == focusWorkspace && !m.formActive()
-	case "schema.select_table", "schema.expand", "schema.collapse", "schema.add_table", "schema.rename_table", "schema.delete_table":
+	case "schema.select_table", "schema.expand", "schema.collapse", "schema.definition", "schema.add_table", "schema.rename_table", "schema.delete_table":
 		return m.State == stateReady && m.Focus == focusSchema
+	case "schema.diff":
+		return m.State == stateReady && !m.formActive() && !m.Running()
+	case "schema.lineage":
+		return m.State == stateReady && !m.formActive() && m.SelectedTable != ""
 	case "structure.filter", "structure.reset", "structure.edit", "structure.add", "structure.delete":
 		return m.State == stateReady && m.Focus == focusWorkspace && m.Tab == tabStructure && !m.formActive()
 	case "browse.edit":

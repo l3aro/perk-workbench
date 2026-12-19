@@ -127,6 +127,18 @@ func (m Model) updateActive(message tea.Msg, keys uikit.KeyMatcher, strokes ...u
 				if _, ok := message.(tea.KeyPressMsg); ok && m.browse.component.ObjectListMode() && uikit.MatchPrepared(keys, prepared, "browse.delete_table", []scope{scopeView, scopeGlobal}) {
 					return m, m.browseObjectAction("delete_table")
 				}
+				if _, ok := message.(tea.KeyPressMsg); ok && !m.browse.component.ObjectListMode() && uikit.MatchPrepared(keys, prepared, "data.export", []scope{scopeView, scopeGlobal}) {
+					cmd := m.openExportForm()
+					return m, cmd
+				}
+				if _, ok := message.(tea.KeyPressMsg); ok && !m.browse.component.ObjectListMode() && uikit.MatchPrepared(keys, prepared, "data.copy", []scope{scopeView, scopeGlobal}) {
+					cmd := m.copyCurrentResultSet()
+					return m, cmd
+				}
+				if _, ok := message.(tea.KeyPressMsg); ok && !m.browse.component.ObjectListMode() && uikit.MatchPrepared(keys, prepared, "browse.import", []scope{scopeView, scopeGlobal}) {
+					cmd := m.openImportForm()
+					return m, cmd
+				}
 				// Row actions (filter/edit/insert/view/context menu) apply
 				// to table rows only; the object-list mode routes its own
 				// keys (Enter opens, "," asks for the object menu) through
@@ -197,6 +209,16 @@ func (m Model) updateActive(message tea.Msg, keys uikit.KeyMatcher, strokes ...u
 				m.refreshBrowseStatus()
 				return m, cmd
 			case tabQuery:
+				if _, ok := message.(tea.KeyPressMsg); ok && !m.overlay.formMode.Editing() {
+					if uikit.MatchPrepared(keys, prepared, "data.export", []scope{scopeView, scopeGlobal}) {
+						cmd := m.openExportForm()
+						return m, cmd
+					}
+					if uikit.MatchPrepared(keys, prepared, "data.copy", []scope{scopeView, scopeGlobal}) {
+						cmd := m.copyCurrentResultSet()
+						return m, cmd
+					}
+				}
 				if _, ok := message.(tea.KeyPressMsg); ok && !m.overlay.formMode.Editing() && m.queryLog.results.Focused() && uikit.MatchPrepared(keys, prepared, "cell.view", []scope{scopeView, scopeGlobal}) {
 					row := m.queryLog.results.Cursor()
 					col := m.layout.resultsColumn
@@ -254,6 +276,14 @@ func (m Model) updateActive(message tea.Msg, keys uikit.KeyMatcher, strokes ...u
 				return m.applySchemaEvent(event, cmd)
 			case tabCustom:
 				if keyPress, ok := message.(tea.KeyPressMsg); ok {
+					if uikit.MatchPrepared(keys, prepared, "data.export", []scope{scopeView, scopeGlobal}) {
+						cmd := m.openExportForm()
+						return m, cmd
+					}
+					if uikit.MatchPrepared(keys, prepared, "data.copy", []scope{scopeView, scopeGlobal}) {
+						cmd := m.copyCurrentResultSet()
+						return m, cmd
+					}
 					if m.workspace.table.Focused() && uikit.MatchPrepared(keys, prepared, "cell.view", []scope{scopeView, scopeGlobal}) {
 						row := m.workspace.table.Cursor()
 						col := m.workspace.selectedColumn

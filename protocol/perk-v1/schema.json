@@ -977,6 +977,9 @@
               "type": "null"
             }
           ]
+        },
+        "definition": {
+          "type": "string"
         }
       }
     },

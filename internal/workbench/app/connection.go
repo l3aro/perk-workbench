@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"time"
 
@@ -143,13 +142,18 @@ func (m *Model) newConnection() tea.Cmd {
 func (m Model) testConnection() tea.Cmd {
 	pluginID := m.connection.component.Form.Values.Plugin
 	target := m.connection.component.ConnectionTarget()
+	if err := m.connection.component.Form.Validate(); err != nil {
+		return func() tea.Msg { return connectionTestMsg{pluginID: pluginID, err: err, target: target} }
+	}
+	plan, planErr := m.tunnelPlanForForm()
+	if planErr != nil {
+		return func() tea.Msg { return connectionTestMsg{pluginID: pluginID, err: planErr, target: target} }
+	}
 	return func() tea.Msg {
-		if err := m.connection.component.Form.Validate(); err != nil {
-			return connectionTestMsg{pluginID: pluginID, err: err, target: target}
+		opened, tunnel, err := openWithTunnelBudget(m.appContext, m.openDatabase, pluginID, target, plan, 5*time.Second)
+		if tunnel != nil {
+			tunnel.Close()
 		}
-		ctx, cancel := context.WithTimeout(m.appContext, 5*time.Second)
-		defer cancel()
-		opened, err := m.openDatabase(ctx, pluginID, target)
 		if err != nil {
 			return connectionTestMsg{pluginID: pluginID, err: err, target: target}
 		}
@@ -161,6 +165,11 @@ func (m Model) openConnection() (tea.Model, tea.Cmd) {
 		m.setStatus(safeText(err.Error()))
 		return m, nil
 	}
+	plan, err := m.tunnelPlanForForm()
+	if err != nil {
+		m.setStatus(safeText(err.Error()))
+		return m, nil
+	}
 	m.ReadOnly = m.connection.component.Form.Values.ReadOnly
 	pluginID := m.connection.component.Form.Values.Plugin
 	target := m.connection.component.Form.ConnectionTarget()
@@ -169,7 +178,7 @@ func (m Model) openConnection() (tea.Model, tea.Cmd) {
 	m.notifications.skipStatusPopup = true
 	m.notifications.skipNotificationPersist = true
 	log.Debug("opening " + safeText(m.connection.component.Form.ConnectionName()))
-	return m, m.openTarget(target)
+	return m, m.openTargetWithTunnel(target, false, plan)
 }
 
 func (m Model) connectionActionFocused() bool {

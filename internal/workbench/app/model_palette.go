@@ -34,6 +34,15 @@ func (m Model) handlePaletteCommand(id CommandID) (tea.Model, tea.Cmd) {
 	case "plugin.manage":
 		m.overlay.pluginManager = newPluginManager()
 		return m, nil
+	case "data.export":
+		cmd := m.openExportForm()
+		return m, cmd
+	case "data.copy":
+		cmd := m.copyCurrentResultSet()
+		return m, cmd
+	case "browse.import":
+		cmd := m.openImportForm()
+		return m, cmd
 	case "vim.toggle":
 		return m, m.toggleVimMode()
 	case "table.open_target":
@@ -70,6 +79,12 @@ func (m Model) handlePaletteCommand(id CommandID) (tea.Model, tea.Cmd) {
 	case "query.execute":
 		if m.State == stateReady && m.Focus == focusWorkspace && m.Tab == tabQuery {
 			return m.executeQuery()
+		}
+		return m, nil
+	case "query.run_file":
+		if m.State == stateReady && !m.formActive() && !m.Running() {
+			cmd := m.openSQLFilePicker()
+			return m, cmd
 		}
 		return m, nil
 	case "query.cancel":
@@ -167,6 +182,25 @@ func (m Model) handlePaletteCommand(id CommandID) (tea.Model, tea.Cmd) {
 	case "workspace.view_reload":
 		if m.State == stateReady && !m.formActive() && m.Focus == focusWorkspace && m.Tab == tabCustom {
 			return m, m.reloadWorkspaceView()
+		}
+		return m, nil
+	case "schema.definition":
+		if m.State == stateReady && m.Focus == focusSchema {
+			component, event, cmd := m.schema.component.Update(tea.KeyPressMsg{Code: 'v', Text: "v"}, m.schemaLayout(), m.keybindings, m.schemaSnapshot())
+			m.schema.component = component
+			return m.applySchemaEvent(event, cmd)
+		}
+		return m, nil
+	case "schema.diff":
+		if m.State == stateReady && !m.formActive() && !m.Running() {
+			cmd := m.openSchemaDiffForm()
+			return m, cmd
+		}
+		return m, nil
+	case "schema.lineage":
+		if m.State == stateReady && !m.formActive() {
+			cmd := m.openLineageViewer()
+			return m, cmd
 		}
 		return m, nil
 	case "schema.select_table":

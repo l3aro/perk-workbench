@@ -25,6 +25,13 @@ type queryTextarea struct {
 	lexical     queryLexicalCache
 	visual      map[queryVisualCacheKey][]queryVisualLine
 	visualTheme uint64
+
+	// Selection state is anchored at the row/column where Shift navigation
+	// began; the textarea's own cursor is the moving end. Selection only
+	// covers the logical value (wrapped visual lines are derived for
+	// rendering).
+	selActive                  bool
+	selAnchorRow, selAnchorCol int
 }
 
 type queryLexicalCache struct {
@@ -150,6 +157,7 @@ func normalizedQueryLexer(name string) string {
 
 func (t *queryTextarea) SetValue(value string) {
 	before := t.input.Value()
+	t.clearSelection()
 	t.input.SetValue(value)
 	if before != value {
 		t.invalidateValue()
@@ -167,14 +175,204 @@ func (t *queryTextarea) SetWidth(width int) {
 func (t *queryTextarea) SetHeight(height int) { t.input.SetHeight(height) }
 func (t *queryTextarea) Focus() tea.Cmd       { return t.input.Focus() }
 func (t *queryTextarea) Focused() bool        { return t.input.Focused() }
-func (t *queryTextarea) Blur()                { t.input.Blur() }
+func (t *queryTextarea) Blur() {
+	t.clearSelection()
+	t.input.Blur()
+}
+
+// ClearSelection drops any active editor selection.
+func (t *queryTextarea) ClearSelection() { t.clearSelection() }
+
+func (t *queryTextarea) clearSelection() {
+	t.selActive = false
+	t.selAnchorRow, t.selAnchorCol = 0, 0
+}
+
+// SelectionBounds returns the ordered half-open selection bounds in logical
+// (row, column) rune coordinates, and whether a non-empty selection exists.
+func (t queryTextarea) SelectionBounds() (startRow, startCol, endRow, endCol int, ok bool) {
+	if !t.selActive {
+		return 0, 0, 0, 0, false
+	}
+	row, col := t.input.Line(), t.input.Column()
+	startRow, startCol, endRow, endCol = t.selAnchorRow, t.selAnchorCol, row, col
+	if startRow > endRow || (startRow == endRow && startCol > endCol) {
+		startRow, startCol, endRow, endCol = endRow, endCol, startRow, startCol
+	}
+	if startRow == endRow && startCol == endCol {
+		return 0, 0, 0, 0, false
+	}
+	return startRow, startCol, endRow, endCol, true
+}
+
+// SelectedText returns the selected substring, or false when the selection
+// is empty.
+func (t queryTextarea) SelectedText() (string, bool) {
+	startRow, startCol, endRow, endCol, ok := t.SelectionBounds()
+	if !ok {
+		return "", false
+	}
+	lines := strings.Split(t.input.Value(), "\n")
+	if startRow >= len(lines) || endRow >= len(lines) {
+		return "", false
+	}
+	startRunes := []rune(lines[startRow])
+	endRunes := []rune(lines[endRow])
+	startCol = min(startCol, len(startRunes))
+	endCol = min(endCol, len(endRunes))
+	if startRow == endRow {
+		return string(startRunes[startCol:endCol]), true
+	}
+	var builder strings.Builder
+	builder.WriteString(string(startRunes[startCol:]))
+	for row := startRow + 1; row < endRow; row++ {
+		builder.WriteByte('\n')
+		builder.WriteString(lines[row])
+	}
+	builder.WriteByte('\n')
+	builder.WriteString(string(endRunes[:endCol]))
+	return builder.String(), true
+}
+
+// deleteSelection removes the selected text and leaves the cursor at the
+// selection start.
+func (t *queryTextarea) deleteSelection() bool {
+	startRow, startCol, endRow, endCol, ok := t.SelectionBounds()
+	if !ok {
+		t.clearSelection()
+		return false
+	}
+	lines := strings.Split(t.input.Value(), "\n")
+	if startRow >= len(lines) || endRow >= len(lines) {
+		t.clearSelection()
+		return false
+	}
+	startRunes := []rune(lines[startRow])
+	endRunes := []rune(lines[endRow])
+	startCol = min(startCol, len(startRunes))
+	endCol = min(endCol, len(endRunes))
+	merged := string(startRunes[:startCol]) + string(endRunes[endCol:])
+	updated := make([]string, 0, len(lines)-(endRow-startRow))
+	updated = append(updated, lines[:startRow]...)
+	updated = append(updated, merged)
+	updated = append(updated, lines[endRow+1:]...)
+	t.clearSelection()
+	t.input.SetValue(strings.Join(updated, "\n"))
+	t.input.SetCursorPosition(startRow, startCol)
+	t.invalidateValue()
+	return true
+}
+
+// moveSelectionCursor moves the cursor one navigation step without going
+// through the textarea's editing path.
+func (t *queryTextarea) moveSelectionCursor(code rune) {
+	lines := strings.Split(t.input.Value(), "\n")
+	row, col := t.input.Line(), t.input.Column()
+	if row < 0 || row >= len(lines) {
+		return
+	}
+	lineLen := func(index int) int { return len([]rune(lines[index])) }
+	switch code {
+	case tea.KeyLeft:
+		if col > 0 {
+			col--
+		} else if row > 0 {
+			row--
+			col = lineLen(row)
+		}
+	case tea.KeyRight:
+		if col < lineLen(row) {
+			col++
+		} else if row+1 < len(lines) {
+			row++
+			col = 0
+		}
+	case tea.KeyUp:
+		if row > 0 {
+			row--
+			col = min(col, lineLen(row))
+		}
+	case tea.KeyDown:
+		if row+1 < len(lines) {
+			row++
+			col = min(col, lineLen(row))
+		}
+	case tea.KeyHome:
+		col = 0
+	case tea.KeyEnd:
+		col = lineLen(row)
+	default:
+		return
+	}
+	t.input.SetCursorPosition(row, col)
+}
 
 func (t *queryTextarea) Update(message tea.Msg) tea.Cmd {
 	before := t.input.Value()
+	if keyPress, ok := message.(tea.KeyPressMsg); ok && t.input.Focused() {
+		key := keyPress.Key()
+		shift := key.Mod&tea.ModShift != 0
+		switch {
+		case shift && (key.Code == tea.KeyLeft || key.Code == tea.KeyRight || key.Code == tea.KeyUp || key.Code == tea.KeyDown || key.Code == tea.KeyHome || key.Code == tea.KeyEnd):
+			if !t.selActive {
+				t.selActive = true
+				t.selAnchorRow, t.selAnchorCol = t.input.Line(), t.input.Column()
+			}
+			t.moveSelectionCursor(key.Code)
+			return nil
+		case key.Code == 'a' && key.Mod&tea.ModCtrl != 0:
+			lines := strings.Split(t.input.Value(), "\n")
+			t.selActive = true
+			t.selAnchorRow, t.selAnchorCol = 0, 0
+			lastRow := max(len(lines)-1, 0)
+			t.input.SetCursorPosition(lastRow, len([]rune(lines[lastRow])))
+			return nil
+		case t.selActive:
+			textRunes := []rune(keyPress.Text)
+			switch key.Code {
+			case tea.KeyLeft, tea.KeyUp, tea.KeyHome:
+				startRow, startCol, _, _, ok := t.SelectionBounds()
+				t.clearSelection()
+				if ok {
+					t.input.SetCursorPosition(startRow, startCol)
+					return nil
+				}
+			case tea.KeyRight, tea.KeyDown, tea.KeyEnd:
+				_, _, endRow, endCol, ok := t.SelectionBounds()
+				t.clearSelection()
+				if ok {
+					t.input.SetCursorPosition(endRow, endCol)
+					return nil
+				}
+			case tea.KeyBackspace, tea.KeyDelete:
+				if len(textRunes) == 0 || key.Code == tea.KeyBackspace || key.Code == tea.KeyDelete {
+					if t.deleteSelection() {
+						return nil
+					}
+				}
+			case tea.KeyEnter:
+				if t.deleteSelection() {
+					// Fall through so the newline is inserted at the
+					// selection start.
+				}
+			default:
+				if len(textRunes) > 0 {
+					t.deleteSelection()
+				} else {
+					t.clearSelection()
+				}
+			}
+		}
+	}
 	var command tea.Cmd
 	t.input, command = t.input.Update(message)
 	if t.input.Value() != before {
+		t.clearSelection()
 		t.invalidateValue()
+	} else if keyPress, ok := message.(tea.KeyPressMsg); ok {
+		// Non-mutating keys with no selection do not disturb an existing
+		// selection; selection-clearing keys handled above already did.
+		_ = keyPress
 	}
 	return command
 }
@@ -190,9 +388,33 @@ func (t *queryTextarea) View() string {
 	start := min(t.input.ScrollYOffset(), len(lines))
 	end := min(start+t.input.Height(), len(lines))
 	var view strings.Builder
+	selStartRow, selStartCol, selEndRow, selEndCol, selOK := t.SelectionBounds()
 	for index := start; index < end; index++ {
 		line := lines[index]
 		cursorLine := line.hardLine == t.input.Line() && line.subLine == info.RowOffset
+		if selOK && line.hardLine >= selStartRow && line.hardLine <= selEndRow {
+			lineStart := 0
+			if line.hardLine == selStartRow {
+				lineStart = selStartCol
+			}
+			lineEnd := len(line.runes) + line.startOffset
+			if line.hardLine == selEndRow {
+				lineEnd = selEndCol
+			}
+			localStart := max(lineStart-line.startOffset, 0)
+			localEnd := min(lineEnd-line.startOffset, len(line.runes))
+			if localEnd > localStart {
+				cursorOffset := -1
+				if cursorLine {
+					cursorOffset = info.CharOffset
+				}
+				view.WriteString(queryRenderSelectionLine(line, localStart, localEnd, cursorOffset, width))
+				if index+1 < end {
+					view.WriteByte('\n')
+				}
+				continue
+			}
+		}
 		if cursorLine {
 			view.WriteString(queryRenderCursorLine(line, info.CharOffset, width))
 		} else {
@@ -216,6 +438,9 @@ type queryVisualLine struct {
 	runs              []queryRun
 	rendered          string
 	hardLine, subLine int
+	// startOffset is the rune offset of this wrapped line within its hard
+	// line, used to map logical selection bounds onto visual lines.
+	startOffset int
 }
 
 // queryTokenizeLines tokenizes the complete value in one pass. Keeping the
@@ -287,15 +512,18 @@ func queryVisualLines(lines [][]queryLexicalRun, width int) []queryVisualLine {
 	visual := make([]queryVisualLine, 0, len(lines))
 	for hardLine, line := range lines {
 		styled := queryStyledRunes(line)
+		offset := 0
 		for subLine, wrapped := range queryWrapRunes(styled, width) {
 			runs := queryGroupStyledRunes(wrapped)
 			visual = append(visual, queryVisualLine{
-				runes:    wrapped,
-				runs:     runs,
-				rendered: queryRenderNormalRuns(runs, width),
-				hardLine: hardLine,
-				subLine:  subLine,
+				runes:       wrapped,
+				runs:        runs,
+				rendered:    queryRenderNormalRuns(runs, width),
+				hardLine:    hardLine,
+				subLine:     subLine,
+				startOffset: offset,
 			})
+			offset += len(wrapped)
 		}
 	}
 	return visual
@@ -398,6 +626,30 @@ func queryRenderNormalRuns(runs []queryRun, width int) string {
 
 func queryCursorStyle() lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(colorCanvas)).Background(lipgloss.Color(colorInk))
+}
+
+// queryRenderSelectionLine renders a visual line with a highlight over the
+// half-open [selStart, selEnd) rune range and an optional cursor cell at
+// cursorOffset. When cursorOffset is negative no cursor is drawn.
+func queryRenderSelectionLine(line queryVisualLine, selStart, selEnd, cursorOffset, width int) string {
+	selectionStyle := lipgloss.NewStyle().Background(lipgloss.Color(colorPrimary)).Foreground(lipgloss.Color(colorCanvas))
+	var view strings.Builder
+	cursorRendered := false
+	for index, character := range line.runes {
+		switch {
+		case cursorOffset >= 0 && index == cursorOffset:
+			view.WriteString(queryCursorStyle().Render(string(character.rune)))
+			cursorRendered = true
+		case index >= selStart && index < selEnd:
+			view.WriteString(selectionStyle.Render(string(character.rune)))
+		default:
+			view.WriteString(character.style.Render(string(character.rune)))
+		}
+	}
+	if cursorOffset >= 0 && !cursorRendered && cursorOffset >= len(line.runes) {
+		view.WriteString(queryCursorStyle().Render(" "))
+	}
+	return lipgloss.NewStyle().Width(width).Render(view.String())
 }
 
 func queryRenderCursorLine(line queryVisualLine, cursorOffset, width int) string {

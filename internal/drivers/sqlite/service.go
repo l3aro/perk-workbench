@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 
 	plugindriver "github.com/l3aro/perk-workbench/internal/pluginsdk/driver"
 	_ "modernc.org/sqlite"
@@ -76,9 +77,9 @@ func (s *Service) Info() plugindriver.DatabaseInfo { return s.info }
 
 func (s *Service) ListSchema(ctx context.Context) ([]plugindriver.SchemaObject, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT 'main', type, name
+		SELECT 'main', type, name, sql
 		FROM sqlite_schema
-		WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'
+		WHERE type IN ('table', 'view', 'trigger') AND name NOT LIKE 'sqlite_%'
 		ORDER BY type, name`)
 	if err != nil {
 		return nil, fmt.Errorf("listing schema: %w", err)
@@ -87,11 +88,17 @@ func (s *Service) ListSchema(ctx context.Context) ([]plugindriver.SchemaObject, 
 	objects := []plugindriver.SchemaObject{{Database: "main", Type: "database", Name: "main"}}
 	for rows.Next() {
 		var object plugindriver.SchemaObject
-		if err := rows.Scan(&object.Database, &object.Type, &object.Name); err != nil {
+		var definition stdsql.NullString
+		if err := rows.Scan(&object.Database, &object.Type, &object.Name, &definition); err != nil {
 			return nil, CloseRows(rows, "scanning schema", err)
 		}
 		object.Type = sanitizeDisplay(object.Type)
 		object.Name = sanitizeDisplay(object.Name)
+		// Views and triggers keep their CREATE statement for the object
+		// definition viewer and schema diff; tables need no stored SQL.
+		if (object.Type == "view" || object.Type == "trigger") && definition.Valid {
+			object.Definition = strings.TrimSpace(definition.String)
+		}
 		objects = append(objects, object)
 	}
 	if err := rows.Err(); err != nil {

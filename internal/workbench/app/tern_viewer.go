@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/l3aro/perk-workbench/internal/lineage"
 	"github.com/l3aro/perk-workbench/internal/log"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/browse"
@@ -310,7 +311,11 @@ func (m Model) ternViewerSnapshot() ternview.Snapshot {
 		})
 	}
 	for _, object := range m.schema.component.Objects {
-		snapshot.Schema = append(snapshot.Schema, ternview.SchemaItem{Name: object.Name, Database: object.Database, Kind: object.Type})
+		snapshot.Schema = append(snapshot.Schema, ternview.SchemaItem{Name: object.Name, Database: object.Database, Kind: object.Type, Definition: object.Definition})
+	}
+	snapshot.Lineage = func(item ternview.SchemaItem) (string, error) {
+		report := lineage.Analyze(m.schema.component.Objects, item.Name, nil, "")
+		return strings.Join(report.Lines, "\n"), nil
 	}
 	snapshot.ScopeDiagram = ternScopeDiagram(m.Database, m.databaseInfo, snapshot.Schema, m.connectedDatabase())
 	columns := m.queryLog.results.Columns()

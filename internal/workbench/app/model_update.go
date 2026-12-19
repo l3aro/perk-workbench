@@ -362,6 +362,16 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateQueryFailure(historyMessage)
 	case queryCanceledMsg:
 		return m.updateQueryCanceled(historyMessage)
+	case transferDoneMsg:
+		return m.updateTransferDone(historyMessage)
+	case sqlScriptDoneMsg:
+		return m.updateSQLScriptDone(historyMessage)
+	case schemaDiffDoneMsg:
+		return m.updateSchemaDiffDone(historyMessage)
+	case ternDataActionMsg:
+		return m.ternDataAction(historyMessage)
+	case ternDataActionDoneMsg:
+		return m.ternDataActionFinished(historyMessage)
 	}
 
 	if window, ok := message.(tea.WindowSizeMsg); ok {
@@ -697,6 +707,15 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, cmd
 	}
+	if m.overlay.dataTransfer != nil {
+		return m.updateDataTransfer(message)
+	}
+	if m.overlay.sqlFile != nil {
+		return m.updateSQLFilePicker(message)
+	}
+	if m.overlay.schemaDiff != nil {
+		return m.updateSchemaDiff(message)
+	}
 	if m.overlay.explainPicker != nil {
 		if keyPress, ok := message.(tea.KeyPressMsg); ok && keyPress.Key().Code == tea.KeyEscape {
 			m.overlay.explainPicker = nil
@@ -829,6 +848,11 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.cycleFocus(false)
 				return m, nil
 			}
+		}
+		if m.State == stateReady && !m.formActive() && !m.Running() &&
+			uikit.MatchPrepared(keys, prepared, "query.run_file", []scope{scopeGlobal}) {
+			cmd := m.openSQLFilePicker()
+			return m, cmd
 		}
 		if m.State == stateReady && m.Focus == focusWorkspace && m.Tab == tabQuery &&
 			uikit.MatchPrepared(keys, prepared, "query.execute", []scope{scopeGlobal}) {
@@ -1284,11 +1308,12 @@ func (m Model) qualifiedTableName(database, name string) string {
 }
 
 func (m Model) executeQuery() (tea.Model, tea.Cmd) {
-	if requiresQueryConfirmation(m.queryLog.editor.value) {
-		m.overlay.queryConfirmation = newQueryConfirmation(m.queryLog.editor.value)
+	statement := m.queryLog.editor.selectedOrValue()
+	if requiresQueryConfirmation(statement) {
+		m.overlay.queryConfirmation = newQueryConfirmation(statement)
 		return m, nil
 	}
-	return m.startQuery()
+	return m.startQueryStatement(statement, false)
 }
 
 func (m Model) queryEditorActive() bool {

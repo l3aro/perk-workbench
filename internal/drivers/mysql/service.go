@@ -71,7 +71,7 @@ func (s *Service) ListSchema(ctx context.Context) ([]driver.SchemaObject, error)
 		FROM information_schema.schemata AS schemata
 		LEFT JOIN information_schema.tables AS tables
 			ON tables.table_schema = schemata.schema_name
-			AND tables.table_type IN ('BASE TABLE', 'VIEW')
+			AND tables.table_type IN ('BASE TABLE', 'VIEW', 'SEQUENCE')
 		WHERE schemata.schema_name NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
 		ORDER BY schemata.schema_name, tables.table_type, tables.table_name`)
 	if err != nil {
@@ -93,8 +93,11 @@ func (s *Service) ListSchema(ctx context.Context) ([]driver.SchemaObject, error)
 		}
 		if tableName.Valid {
 			objectType := "view"
-			if tableType.String == "BASE TABLE" {
+			switch tableType.String {
+			case "BASE TABLE":
 				objectType = "table"
+			case "SEQUENCE":
+				objectType = "sequence"
 			}
 			object := driver.SchemaObject{
 				Database: database,
@@ -116,7 +119,135 @@ func (s *Service) ListSchema(ctx context.Context) ([]driver.SchemaObject, error)
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("closing schema rows: %w", err)
 	}
-	return objects, nil
+
+	viewDefinitions, err := s.viewDefinitions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for index := range objects {
+		if objects[index].Type != "view" {
+			continue
+		}
+		if definition, ok := viewDefinitions[objects[index].Database+"\x00"+objects[index].Name]; ok {
+			objects[index].Definition = definition
+		}
+	}
+	extras, err := s.schemaDefinitions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Supplementary objects (triggers, routines) must sit inside their
+	// database's block: the sidebar tree renders objects in list order and
+	// hides anything under a collapsed root.
+	result := make([]driver.SchemaObject, 0, len(objects))
+	for index := 0; index < len(objects); {
+		database := objects[index].Database
+		for index < len(objects) && objects[index].Database == database {
+			result = append(result, objects[index])
+			index++
+		}
+		result = append(result, extras[database]...)
+	}
+	return result, nil
+}
+
+// viewDefinitions maps database\x00view to the CREATE VIEW source built from
+// information_schema.views. Nodes without EXECUTE/SHOW VIEW privilege may
+// return a NULL definition; those views keep an empty definition.
+func (s *Service) viewDefinitions(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT table_schema, table_name, view_definition
+		FROM information_schema.views
+		WHERE table_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')`)
+	if err != nil {
+		return nil, fmt.Errorf("listing view definitions: %w", err)
+	}
+	definitions := map[string]string{}
+	for rows.Next() {
+		var schema, name string
+		var definition stdsql.NullString
+		if err := rows.Scan(&schema, &name, &definition); err != nil {
+			return nil, closeRows(rows, "scanning view definitions", err)
+		}
+		if !definition.Valid || strings.TrimSpace(definition.String) == "" {
+			continue
+		}
+		schema, name = sanitizeDisplay(schema), sanitizeDisplay(name)
+		definitions[schema+"\x00"+name] = "CREATE VIEW " + name + " AS\n" + strings.TrimSpace(definition.String)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, closeRows(rows, "iterating view definitions", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("closing view definitions: %w", err)
+	}
+	return definitions, nil
+}
+
+// schemaDefinitions lists triggers and routines per database with their
+// source, so the schema tree can show objects beyond tables and views.
+func (s *Service) schemaDefinitions(ctx context.Context) (map[string][]driver.SchemaObject, error) {
+	extras := map[string][]driver.SchemaObject{}
+	triggerRows, err := s.db.QueryContext(ctx, `
+		SELECT trigger_schema, trigger_name, action_timing, event_manipulation, event_object_table, action_statement
+		FROM information_schema.triggers
+		WHERE trigger_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
+		ORDER BY trigger_schema, trigger_name`)
+	if err != nil {
+		return nil, fmt.Errorf("listing triggers: %w", err)
+	}
+	for triggerRows.Next() {
+		var schema, name, timing, event, table, statement string
+		if err := triggerRows.Scan(&schema, &name, &timing, &event, &table, &statement); err != nil {
+			return nil, closeRows(triggerRows, "scanning triggers", err)
+		}
+		schema, name, table = sanitizeDisplay(schema), sanitizeDisplay(name), sanitizeDisplay(table)
+		definition := "CREATE TRIGGER " + name + " " + timing + " " + event + " ON " + table + " FOR EACH ROW " + strings.TrimSpace(statement)
+		extras[schema] = append(extras[schema], driver.SchemaObject{Database: schema, Type: "trigger", Name: name, Definition: definition})
+	}
+	if err := triggerRows.Err(); err != nil {
+		return nil, closeRows(triggerRows, "iterating triggers", err)
+	}
+	if err := triggerRows.Close(); err != nil {
+		return nil, fmt.Errorf("closing triggers: %w", err)
+	}
+
+	routineRows, err := s.db.QueryContext(ctx, `
+		SELECT routine_schema, routine_name, routine_type, routine_definition
+		FROM information_schema.routines
+		WHERE routine_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
+		ORDER BY routine_schema, routine_type, routine_name`)
+	if err != nil {
+		return nil, fmt.Errorf("listing routines: %w", err)
+	}
+	for routineRows.Next() {
+		var schema, name, routineType string
+		var definition stdsql.NullString
+		if err := routineRows.Scan(&schema, &name, &routineType, &definition); err != nil {
+			return nil, closeRows(routineRows, "scanning routines", err)
+		}
+		schema, name = sanitizeDisplay(schema), sanitizeDisplay(name)
+		kind := strings.ToLower(sanitizeDisplay(routineType))
+		if kind != "function" && kind != "procedure" {
+			kind = "routine"
+		}
+		body := ""
+		if definition.Valid {
+			body = strings.TrimSpace(definition.String)
+		}
+		source := "CREATE " + strings.ToUpper(kind) + " " + name
+		if body != "" {
+			source += "\n" + body
+		}
+		extras[schema] = append(extras[schema], driver.SchemaObject{Database: schema, Type: kind, Name: name, Definition: source})
+	}
+	if err := routineRows.Err(); err != nil {
+		return nil, closeRows(routineRows, "iterating routines", err)
+	}
+	if err := routineRows.Close(); err != nil {
+		return nil, fmt.Errorf("closing routines: %w", err)
+	}
+	return extras, nil
 }
 
 func (s *Service) Execute(ctx context.Context, statement string) (result driver.Result, err error) {

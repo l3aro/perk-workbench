@@ -2704,3 +2704,95 @@ func TestBrowseTableMenuSwitchesTable(t *testing.T) {
 	}
 	v.finishBrowse(<-v.browseDone)
 }
+
+func TestRunQueryUsesEditorSelection(t *testing.T) {
+	ctx := context.Background()
+	statements := make(chan string, 1)
+	v := newViewer(Snapshot{})
+	defer v.stop()
+	v.draft = []rune("SELECT 1; SELECT 2;")
+	v.selecting = true
+	v.anchor = 0
+	v.cursor = len("SELECT 1;")
+	v.start(ctx, func(_ context.Context, statement string, _ bool) (Snapshot, error) {
+		statements <- statement
+		return Snapshot{}, nil
+	}, false)
+	if got := <-statements; got != "SELECT 1;" {
+		t.Fatalf("executed statement = %q, want editor selection", got)
+	}
+}
+
+func TestSchemaDefinitionAndLineageDetails(t *testing.T) {
+	v := newViewer(Snapshot{
+		Schema: []SchemaItem{
+			{Name: "orders", Kind: "table"},
+			{Name: "order_totals", Kind: "view", Definition: "CREATE VIEW order_totals AS SELECT id FROM orders"},
+			{Name: "audit_trigger", Kind: "trigger", Definition: "CREATE TRIGGER audit_trigger AFTER INSERT ON orders FOR EACH ROW SELECT 1"},
+		},
+		Lineage: func(item SchemaItem) (string, error) {
+			return "view order_totals ← columns: id", nil
+		},
+	})
+	defer v.stop()
+	// v on a view shows its definition; Enter on a non-inspectable trigger
+	// opens the same overlay.
+	v.focus, v.schemaRow = 1, 1
+	v.input(context.Background(), nil, tern.Key{Name: "v"})
+	if v.cellDetail == nil || v.cellDetail.heading != "Definition" || !strings.Contains(v.cellDetail.value, "CREATE VIEW") {
+		t.Fatalf("definition overlay = %#v", v.cellDetail)
+	}
+	v.cellDetail = nil
+	v.input(context.Background(), nil, tern.Key{Name: "escape"})
+	v.focus, v.schemaRow = 1, 2
+	v.input(context.Background(), nil, tern.Key{Name: "enter"})
+	if v.cellDetail == nil || !strings.Contains(v.cellDetail.value, "CREATE TRIGGER") {
+		t.Fatalf("trigger definition overlay = %#v", v.cellDetail)
+	}
+	v.cellDetail = nil
+	v.input(context.Background(), nil, tern.Key{Name: "escape"})
+	v.schemaRow = 0
+	// Lineage palette action shows the local report for the selected table.
+	ok, stop := v.runPaletteAction(context.Background(), nil, "schema-lineage")
+	if !ok || stop || v.cellDetail == nil || v.cellDetail.heading != "Lineage" || !strings.Contains(v.cellDetail.value, "order_totals") {
+		t.Fatalf("lineage action ok=%v stop=%v detail=%#v", ok, stop, v.cellDetail)
+	}
+}
+
+func TestResultSetCopyDetail(t *testing.T) {
+	one, two := "1", "Alice"
+	v := newViewer(Snapshot{Columns: []string{"id", "name"}, Rows: [][]string{{"1", "Alice"}}, RawRows: [][]*string{{&one, &two}}})
+	defer v.stop()
+	if ok, _ := v.runPaletteAction(context.Background(), nil, "copy-resultset"); !ok {
+		t.Fatal("copy-resultset action did not run")
+	}
+	if v.cellDetail == nil || v.cellDetail.heading != "Result set (TSV)" || !strings.HasPrefix(v.cellDetail.value, "id\tname\n1\tAlice") {
+		t.Fatalf("result set detail = %#v", v.cellDetail)
+	}
+}
+
+func TestDataFormSubmitsRequest(t *testing.T) {
+	var got DataActionRequest
+	v := newViewer(Snapshot{
+		Columns: []string{"id"}, Rows: [][]string{{"1"}},
+		DataAction: func(_ context.Context, request DataActionRequest) (string, error) {
+			got = request
+			return "Exported 1 rows", nil
+		},
+	})
+	defer v.stop()
+	v.openDataForm("export")
+	if v.dataForm == nil {
+		t.Fatal("data form did not open")
+	}
+	v.dataForm.value = "/tmp/out.json"
+	if changed := v.dataFormInput(context.Background(), tern.Key{Name: "enter"}); !changed {
+		t.Fatal("enter did not submit")
+	}
+	if v.dataForm != nil || v.message != "Exported 1 rows" {
+		t.Fatalf("form=%#v message=%q", v.dataForm, v.message)
+	}
+	if got.Action != "export" || got.Path != "/tmp/out.json" || got.Format != "json" {
+		t.Fatalf("request = %#v", got)
+	}
+}

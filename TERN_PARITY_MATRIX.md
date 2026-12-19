@@ -134,3 +134,17 @@ Tài liệu này đối chiếu action thực tế từ command registry / featu
 2. AI settings CRUD live mới xác nhận mở overlay, tabs, bảng, form add provider, secret reveal; chưa tự động hóa đầy đủ add/edit/delete/save trên Tern.
 3. IME thật, screen reader thật, TTY cleanup và resize toàn bộ ma trận cần môi trường/thiết bị.
 4. CLI cancel/confirm/read-only/plugin failure đã có test package; chưa click-through lại từng tổ hợp driver × terminal thường trong đợt này.
+
+## 11. Data transfer, SQL files, SSH, schema insight
+
+| Action | Native Tern | Phím / palette | Ghi chú / bằng chứng |
+|---|---|---|---|
+| Export result set ra CSV/TSV/JSON | Palette `Export query result to file` | Palette `export result` / `Ctrl+X` | Host `ternDataAction` export; test `tern_data_test.go`. TUI có hộp thoại xác nhận ghi đè; Tern báo lỗi nếu không ghi được. |
+| Copy toàn bộ result set | Palette `Copy result set` mở TSV + nút Copy | `Ctrl+Y` / palette `copy result set` | Test `TestResultSetCopyDetail`, `TestCopyCurrentResultSetCopiesTSV`. |
+| Import file (CSV/TSV/JSON, row hoặc document) | Palette `Import data from file` | Palette `import file` / `Alt+I` (Browse) | Host `ternDataAction` import; test `TestTernDataActionImport`, `TestImportFormImportsCSVIntoSqliteTable`. Read-only bị chặn. |
+| Chạy file `.sql` | Palette `Run SQL file` | Palette `run SQL file` / `Alt+O` | Host chạy tuần tự, dừng ở lỗi đầu; test `TestTernDataActionRunSQLFile`, `TestSQLFileRunsStatementsInOrderAndStopsOnError`, splitter `internal/sql`. |
+| Chạy đoạn SQL được chọn | Native selection | Shift+Arrow/Home/End hoặc `Ctrl+A`, rồi F5/Ctrl+Enter | Test `TestRunQueryUsesEditorSelection`, `TestQueryTextareaShiftSelectionAndDelete`, `TestExecuteQueryRunsOnlySelection`. |
+| SSH tunnel cho MySQL/PostgreSQL | Trường SSH trong connection form | Trường SSH trong connection form | `internal/sshunnel` (end-to-end test với SSH server nội bộ), `TestTunnelPlanRewritesTargetToLoopback`, `TestUpdateOpenClosesSupersededAndFailedTunnels`. Chưa live SSH server ngoài. |
+| Schema objects ngoài table (view/trigger/routine/sequence + định nghĩa) | `v`/Enter với object không browse được; palette `Show definition` | `v` / palette `definition`; Enter với trigger/routine/sequence | Drivers SQLite/MySQL/PostgreSQL; test `TestListSchemaIncludesTriggersAndViewDefinitions`, `TestSchemaDefinitionViewerAndLineage`, `TestSchemaDefinitionAndLineageDetails`; đã smoke MySQL/PostgreSQL thật. |
+| Schema diff | Palette `Schema diff` (nhập tên profile) | Palette `schema diff` | `internal/schemadiff`; test `TestTernDataAction`/`TestSchemaDiffDoneDisplaysReport`, `TestBuildSchemaSnapshot...` (Tern chưa có test riêng). |
+| Lineage | Palette `Column lineage` (mức bảng) | Palette `column lineage` (bảng/cột đang chọn ở tab Columns) | `internal/lineage`; test package + `TestSchemaDefinitionViewerAndLineage`, `TestSchemaDefinitionAndLineageDetails`. |

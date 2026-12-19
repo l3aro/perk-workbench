@@ -86,7 +86,8 @@ func (m Model) applyBrowseEvent(event browse.Event, cmd tea.Cmd) (tea.Model, tea
 		}
 		return m, tea.Batch(cmd, m.loadSchema())
 	case browse.ObjectOpenRequested:
-		return m, m.selectScopeObject(e.Object)
+		cmd := m.selectScopeObject(e.Object)
+		return m, cmd
 	case browse.ObjectContextMenuRequested:
 		// Place the menu on the cursor row at the workspace pane's left
 		// edge, mirroring the browse row menu's geometry.

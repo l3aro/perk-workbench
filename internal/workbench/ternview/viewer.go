@@ -116,8 +116,14 @@ type Snapshot struct {
 	SaveAISettings    func(context.Context, AISettings) error
 	Connection        *ConnectionSnapshot
 	ConnectionRequest func(context.Context, ConnectionRequest)
-	Plugin            *PluginSnapshot
-	PluginRequest     func(context.Context, PluginRequest)
+	// Lineage returns a plain-text dependency report for one schema object.
+	// It runs locally against the loaded schema metadata.
+	Lineage func(SchemaItem) (string, error)
+	// DataAction runs one confirmable data operation initiated from the
+	// native UI (export/import files, SQL scripts, schema diff).
+	DataAction    DataActionFunc
+	Plugin        *PluginSnapshot
+	PluginRequest func(context.Context, PluginRequest)
 }
 
 // NotificationEntry is one captured notification from the authoritative model.
@@ -138,7 +144,27 @@ type QueryLogEntry struct {
 }
 
 // SchemaItem is one entry in the schema list.
-type SchemaItem struct{ Name, Database, Kind string }
+type SchemaItem struct{ Name, Database, Kind, Definition string }
+
+// DataActionRequest is one native data operation request.
+type DataActionRequest struct {
+	Action   string // export, import, run-sql, schema-diff
+	Path     string
+	Format   string
+	Profile  string
+	Table    string
+	Database string
+	Kind     string
+}
+
+// DataActionFunc executes one data operation and returns a status line.
+type DataActionFunc func(context.Context, DataActionRequest) (string, error)
+
+// nativeDataForm is the single-field prompt used by native data actions.
+type nativeDataForm struct {
+	action, title, label, placeholder, meta string
+	value, table, database, kind, err       string
+}
 
 // SchemaColumn describes a column or field in an inspected schema item.
 type SchemaColumn struct {
@@ -266,10 +292,12 @@ type queryResult struct {
 }
 type queryFunc func(context.Context, string, bool) (Snapshot, error)
 
-// cellDetail is the full, untruncated value of one selected result cell.
+// cellDetail is the full, untruncated value of one selected result cell or
+// another read-only text detail (definition, lineage, result-set copy).
 type cellDetail struct {
-	title string
-	value string
+	heading string
+	title   string
+	value   string
 }
 
 type externalEditResult struct {
@@ -401,6 +429,7 @@ type viewer struct {
 	message                  string
 	cancel                   context.CancelFunc
 	cellDetail               *cellDetail
+	dataForm                 *nativeDataForm
 	logDetail                *QueryLogEntry
 	externalEditor           chan externalEditResult
 	paletteOpen              bool
@@ -1632,6 +1661,51 @@ func detailCellValue(snapshot Snapshot, row, col int) string {
 }
 
 // openCellDetail opens the full-value overlay for the selected grid cell.
+// openTextDetail shows a read-only text overlay with a Copy button.
+func (v *viewer) openTextDetail(heading, title, value string) {
+	v.cellDetail = &cellDetail{heading: heading, title: title, value: value}
+	v.focus = 6
+}
+
+// openDefinitionDetail shows the stored SQL source of a schema object.
+func (v *viewer) openDefinitionDetail(item SchemaItem) bool {
+	if strings.TrimSpace(item.Definition) == "" {
+		return false
+	}
+	v.openTextDetail("Definition", item.Kind+" "+item.Name, item.Definition)
+	return true
+}
+
+// resultSetTSV encodes the visible result grid (or browse page) as TSV for
+// copying through the shared read-only detail overlay.
+func (v *viewer) resultSetTSV() (title, value string, ok bool) {
+	columns, rows := v.snapshot.Columns, v.snapshot.RawRows
+	if v.browseView {
+		columns = v.browseColumns
+		rows = v.browseSnapshot.RawRows
+	}
+	if len(columns) == 0 || len(rows) == 0 {
+		return "", "", false
+	}
+	var builder strings.Builder
+	builder.WriteString(strings.Join(columns, "\t"))
+	builder.WriteByte('\n')
+	for _, row := range rows {
+		for i, cell := range row {
+			if i > 0 {
+				builder.WriteByte('\t')
+			}
+			if cell == nil {
+				continue
+			}
+			value := strings.NewReplacer("\t", " ", "\n", " ", "\r", " ").Replace(*cell)
+			builder.WriteString(value)
+		}
+		builder.WriteByte('\n')
+	}
+	return strings.Join(columns, ", "), builder.String(), true
+}
+
 func (v *viewer) openCellDetail() bool {
 	if v.browseView {
 		if v.browseRow < 0 || v.browseRow >= len(v.browseSnapshot.Rows) || v.browseCol < 0 || v.browseCol >= len(v.browseColumns) {
@@ -1935,6 +2009,8 @@ func (v *viewer) workspaceLayer() tern.Element {
 		overlay = v.aiSettingsOverlay()
 	case v.completionOpen:
 		overlay = v.completionOverlay()
+	case v.dataForm != nil:
+		overlay = v.dataFormOverlay()
 	case v.schemaChoice != nil:
 		overlay = v.schemaChoiceOverlay()
 	case v.schemaForm != nil && v.schemaForm.confirming:
@@ -1991,6 +2067,28 @@ func (v *viewer) paletteCommands() []paletteCommand {
 	}
 	if v.inspect != nil {
 		commands = append(commands, paletteCommand{"Inspect structure", "selected object", "inspect"})
+	}
+	if item, ok := v.selectedSchemaItem(); ok && strings.TrimSpace(item.Definition) != "" {
+		commands = append(commands, paletteCommand{"Show definition", item.Kind, "schema-definition"})
+	}
+	if v.snapshot.Lineage != nil {
+		if item, ok := v.selectedSchemaItem(); ok && strings.EqualFold(item.Kind, "table") {
+			commands = append(commands, paletteCommand{"Column lineage", item.Name, "schema-lineage"})
+		}
+	}
+	if len(v.snapshot.Columns) > 0 && len(v.snapshot.Rows) > 0 {
+		commands = append(commands, paletteCommand{"Copy result set", "TSV", "copy-resultset"})
+	}
+	if v.snapshot.DataAction != nil {
+		if !v.browseView && len(v.snapshot.Columns) > 0 && len(v.snapshot.Rows) > 0 {
+			commands = append(commands, paletteCommand{"Export query result to file", "csv/tsv/json", "data-export"})
+		}
+		if item, ok := v.selectedSchemaItem(); ok && (strings.EqualFold(item.Kind, "table") || strings.EqualFold(item.Kind, "collection")) && !v.snapshot.ReadOnly {
+			commands = append(commands, paletteCommand{"Import data from file", item.Name, "data-import"})
+		}
+		commands = append(commands,
+			paletteCommand{"Run SQL file", ".sql", "data-run-sql"},
+			paletteCommand{"Schema diff", "profile name", "data-schema-diff"})
 	}
 	if item, ok := v.selectedSchemaItem(); ok && v.schemaEditing() {
 		kind := strings.ToLower(item.Kind)
@@ -3038,6 +3136,31 @@ func (v *viewer) runPaletteAction(ctx context.Context, query queryFunc, action s
 		v.toggleFullscreen()
 	case "view-cell":
 		v.openCellDetail()
+	case "schema-definition":
+		if item, ok := v.selectedSchemaItem(); ok {
+			v.openDefinitionDetail(item)
+		}
+	case "schema-lineage":
+		if item, ok := v.selectedSchemaItem(); ok && v.snapshot.Lineage != nil {
+			text, err := v.snapshot.Lineage(item)
+			if err != nil {
+				v.message = err.Error()
+			} else {
+				v.openTextDetail("Lineage", item.Name, text)
+			}
+		}
+	case "copy-resultset":
+		if title, value, ok := v.resultSetTSV(); ok {
+			v.openTextDetail("Result set (TSV)", title, value)
+		}
+	case "data-export":
+		v.openDataForm("export")
+	case "data-import":
+		v.openDataForm("import")
+	case "data-run-sql":
+		v.openDataForm("run-sql")
+	case "data-schema-diff":
+		v.openDataForm("schema-diff")
 	case "log-detail":
 		v.openLogDetail()
 	case "log-load":
@@ -3184,9 +3307,13 @@ func (v *viewer) runPaletteAction(ctx context.Context, query queryFunc, action s
 // cellDetailOverlay shows a result cell's full value with a copy control.
 func (v *viewer) cellDetailOverlay() tern.Element {
 	d := v.cellDetail
+	heading := d.heading
+	if heading == "" {
+		heading = "Cell value"
+	}
 	value := ui.Editor{
 		Common:   ui.Common{Key: "value"},
-		Field:    ui.Field{Text: d.value, Readonly: true, Variant: ui.InputWell, Buttons: []ui.FieldButton{{Act: "copy", Text: "Copy", Icon: ui.IconCopy, Title: "Copy cell value"}}},
+		Field:    ui.Field{Text: d.value, Readonly: true, Variant: ui.InputWell, Buttons: []ui.FieldButton{{Act: "copy", Text: "Copy", Icon: ui.IconCopy, Title: "Copy value"}}},
 		MaxLines: 12,
 	}
 	foot := ui.Row{
@@ -3201,7 +3328,7 @@ func (v *viewer) cellDetailOverlay() tern.Element {
 		Modal:    true,
 		Size:     ui.SizeMD,
 		Icon:     ui.IconFile,
-		Head:     ui.T("Cell value"),
+		Head:     ui.T(heading),
 		Meta:     ui.T(d.title),
 		Foot:     foot,
 		Children: tern.Nodes{value},
@@ -5185,6 +5312,11 @@ func resultCell(snapshot Snapshot, row, col int) string {
 
 func (v *viewer) start(ctx context.Context, query queryFunc, confirmed bool) {
 	statement := string(v.draft)
+	if from, to := v.selection(); from < to {
+		// A highlighted editor range runs on its own, matching the TUI's
+		// "run selection" behavior; an empty selection runs the whole draft.
+		statement = string(v.draft[from:to])
+	}
 	if confirmed {
 		statement = v.confirm
 	}
@@ -6547,6 +6679,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			return true, false
 		}
 	}
+	if v.dataForm != nil {
+		return v.dataFormInput(ctx, input), false
+	}
 	if v.schemaChoice != nil {
 		return v.schemaChoiceInput(input), false
 	}
@@ -7069,11 +7204,19 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				return true, false
 			}
 			return v.startBrowse(ctx), false
+		case e.Is("v") && v.focus == 1 && !v.results && !v.logView:
+			if item, ok := v.selectedSchemaItem(); ok && v.openDefinitionDetail(item) {
+				return true, false
+			}
+			return false, false
 		case e.Is("enter") && v.focus == 1 && !v.results && !v.logView:
 			if item, ok := v.selectedSchemaItem(); ok && v.canSwitchDatabase(item) {
 				return v.requestDatabaseSwitch(ctx, item.Name), false
 			}
 			if v.toggleSchemaGroup() {
+				return true, false
+			}
+			if item, ok := v.selectedSchemaItem(); ok && !inspectable(item) && v.openDefinitionDetail(item) {
 				return true, false
 			}
 			return v.startInspect(ctx), false
@@ -8196,5 +8339,154 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 			}
 		}
 		syncToastTimer()
+	}
+}
+
+// openDataForm shows the native single-field prompt for one data action.
+func (v *viewer) openDataForm(action string) {
+	if v.snapshot.DataAction == nil {
+		return
+	}
+	form := &nativeDataForm{action: action}
+	switch action {
+	case "export":
+		form.title, form.label, form.placeholder = "Export query result", "File path", "export.csv"
+		form.meta = "Format from extension: .csv, .tsv, .json"
+	case "import":
+		item, ok := v.selectedSchemaItem()
+		if !ok {
+			v.message = "Select a table or collection first"
+			return
+		}
+		form.title, form.label, form.placeholder = "Import into "+item.Name, "File path", "import.csv"
+		form.meta = "CSV, TSV, or JSON rows; target " + item.Name
+		form.table, form.database, form.kind = item.Name, item.Database, item.Kind
+	case "run-sql":
+		form.title, form.label, form.placeholder = "Run SQL file", "SQL file", "schema.sql"
+		form.meta = "Statements run in order; the script stops on the first error"
+	case "schema-diff":
+		form.title, form.label, form.placeholder = "Schema diff", "Other profile name", "staging"
+		form.meta = "Compare the active schema with a saved connection profile"
+	default:
+		return
+	}
+	v.dataForm = form
+}
+
+func (v *viewer) dataFormOverlay() tern.Element {
+	form := v.dataForm
+	text := []rune(form.value)
+	offset := len(utf16.Encode(text))
+	body := tern.Nodes{
+		ui.Text{Spans: []ui.Span{{T: form.label, S: "muted"}}},
+		ui.Input{Common: ui.Common{Key: "input", Aria: form.label}, Field: ui.Field{Text: form.value, Cursor: &offset, Placeholder: ui.T(form.placeholder), Variant: ui.InputField}},
+	}
+	if form.err != "" {
+		body = append(body, ui.Text{Spans: []ui.Span{{T: form.err, S: "error"}}})
+	}
+	return ui.Overlay{
+		Common: ui.Common{Key: "data-form"},
+		Modal:  true,
+		Size:   ui.SizeSM,
+		Icon:   ui.IconFile,
+		Head:   ui.T(form.title),
+		Meta:   ui.T(form.meta),
+		Foot: ui.Row{Common: ui.Common{Key: "foot"}, Gap: ui.GapSM, Justify: ui.JustifyEnd, Children: tern.Nodes{
+			ui.Button{Common: ui.Common{Key: "cancel"}, Text: "Cancel", Variant: ui.ButtonQuiet, Keys: []string{"escape"}},
+			ui.Button{Common: ui.Common{Key: "run"}, Text: "Run", Variant: ui.ButtonPrimary, Keys: []string{"enter"}},
+		}},
+		Children: body,
+	}
+}
+
+func (v *viewer) dataFormInput(ctx context.Context, input tern.Input) bool {
+	form := v.dataForm
+	if form == nil {
+		return false
+	}
+	switch e := input.(type) {
+	case tern.Key:
+		switch {
+		case e.Is("escape"):
+			v.dataForm = nil
+			return true
+		case e.Is("enter"):
+			v.submitDataForm(ctx)
+			return true
+		case e.Name == "paste" || (e.Text != "" && !e.Ctrl && !e.Alt && !e.Meta):
+			value := []rune(form.value)
+			insert := []rune(strings.ReplaceAll(strings.ReplaceAll(e.Text, "\n", ""), "\r", ""))
+			form.value = string(append(append(append([]rune(nil), value...), insert...), []rune{}...))
+			form.err = ""
+			return true
+		}
+	case *tern.Edit:
+		if e.ID != "layer.data-form.input" {
+			return false
+		}
+		text := []rune(form.value)
+		if e.Len != len(utf16.Encode(text)) {
+			return false
+		}
+		from, okFrom := runeOffset(text, e.From)
+		to, okTo := runeOffset(text, e.To)
+		if !okFrom || !okTo || to < from {
+			return false
+		}
+		next := append(append(append([]rune(nil), text[:from]...), []rune(e.Text)...), text[to:]...)
+		form.value, form.err = string(next), ""
+		return true
+	case *tern.Action:
+		switch e.ID {
+		case "layer.data-form.foot.cancel":
+			v.dataForm = nil
+			return true
+		case "layer.data-form.foot.run":
+			v.submitDataForm(ctx)
+			return true
+		}
+	}
+	return false
+}
+
+func (v *viewer) submitDataForm(ctx context.Context) {
+	form := v.dataForm
+	if form == nil || v.snapshot.DataAction == nil {
+		return
+	}
+	value := strings.TrimSpace(form.value)
+	if value == "" {
+		form.err = "A value is required"
+		return
+	}
+	request := DataActionRequest{Action: form.action, Table: form.table, Database: form.database, Kind: form.kind}
+	switch form.action {
+	case "schema-diff":
+		request.Profile = value
+	default:
+		request.Path = value
+		request.Format = formatFromPath(value)
+	}
+	text, err := v.snapshot.DataAction(ctx, request)
+	if err != nil {
+		form.err = err.Error()
+		return
+	}
+	v.dataForm = nil
+	if text != "" {
+		v.message = text
+	}
+}
+
+// formatFromPath guesses the data format from the file extension.
+func formatFromPath(path string) string {
+	lower := strings.ToLower(path)
+	switch {
+	case strings.HasSuffix(lower, ".json"):
+		return "json"
+	case strings.HasSuffix(lower, ".tsv"), strings.HasSuffix(lower, ".tab"):
+		return "tsv"
+	default:
+		return "csv"
 	}
 }

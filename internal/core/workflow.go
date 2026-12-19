@@ -110,17 +110,46 @@ func New(target string) Workflow {
 
 func (w *Workflow) StartQuery(ctx context.Context, statement string) (Query, bool) {
 	statement = strings.TrimSpace(statement)
-	if statement == "" || w.running || w.Database == nil {
+	if statement == "" {
 		return Query{}, false
+	}
+	requestID, queryContext, service, ok := w.startExecution(ctx, "running query")
+	if !ok {
+		return Query{}, false
+	}
+	return Query{RequestID: requestID, Context: queryContext, Service: service, Statement: statement}, true
+}
+
+// Script is one asynchronous multi-statement execution (a SQL file). It
+// shares the single-running-query lifecycle, cancellation, and quit
+// handshake with StartQuery.
+type Script struct {
+	RequestID uint64
+	Context   context.Context
+	Service   sharedsql.Service
+}
+
+// StartScript claims the single query-execution slot for a script run.
+func (w *Workflow) StartScript(ctx context.Context) (Script, bool) {
+	requestID, queryContext, service, ok := w.startExecution(ctx, "running SQL file")
+	if !ok {
+		return Script{}, false
+	}
+	return Script{RequestID: requestID, Context: queryContext, Service: service}, true
+}
+
+func (w *Workflow) startExecution(ctx context.Context, status string) (uint64, context.Context, sharedsql.Service, bool) {
+	if w.running || w.Database == nil {
+		return 0, nil, nil, false
 	}
 	w.requestID++
 	w.activeRequestID = w.requestID
 	w.running, w.cancelRequested = true, false
 	queryContext, cancel := context.WithCancel(ctx)
 	w.cancel = cancel
-	w.Status = "running query"
+	w.Status = status
 	w.statusRevision++
-	return Query{RequestID: w.activeRequestID, Context: queryContext, Service: w.Database, Statement: statement}, true
+	return w.activeRequestID, queryContext, w.Database, true
 }
 
 func (w *Workflow) Running() bool { return w.running }

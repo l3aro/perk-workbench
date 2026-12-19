@@ -96,8 +96,49 @@ func TestListSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListSchema() error = %v", err)
 	}
-	want := []SchemaObject{{Database: "main", Type: "database", Name: "main"}, {Database: "main", Type: "table", Name: "alpha"}, {Database: "main", Type: "table", Name: "zebra"}, {Database: "main", Type: "view", Name: "visible"}}
+	want := []SchemaObject{
+		{Database: "main", Type: "database", Name: "main"},
+		{Database: "main", Type: "table", Name: "alpha"},
+		{Database: "main", Type: "table", Name: "zebra"},
+		{Database: "main", Type: "view", Name: "visible", Definition: "CREATE VIEW visible AS SELECT id FROM alpha"},
+	}
 	if !schemaEqual(objects, want) {
 		t.Fatalf("ListSchema() = %#v, want %#v", objects, want)
+	}
+}
+
+func TestListSchemaIncludesTriggersAndViewDefinitions(t *testing.T) {
+	service := newMemoryService(t)
+	for _, statement := range []string{
+		"CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)",
+		"CREATE VIEW named_items AS SELECT name FROM items",
+	} {
+		if _, err := service.Execute(context.Background(), statement); err != nil {
+			t.Fatalf("setup Execute(%q) error = %v", statement, err)
+		}
+	}
+	// The shared statement validator rejects triggers; seed one directly so
+	// the schema listing path can be verified against real SQLite metadata.
+	if _, err := service.db.ExecContext(context.Background(), "CREATE TRIGGER items_audit AFTER INSERT ON items BEGIN SELECT 1; END"); err != nil {
+		t.Fatalf("setup trigger error = %v", err)
+	}
+	objects, err := service.ListSchema(context.Background())
+	if err != nil {
+		t.Fatalf("ListSchema() error = %v", err)
+	}
+	var view, trigger *SchemaObject
+	for i := range objects {
+		switch objects[i].Name {
+		case "named_items":
+			view = &objects[i]
+		case "items_audit":
+			trigger = &objects[i]
+		}
+	}
+	if view == nil || view.Type != "view" || view.Definition != "CREATE VIEW named_items AS SELECT name FROM items" {
+		t.Fatalf("view = %+v, want definition", view)
+	}
+	if trigger == nil || trigger.Type != "trigger" || trigger.Definition != "CREATE TRIGGER items_audit AFTER INSERT ON items BEGIN SELECT 1; END" {
+		t.Fatalf("trigger = %+v, want definition", trigger)
 	}
 }

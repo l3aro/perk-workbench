@@ -40,7 +40,7 @@ type queryCanceledMsg struct {
 }
 
 func (m Model) startQuery() (tea.Model, tea.Cmd) {
-	return m.startQueryStatement(m.queryLog.editor.value, false)
+	return m.startQueryStatement(m.queryLog.editor.selectedOrValue(), false)
 }
 
 // startQueryStatement runs a statement asynchronously; reloadSchema requests

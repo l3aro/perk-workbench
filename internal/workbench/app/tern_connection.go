@@ -198,6 +198,10 @@ func (m Model) nativeConnectionConflict() bool {
 
 func (m Model) nativeConnectionInsecureRemote() bool {
 	v := m.connection.component.Form.Values
+	if strings.TrimSpace(v.Extras[connection.FieldSSHHost]) != "" {
+		// The SSH tunnel already encrypts the transport to the server.
+		return false
+	}
 	switch v.Driver {
 	case connection.DriverMySQL:
 		if v.MySQLTLS == connection.MySQLTLSVerify || v.MySQLTLS == connection.MySQLTLSSkipVerify {
@@ -376,6 +380,12 @@ func (m Model) ternConnectionRequest(message ternConnectionRequestMsg) (tea.Mode
 		s.connectionNextReadOnly = m.readOnlyForced || m.connection.component.Form.Values.ReadOnly
 		m.connectionPlugin = m.connection.component.Form.Values.Plugin
 		target := m.connection.component.ConnectionTarget()
+		plan, planErr := m.tunnelPlanForForm()
+		if planErr != nil {
+			s.connectionAccepted = false
+			s.connectionMessage = safeText(planErr.Error())
+			return m, nil
+		}
 		m.openTag++
 		if m.Database != nil {
 			m.reconnectPending = true
@@ -388,12 +398,13 @@ func (m Model) ternConnectionRequest(message ternConnectionRequestMsg) (tea.Mode
 		s.connectionCancel = cancel
 		tag, pluginID, reconnect := m.openTag, m.connectionPlugin, m.Database != nil
 		runtime := m.ternRuntime
+		openDatabase := m.openDatabase
 		return m, func() tea.Msg {
 			if !runtime.beginConnectionOpen() {
 				return databaseOpenedMsg{pluginID: pluginID, requested: target, err: context.Canceled, reconnect: reconnect, openTag: tag}
 			}
 			defer runtime.openWorkers.Done()
-			opened, err := m.openDatabase(ctx, pluginID, target)
+			opened, tunnel, err := openWithTunnelPlan(ctx, openDatabase, pluginID, target, plan)
 			if ctx.Err() != nil {
 				err = ctx.Err()
 			}
@@ -404,11 +415,17 @@ func (m Model) ternConnectionRequest(message ternConnectionRequestMsg) (tea.Mode
 					err = context.Canceled
 				}
 			}
-			if err != nil && opened.Service != nil {
-				_ = opened.Service.Close()
-				opened.Service = nil
+			if err != nil {
+				if opened.Service != nil {
+					_ = opened.Service.Close()
+					opened.Service = nil
+				}
+				if tunnel != nil {
+					tunnel.Close()
+					tunnel = nil
+				}
 			}
-			return databaseOpenedMsg{pluginID: pluginID, requested: target, target: opened.Target, service: opened.Service, info: opened.Info, objects: opened.Objects, queryLanguage: opened.QueryLanguage, workspace: opened.Workspace, err: err, reconnect: reconnect, openTag: tag, nativeOpen: pending}
+			return databaseOpenedMsg{pluginID: pluginID, requested: target, target: opened.Target, service: opened.Service, info: opened.Info, objects: opened.Objects, queryLanguage: opened.QueryLanguage, workspace: opened.Workspace, err: err, reconnect: reconnect, openTag: tag, nativeOpen: pending, tunnel: tunnel}
 		}
 	case "save", "test":
 		m.ternApplyConnectionValues(r.Values)
@@ -441,18 +458,28 @@ func (m Model) ternConnectionRequest(message ternConnectionRequestMsg) (tea.Mode
 			}
 			return m, nil
 		}
+		plan, planErr := m.tunnelPlanForForm()
+		if planErr != nil {
+			s.connectionAccepted = false
+			s.connectionMessage = safeText(planErr.Error())
+			return m, nil
+		}
 		ctx, cancel := context.WithTimeout(message.ctx, 5*time.Second)
 		s.connectionCancel = cancel
 		s.connectionBusy = true
 		session, id, plugin := s.id, r.RequestID, m.connection.component.Form.Values.Plugin
 		runtime := m.ternRuntime
+		openDatabase := m.openDatabase
 		return m, func() tea.Msg {
 			defer cancel()
 			if !runtime.beginConnectionOpen() {
 				return ternConnectionTestResult{session: session, requestID: id, target: target, err: context.Canceled}
 			}
 			defer runtime.openWorkers.Done()
-			opened, err := m.openDatabase(ctx, plugin, target)
+			opened, tunnel, err := openWithTunnelPlan(ctx, openDatabase, plugin, target, plan)
+			if tunnel != nil {
+				tunnel.Close()
+			}
 			if opened.Service != nil {
 				err = errors.Join(err, opened.Service.Close())
 			}

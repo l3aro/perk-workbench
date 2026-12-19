@@ -37,7 +37,7 @@ func TestFactoryCapabilities_preservePostgreSQLContract(t *testing.T) {
 	for _, field := range capabilities.Form.Fields {
 		keys = append(keys, field.Key)
 	}
-	if want := []string{"host", "port", "username", "password", "database", "tls"}; !reflect.DeepEqual(keys, want) {
+	if want := []string{"host", "port", "username", "password", "database", "tls", "ssh_host", "ssh_port", "ssh_user", "ssh_password", "ssh_key"}; !reflect.DeepEqual(keys, want) {
 		t.Fatalf("form keys = %#v, want %#v", keys, want)
 	}
 	if got := capabilities.Form.Fields[5].Options; !reflect.DeepEqual(got, []driver.FormOption{

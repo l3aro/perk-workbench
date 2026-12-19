@@ -40,6 +40,15 @@ func (m Model) updateContextMenu(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.confirmSchemaDelete(menu.schema)
 		case "connect_database":
 			return m.reconnectDatabase(menu.database)
+		case "show_definition":
+			if object, ok := m.schemaObjectByRef(menu.database, menu.table); ok {
+				cmd := m.openDefinitionViewer(object)
+				return m, cmd
+			}
+		case "open_definition":
+			if object, ok := m.schemaObjectByRef(menu.database, menu.table); ok {
+				return m.openDefinitionInEditor(object)
+			}
 		case "delete_table":
 			m.confirmTableDelete(menu.database, menu.table)
 		case "edit_profile":
