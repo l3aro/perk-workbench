@@ -88,6 +88,7 @@ const (
 	methodWorkspaceView              = "perk/v1/workspace_view"
 	methodExplainOptions             = "perk/v1/explain_options"
 	methodExplainPlan                = "perk/v1/explain_plan"
+	methodQueryConfirmation          = "perk/v1/requires_query_confirmation"
 )
 
 // request is the host-to-plugin envelope; params is a marshaled DTO.

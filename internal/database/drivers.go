@@ -381,6 +381,9 @@ type Capabilities struct {
 	// Explain advertises the optional visual explain-plan provider. A
 	// non-nil capability means the session implements sql.ExplainProvider.
 	Explain *sharedsql.ExplainCapability `json:"explain,omitempty"`
+	// QueryConfirmation advertises that the plugin classifies its own
+	// statements for confirmation before execution.
+	QueryConfirmation bool `json:"query_confirmation,omitempty"`
 }
 
 // Shim is the in-process face of one plugin-backed driver: the

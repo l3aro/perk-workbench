@@ -276,8 +276,8 @@ func TestBrowseWriteRowEditSendsOnlyChanges(t *testing.T) {
 	if !v.browseWrite.Confirming {
 		t.Fatalf("row edit did not reach confirmation: %#v", v.browseWrite)
 	}
-	if summary := v.browseWriteSummary(); !strings.Contains(summary, `name = "two"`) || strings.Contains(summary, "id =") {
-		t.Fatalf("summary = %q", summary)
+	if preview := v.browseWritePreview(); !strings.Contains(preview, "UPDATE items\nSET name = 'two'") || !strings.Contains(preview, "WHERE id = 1") || strings.Contains(preview, "SET id =") {
+		t.Fatalf("preview = %q", preview)
 	}
 	v.input(ctx, nil, &tern.Action{ID: "layer.browse-confirm.foot.accept"})
 	result := <-v.browseWriteDone

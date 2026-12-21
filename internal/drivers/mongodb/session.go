@@ -11,6 +11,12 @@ type sessionService struct{ service *Service }
 func (s *sessionService) Execute(ctx context.Context, request driver.StatementRequest) (driver.Result, error) {
 	return s.service.Execute(ctx, request.Statement)
 }
+
+// RequiresQueryConfirmation forwards the driver's mutating-statement check.
+func (s *sessionService) RequiresQueryConfirmation(_ context.Context, request driver.StatementRequest) (bool, error) {
+	required, _ := s.service.RequiresQueryConfirmation(request.Statement)
+	return required, nil
+}
 func (s *sessionService) ExecuteReadOnly(ctx context.Context, request driver.StatementRequest) (driver.Result, error) {
 	return s.service.ExecuteReadOnly(ctx, request.Statement)
 }
@@ -119,3 +125,4 @@ var _ driver.SessionService = (*sessionService)(nil)
 var _ driver.DocumentWriter = (*sessionService)(nil)
 var _ driver.WorkspaceViewProvider = (*sessionService)(nil)
 var _ driver.ExplainProvider = (*sessionService)(nil)
+var _ driver.QueryConfirmationProvider = (*sessionService)(nil)

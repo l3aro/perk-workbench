@@ -1015,7 +1015,7 @@ func (m Model) ternRequest(request ternQueryRequestMsg) (tea.Model, tea.Cmd) {
 		err = errors.New("a query is already running")
 	case strings.TrimSpace(request.statement) == "":
 		err = errors.New("query is empty")
-	case !request.confirmed && requiresQueryConfirmation(request.statement):
+	case !request.confirmed && m.queryRequiresConfirmation(request.statement):
 		err = ternview.ErrConfirmationRequired
 	}
 	if err != nil {

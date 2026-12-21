@@ -60,6 +60,17 @@ var writeMethods = map[string]bool{
 	"createIndex": true,
 }
 
+// RequiresQueryConfirmation reports whether the mongosh statement mutates
+// data or schema and must be confirmed before execution. Statements that do
+// not parse need no confirmation so running them reports the syntax error.
+func (s *Service) RequiresQueryConfirmation(input string) (required bool, ok bool) {
+	st, err := parseStatement(input)
+	if err != nil {
+		return false, true
+	}
+	return writeMethods[st.method], true
+}
+
 func parseStatement(input string) (statement, error) {
 	text := strings.TrimSpace(input)
 	if text == "" {

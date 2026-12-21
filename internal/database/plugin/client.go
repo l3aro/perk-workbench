@@ -314,7 +314,7 @@ func pluginReadOnly(method string) bool {
 	switch method {
 	case methodInitialize, methodBuildTarget, methodExecuteReadOnly, methodValidate, methodListSchema,
 		methodTableInfo, methodListIndexes, methodListForeignKeys, methodListReferencingForeignKeys,
-		methodListForeignKeysAll, methodListIndexesAll, methodBrowseTable, methodWorkspaceView, methodExplainOptions:
+		methodListForeignKeysAll, methodListIndexesAll, methodBrowseTable, methodWorkspaceView, methodExplainOptions, methodQueryConfirmation:
 		return true
 	default:
 		return false

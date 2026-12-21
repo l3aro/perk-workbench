@@ -180,6 +180,9 @@ type Capabilities struct {
 	WriteCapabilities WriteCapabilities    `json:"write_capabilities"`
 	Workspace         *WorkspaceCapability `json:"workspace,omitempty"`
 	Explain           *ExplainCapability   `json:"explain,omitempty"`
+	// QueryConfirmation marks a driver whose statements are classified by
+	// the plugin before execution instead of by the host's SQL keywords.
+	QueryConfirmation bool `json:"query_confirmation,omitempty"`
 }
 type FormValues struct {
 	Host     string            `json:"host,omitempty"`
@@ -476,6 +479,13 @@ type WorkspaceViewProvider interface {
 type ExplainProvider interface {
 	ExplainOptions(context.Context, string) ([]ExplainMode, error)
 	Explain(context.Context, ExplainRequest) (ExplainPlan, error)
+}
+
+// QueryConfirmationProvider is the optional session handler for drivers that
+// advertise query_confirmation. It reports whether a statement modifies data
+// and needs confirmation before execution.
+type QueryConfirmationProvider interface {
+	RequiresQueryConfirmation(context.Context, StatementRequest) (bool, error)
 }
 type Factory interface {
 	Capabilities() Capabilities

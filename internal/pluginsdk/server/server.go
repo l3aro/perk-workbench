@@ -251,6 +251,8 @@ func (s *state) supported(method string) bool {
 		return s.hasCapability(func(c driver.Capabilities) bool { return c.Workspace != nil && len(c.Workspace.CustomViews) > 0 })
 	case "perk/v1/explain_options", "perk/v1/explain_plan":
 		return s.hasCapability(func(c driver.Capabilities) bool { return c.Explain != nil })
+	case "perk/v1/requires_query_confirmation":
+		return s.hasCapability(func(c driver.Capabilities) bool { return c.QueryConfirmation })
 	default:
 		return false
 	}
@@ -409,6 +411,10 @@ func validateService(c driver.Capabilities, service driver.SessionService) error
 	_, hasExplain := service.(driver.ExplainProvider)
 	if (c.Explain != nil) != hasExplain {
 		return errors.New("service explain handler does not match capabilities")
+	}
+	_, hasConfirmation := service.(driver.QueryConfirmationProvider)
+	if c.QueryConfirmation != hasConfirmation {
+		return errors.New("service query confirmation handler does not match capabilities")
 	}
 	return nil
 }
@@ -643,6 +649,16 @@ func (s *state) invokeSession(ctx context.Context, method string, raw json.RawMe
 				return nil, &driver.OperationError{Code: MethodNotFound, Kind: driver.KindUnsupported, Message: "method not found: explain not advertised"}
 			}
 			return out.Explain(ctx, v)
+		}
+	case "perk/v1/requires_query_confirmation":
+		var v driver.StatementRequest
+		err = json.Unmarshal(rest, &v)
+		if err == nil {
+			out, ok := service.(driver.QueryConfirmationProvider)
+			if !ok {
+				return nil, &driver.OperationError{Code: MethodNotFound, Kind: driver.KindUnsupported, Message: "method not found: query confirmation not advertised"}
+			}
+			return out.RequiresQueryConfirmation(ctx, v)
 		}
 	default:
 		return nil, &driver.OperationError{Code: MethodNotFound, Kind: driver.KindUnsupported, Message: "method not found: " + method}

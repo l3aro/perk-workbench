@@ -116,6 +116,36 @@ func TestParseStatement_valid(t *testing.T) {
 	}
 }
 
+func TestServiceRequiresQueryConfirmation(t *testing.T) {
+	var service Service
+	for _, test := range []struct {
+		statement string
+		want      bool
+	}{
+		{statement: "show collections"},
+		{statement: `db.restaurants.find({})`},
+		{statement: `db.restaurants.countDocuments({"borough":"Bronx"})`},
+		{statement: `db.restaurants.insertOne({"name":"x"})`, want: true},
+		{statement: `db.restaurants.insertMany([{"name":"x"}])`, want: true},
+		{statement: `db.restaurants.updateOne({}, {"$set":{"name":"x"}})`, want: true},
+		{statement: `db.restaurants.updateMany({}, {"$set":{"name":"x"}})`, want: true},
+		{statement: `db.restaurants.replaceOne({}, {"name":"x"})`, want: true},
+		{statement: `db.restaurants.deleteOne({})`, want: true},
+		{statement: `db.restaurants.deleteMany({})`, want: true},
+		{statement: `db.restaurants.drop()`, want: true},
+		{statement: `db.restaurants.createIndex({"borough":1})`, want: true},
+		{statement: `db.restaurants.deleteMany(`},
+		{statement: `db.restaurants.nope()`},
+	} {
+		t.Run(test.statement, func(t *testing.T) {
+			got, ok := service.RequiresQueryConfirmation(test.statement)
+			if !ok || got != test.want {
+				t.Fatalf("RequiresQueryConfirmation(%q) = %t, %t, want %t, true", test.statement, got, ok, test.want)
+			}
+		})
+	}
+}
+
 func TestParseStatement_invalid(t *testing.T) {
 	for _, input := range []string{
 		"",

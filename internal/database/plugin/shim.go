@@ -60,10 +60,11 @@ func (s *shim) Open(ctx context.Context, target string) (sharedsql.Service, erro
 		return nil, err
 	}
 	proxy := &sessionProxy{
-		client:    client,
-		loader:    s.loader,
-		sessionID: result.SessionID,
-		info:      result.Info,
+		client:            client,
+		loader:            s.loader,
+		sessionID:         result.SessionID,
+		info:              result.Info,
+		queryConfirmation: s.caps.QueryConfirmation,
 	}
 	s.loader.trackSession(proxy)
 	return wrapService(proxy, s.caps), nil
@@ -75,16 +76,17 @@ var _ sharedsql.Service = (*sessionProxy)(nil)
 // sql.Service method is forwarded over the wire with the caller's
 // context unchanged.
 type sessionProxy struct {
-	client    *Client
-	loader    *Loader
-	sessionID uint64
-	info      sharedsql.DatabaseInfo
-	closeOnce sync.Once
-	mu        sync.Mutex
-	closed    bool
-	nextCall  uint64
-	calls     map[uint64]context.CancelFunc
-	active    sync.WaitGroup
+	client            *Client
+	loader            *Loader
+	sessionID         uint64
+	info              sharedsql.DatabaseInfo
+	queryConfirmation bool
+	closeOnce         sync.Once
+	mu                sync.Mutex
+	closed            bool
+	nextCall          uint64
+	calls             map[uint64]context.CancelFunc
+	active            sync.WaitGroup
 }
 
 // Close prevents new operations, cancels and joins in-flight calls, then
@@ -275,6 +277,20 @@ func (p *sessionProxy) AddColumn(ctx context.Context, table string, def sharedsq
 	return p.call(ctx, methodAddColumn, addColumnParams{SessionID: p.sessionID, Table: table, Def: def}, &struct{}{})
 }
 
+// RequiresQueryConfirmation asks the plugin when it advertises the capability;
+// otherwise the service defers to the workbench's SQL keyword check.
+func (p *sessionProxy) RequiresQueryConfirmation(statement string) (required bool, ok bool) {
+	if !p.queryConfirmation {
+		return false, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), shortCallTimeout)
+	defer cancel()
+	if err := p.call(ctx, methodQueryConfirmation, statementParams{SessionID: p.sessionID, Statement: statement}, &required); err != nil {
+		return false, false
+	}
+	return required, true
+}
+
 func (p *sessionProxy) BrowseTable(ctx context.Context, table string, options sharedsql.BrowseOptions) (sharedsql.Result, error) {
 	var result sharedsql.Result
 	err := p.call(ctx, methodBrowseTable, browseParams{SessionID: p.sessionID, Table: table, Options: options}, &result)
@@ -356,20 +372,20 @@ func wrapService(proxy *sessionProxy, caps database.Capabilities) sharedsql.Serv
 	switch {
 	case row && document && workspace:
 		base = &workspaceDocumentRowWriter{documentRowWriter: &documentRowWriter{
-			rowWriter: &rowWriter{Service: proxy, proxy: proxy, caps: caps},
+			rowWriter: &rowWriter{Service: proxy, QueryConfirmationProvider: proxy, proxy: proxy, caps: caps},
 		}}
 	case row && document:
-		base = &documentRowWriter{rowWriter: &rowWriter{Service: proxy, proxy: proxy, caps: caps}}
+		base = &documentRowWriter{rowWriter: &rowWriter{Service: proxy, QueryConfirmationProvider: proxy, proxy: proxy, caps: caps}}
 	case row && workspace:
-		base = &workspaceRowWriter{rowWriter: &rowWriter{Service: proxy, proxy: proxy, caps: caps}}
+		base = &workspaceRowWriter{rowWriter: &rowWriter{Service: proxy, QueryConfirmationProvider: proxy, proxy: proxy, caps: caps}}
 	case row:
-		base = &rowWriter{Service: proxy, proxy: proxy, caps: caps}
+		base = &rowWriter{Service: proxy, QueryConfirmationProvider: proxy, proxy: proxy, caps: caps}
 	case document && workspace:
-		base = &workspaceDocumentWriter{documentWriter: &documentWriter{Service: proxy, proxy: proxy, caps: caps}}
+		base = &workspaceDocumentWriter{documentWriter: &documentWriter{Service: proxy, QueryConfirmationProvider: proxy, proxy: proxy, caps: caps}}
 	case document:
-		base = &documentWriter{Service: proxy, proxy: proxy, caps: caps}
+		base = &documentWriter{Service: proxy, QueryConfirmationProvider: proxy, proxy: proxy, caps: caps}
 	case workspace:
-		base = &workspaceViewer{Service: proxy, proxy: proxy}
+		base = &workspaceViewer{Service: proxy, QueryConfirmationProvider: proxy, proxy: proxy}
 	default:
 		base = proxy
 	}
@@ -393,7 +409,7 @@ func wrapService(proxy *sessionProxy, caps database.Capabilities) sharedsql.Serv
 	case *workspaceViewer:
 		return &explainWorkspaceViewer{workspaceViewer: value, explainMixin: mixin}
 	default:
-		return &explainOnly{Service: proxy, explainMixin: mixin}
+		return &explainOnly{Service: proxy, QueryConfirmationProvider: proxy, explainMixin: mixin}
 	}
 }
 
@@ -428,6 +444,7 @@ func (e *explainMixin) Explain(ctx context.Context, request sharedsql.ExplainReq
 
 type explainOnly struct {
 	sharedsql.Service
+	sharedsql.QueryConfirmationProvider
 	*explainMixin
 }
 type explainRowWriter struct {
@@ -472,6 +489,11 @@ var (
 )
 
 var (
+	_ sharedsql.QueryConfirmationProvider = (*sessionProxy)(nil)
+	_ sharedsql.QueryConfirmationProvider = (*rowWriter)(nil)
+	_ sharedsql.QueryConfirmationProvider = (*documentWriter)(nil)
+	_ sharedsql.QueryConfirmationProvider = (*workspaceViewer)(nil)
+	_ sharedsql.QueryConfirmationProvider = (*explainOnly)(nil)
 	_ sharedsql.Service                   = (*rowWriter)(nil)
 	_ sharedsql.RowWriter                 = (*rowWriter)(nil)
 	_ sharedsql.WriteCapabilitiesProvider = (*rowWriter)(nil)
@@ -510,6 +532,7 @@ var (
 // never silent.
 type workspaceViewer struct {
 	sharedsql.Service
+	sharedsql.QueryConfirmationProvider
 	proxy *sessionProxy
 }
 
@@ -558,6 +581,7 @@ func (w *workspaceDocumentRowWriter) WorkspaceView(ctx context.Context, request 
 // plugins.
 type rowWriter struct {
 	sharedsql.Service
+	sharedsql.QueryConfirmationProvider
 	proxy *sessionProxy
 	caps  database.Capabilities
 }
@@ -606,6 +630,7 @@ func (w *rowWriter) DeleteRow(ctx context.Context, table string, key []sharedsql
 // session for document-capable plugins.
 type documentWriter struct {
 	sharedsql.Service
+	sharedsql.QueryConfirmationProvider
 	proxy *sessionProxy
 	caps  database.Capabilities
 }

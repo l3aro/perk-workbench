@@ -2690,10 +2690,11 @@ func (v *viewer) documentConfirmOverlay() tern.Element {
 			Title:       "Delete document?",
 			Meta:        v.document.item.Name,
 			Icon:        ui.IconWarn,
-			Body:        []tern.Element{confirmCode(preview)},
+			Body:        []tern.Element{confirmJSON(preview)},
 			AcceptLabel: "Delete",
 			Danger:      true,
 			AcceptKey:   "enter",
+			Size:        ui.SizeMD,
 		}.overlay()
 	}
 	preview := string(request.Document.Data)
@@ -2705,9 +2706,10 @@ func (v *viewer) documentConfirmOverlay() tern.Element {
 		Title:       "Save document?",
 		Meta:        v.document.item.Name,
 		Icon:        ui.IconPen,
-		Body:        []tern.Element{confirmCode(preview)},
+		Body:        []tern.Element{confirmJSON(preview)},
 		AcceptLabel: "Save",
 		AcceptKey:   "ctrl+enter",
+		Size:        ui.SizeMD,
 	}.overlay()
 }
 
@@ -2871,10 +2873,11 @@ func (v *viewer) schemaConfirmOverlay() tern.Element {
 		Title:       "Run destructive schema change?",
 		Meta:        v.schemaForm.table.Name,
 		Icon:        ui.IconWarn,
-		Body:        []tern.Element{confirmCode(plan.display)},
+		Body:        []tern.Element{confirmSQL(plan.display)},
 		AcceptLabel: "Run",
 		Danger:      true,
 		AcceptKey:   "enter",
+		Size:        ui.SizeMD,
 	}.overlay()
 }
 
@@ -3378,7 +3381,8 @@ func (v *viewer) logDetailOverlay() tern.Element {
 		body = append(body, ui.Text{Spans: []ui.Span{{T: "Hint: ", S: "strong"}, {T: entry.Hint, S: "muted"}}})
 	}
 	if entry.SuggestedStatement != "" {
-		body = append(body, ui.Text{Spans: []ui.Span{{T: "Try: ", S: "strong"}, {T: entry.SuggestedStatement, S: "code"}}})
+		body = append(body, ui.Text{Spans: []ui.Span{{T: "Try:", S: "strong"}}})
+		body = append(body, v.confirmStatement(entry.SuggestedStatement))
 	}
 	actions := tern.Nodes{}
 	if entry.Replayable {
@@ -3404,10 +3408,11 @@ func (v *viewer) queryConfirmOverlay() tern.Element {
 		Key:         "query-confirm",
 		Title:       "Run statement?",
 		Icon:        ui.IconWarn,
-		Body:        []tern.Element{ui.Text{Spans: []ui.Span{{T: "This statement may modify data.", S: "muted"}}}, confirmCode(v.confirm)},
+		Body:        []tern.Element{ui.Text{Spans: []ui.Span{{T: "This statement may modify data.", S: "muted"}}}, v.confirmStatement(v.confirm)},
 		AcceptLabel: "Run",
 		Danger:      true,
 		AcceptKey:   "ctrl+enter",
+		Size:        ui.SizeMD,
 	}.overlay()
 }
 
@@ -3421,7 +3426,7 @@ func (v *viewer) browseConfirmOverlay() tern.Element {
 	case "delete":
 		title, icon, accept = "Delete row?", ui.IconTrash, "Delete row"
 	}
-	body := []tern.Element{confirmCode(v.browseWriteSummary())}
+	body := []tern.Element{confirmSQL(v.browseWritePreview())}
 	if state.Err != "" {
 		body = append(body, ui.Text{Spans: []ui.Span{{T: state.Err, S: "error"}}})
 	}
@@ -3434,6 +3439,7 @@ func (v *viewer) browseConfirmOverlay() tern.Element {
 		AcceptLabel: accept,
 		Danger:      state.Mode == "delete",
 		AcceptKey:   "enter",
+		Size:        ui.SizeMD,
 	}.overlay()
 }
 
@@ -3446,15 +3452,25 @@ func (v *viewer) chatConfirmOverlay() tern.Element {
 		Title:       "Approve database write?",
 		Meta:        approval.Target,
 		Icon:        ui.IconWarn,
-		Body:        []tern.Element{confirmCode(approval.Statement)},
+		Body:        []tern.Element{v.confirmStatement(approval.Statement)},
 		AcceptLabel: "Approve write",
 		Danger:      true,
+		Size:        ui.SizeMD,
 	}.overlay()
+}
+
+// confirmStatement renders one query statement with the connection's grammar.
+func (v *viewer) confirmStatement(text string) tern.Element {
+	lang := "sql"
+	if strings.EqualFold(v.snapshot.Product, "MongoDB") || strings.EqualFold(v.snapshot.EditorLabel, "Command") {
+		lang = "js"
+	}
+	return confirmCodeLang(text, lang)
 }
 
 // explainOverlay is the native explain-flavor picker.
 func (v *viewer) explainOverlay() tern.Element {
-	options := tern.Nodes{confirmCode(v.explainStatement)}
+	options := tern.Nodes{v.confirmStatement(v.explainStatement)}
 	for i, choice := range v.explainChoices {
 		variant := ui.ButtonQuiet
 		if i == v.explainChoice {
@@ -3472,7 +3488,7 @@ func (v *viewer) explainOverlay() tern.Element {
 	return ui.Overlay{
 		Common:   ui.Common{Key: "explain-picker"},
 		Modal:    true,
-		Size:     ui.SizeSM,
+		Size:     ui.SizeMD,
 		Icon:     ui.IconLightbulb,
 		Head:     ui.T("Explain query with"),
 		Foot:     foot,
@@ -4775,51 +4791,121 @@ func writeModeLabel(mode string) string {
 	}
 }
 
-// browseWriteSummary is the confirmation text for the open write.
-func (v *viewer) browseWriteSummary() string {
+// browseWritePreview renders the open row write as the display-only SQL
+// shown before confirmation; the driver owns the executed statement.
+func (v *viewer) browseWritePreview() string {
 	state := v.browseWrite
+	if state == nil {
+		return ""
+	}
+	table := v.writePreviewTable()
+	where := ""
+	if state.Mode != "insert" {
+		if key := v.browseRowKey(state.Row); len(key) > 0 {
+			conditions := make([]string, 0, len(key))
+			for _, column := range key {
+				conditions = append(conditions, v.writePreviewIdentifier(column.Name)+" = "+writePreviewValue(column.Value))
+			}
+			where = "\nWHERE " + strings.Join(conditions, " AND ")
+		}
+	}
 	switch state.Mode {
 	case "insert":
-		var parts []string
+		var columns, values []string
 		for i, column := range state.Columns {
-			switch {
-			case state.Defaults[i]:
-				continue
-			case state.Nulls[i]:
-				parts = append(parts, column.Name+" = NULL")
-			default:
-				parts = append(parts, column.Name+" = "+strconv.Quote(state.Values[i]))
-			}
-		}
-		if len(parts) == 0 {
-			return "Insert one row using engine defaults for every column?"
-		}
-		return "Insert one row with " + strings.Join(parts, ", ") + "?"
-	case "edit":
-		value := strconv.Quote(state.Values[0])
-		if state.Nulls[0] {
-			value = "NULL"
-		}
-		return fmt.Sprintf("Update row %d: %s = %s?", v.browseOffset+state.Row+1, state.Columns[0].Name, value)
-	case "row":
-		var parts []string
-		for i, column := range state.Columns {
-			if !state.dirty(i) {
+			if state.Defaults[i] {
 				continue
 			}
-			value := strconv.Quote(state.Values[i])
+			columns = append(columns, v.writePreviewIdentifier(column.Name))
+			value := sharedsql.Value{Kind: sharedsql.ValueString, String: state.Values[i]}
 			if state.Nulls[i] {
-				value = "NULL"
+				value = sharedsql.Value{Kind: sharedsql.ValueNull}
 			}
-			parts = append(parts, column.Name+" = "+value)
+			values = append(values, writePreviewValue(value))
 		}
-		if len(parts) == 0 {
-			return fmt.Sprintf("Row %d has no changes.", v.browseOffset+state.Row+1)
+		if len(columns) == 0 {
+			return "INSERT INTO " + table + "\nDEFAULT VALUES"
 		}
-		return fmt.Sprintf("Update row %d: %s?", v.browseOffset+state.Row+1, strings.Join(parts, ", "))
+		return "INSERT INTO " + table + " (" + strings.Join(columns, ", ") + ")\nVALUES (" + strings.Join(values, ", ") + ")"
+	case "edit", "row":
+		var assignments []string
+		for i, column := range state.Columns {
+			if state.Mode == "row" && !state.dirty(i) {
+				continue
+			}
+			value := sharedsql.Value{Kind: sharedsql.ValueString, String: state.Values[i]}
+			if state.Nulls[i] {
+				value = sharedsql.Value{Kind: sharedsql.ValueNull}
+			}
+			assignments = append(assignments, v.writePreviewIdentifier(column.Name)+" = "+writePreviewValue(value))
+			if state.Mode == "edit" {
+				break
+			}
+		}
+		if len(assignments) == 0 {
+			return ""
+		}
+		return "UPDATE " + table + "\nSET " + strings.Join(assignments, ", ") + where
+	case "delete":
+		return "DELETE FROM " + table + where
 	default:
-		return fmt.Sprintf("Delete row %d? This cannot be undone.", v.browseOffset+state.Row+1)
+		return ""
 	}
+}
+
+// writePreviewTable names the target in a write preview, quoted when the
+// connected product provides quoting.
+func (v *viewer) writePreviewTable() string {
+	if v.snapshot.QuoteTable != nil {
+		if table := strings.TrimSpace(v.snapshot.QuoteTable(v.browseItem)); table != "" {
+			return table
+		}
+	}
+	if v.browseItem.Database != "" && strings.EqualFold(v.snapshot.Product, "MySQL") {
+		return v.browseItem.Database + "." + v.browseItem.Name
+	}
+	return v.browseItem.Name
+}
+
+// writePreviewIdentifier quotes one column name when the connection
+// provides identifier quoting.
+func (v *viewer) writePreviewIdentifier(name string) string {
+	if v.snapshot.QuoteIdentifier != nil {
+		return v.snapshot.QuoteIdentifier(name)
+	}
+	return name
+}
+
+// writePreviewValue renders one tagged value as SQL for the confirmation
+// preview.
+func writePreviewValue(value sharedsql.Value) string {
+	switch value.Kind {
+	case sharedsql.ValueNull:
+		return "NULL"
+	case sharedsql.ValueDefault:
+		return "DEFAULT"
+	case sharedsql.ValueBool:
+		if value.Bool {
+			return "TRUE"
+		}
+		return "FALSE"
+	case sharedsql.ValueInteger:
+		return strconv.FormatInt(value.Integer, 10)
+	case sharedsql.ValueFloat:
+		return strconv.FormatFloat(value.Float, 'g', -1, 64)
+	case sharedsql.ValueBytes:
+		return fmt.Sprintf("X'%X'", value.Bytes)
+	case sharedsql.ValueSQLiteText:
+		return quotePreviewString(string(value.Bytes))
+	case sharedsql.ValueSQLiteReal, sharedsql.ValueIntegerText:
+		return value.String
+	default:
+		return quotePreviewString(value.String)
+	}
+}
+
+func quotePreviewString(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
 func (v *viewer) closeInspect() {

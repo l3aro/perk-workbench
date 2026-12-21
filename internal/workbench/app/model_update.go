@@ -1338,7 +1338,7 @@ func (m Model) qualifiedTableName(database, name string) string {
 
 func (m Model) executeQuery() (tea.Model, tea.Cmd) {
 	statement := m.queryLog.editor.selectedOrValue()
-	if requiresQueryConfirmation(statement) {
+	if m.queryRequiresConfirmation(statement) {
 		m.overlay.queryConfirmation = newQueryConfirmation(statement)
 		return m, nil
 	}

@@ -192,6 +192,7 @@ var perkV1Methods = map[string]struct {
 	methodWorkspaceView:              {params: "workspaceViewParams", result: "result"},
 	methodExplainOptions:             {params: "explainOptionsParams", result: "explainModeList"},
 	methodExplainPlan:                {params: "explainPlanParams", result: "explainPlan"},
+	methodQueryConfirmation:          {params: "statementParams", result: "queryConfirmation"},
 }
 
 func TestPerkV1Schema_structure(t *testing.T) {
@@ -804,6 +805,8 @@ func decodeRequestParams(method string, raw json.RawMessage) error {
 		return json.Unmarshal(raw, &explainOptionsParams{})
 	case methodExplainPlan:
 		return json.Unmarshal(raw, &explainPlanParams{})
+	case methodQueryConfirmation:
+		return json.Unmarshal(raw, &statementParams{})
 	}
 	return fmt.Errorf("no params DTO for %s", method)
 }
@@ -857,6 +860,8 @@ func decodeResult(method string, raw json.RawMessage) error {
 		return json.Unmarshal(raw, &[]sharedsql.ExplainMode{})
 	case methodExplainPlan:
 		return json.Unmarshal(raw, &sharedsql.ExplainPlan{})
+	case methodQueryConfirmation:
+		return json.Unmarshal(raw, new(bool))
 	case methodListSchema:
 		return json.Unmarshal(raw, &[]sharedsql.SchemaObject{})
 	case methodTableInfo:

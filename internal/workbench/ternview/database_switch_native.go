@@ -266,11 +266,12 @@ func (v *viewer) databaseSwitchConfirmOverlay() tern.Element {
 		Icon:  ui.IconWarn,
 		Body: []tern.Element{
 			ui.Text{Spans: []ui.Span{{T: "Switching to ", S: "muted"}, {T: ds.target, S: "strong"}, {T: " drops the current unsaved SQL draft.", S: "muted"}}},
-			confirmCode(strings.TrimSpace(string(v.draft))),
+			v.confirmStatement(strings.TrimSpace(string(v.draft))),
 		},
 		AcceptLabel: "Switch database",
 		Danger:      true,
 		AcceptKey:   "enter",
+		Size:        ui.SizeMD,
 	}.overlay()
 }
 

@@ -637,6 +637,7 @@ Response (plugin → host):
 | `write_capabilities` | `WriteCapabilities` | Always present. Gates the optional `row_write`/`document_write` RPCs. |
 | `workspace` | `WorkspaceCapability` or null | Optional; the driver's workspace tab advertisement. Omitted (or null) keeps the host's legacy per-product tab policy exactly, so plugins written before this field existed load unchanged; a present-but-invalid advertisement rejects registration. Gates the optional `perk/v1/workspace_view` RPC. |
 | `explain` | `ExplainCapability` or null | Optional; advertises the visual explain-plan provider. Omitted (or null) leaves explain unavailable; when present the opened session must implement `perk/v1/explain_options` and `perk/v1/explain_plan`. `modes` is an optional static summary; per-statement mode selection is answered by `explain_options`. |
+| `query_confirmation` | boolean | Optional; advertises that the driver classifies its own statements for confirmation before execution. When true the opened session must implement `perk/v1/requires_query_confirmation`; when omitted or false the host keeps its SQL keyword check. |
 
 `protocol_version` in the result must equal the requested version (1) or
 the plugin is rejected before registration.
@@ -780,6 +781,23 @@ heuristics; they should use `cost_model: ""` for cumulative subtree
 costs, `"self"` for local costs, and `"unknown"` when costs cannot be
 compared. Plans are bounded to 1000 nodes and depth 64 at the host
 boundary.
+
+### Optional query confirmation RPC
+
+Advertised by `query_confirmation: true`; the SDK enforces the match in
+both directions when a session opens (handler required when advertised,
+**rejected** when not). The host never sends this method to a plugin
+without the capability, and plugins without it keep the host's SQL keyword
+confirmation check.
+
+| Method | Params | Result | Handler request (params minus `session_id`) |
+|---|---|---|---|
+| `perk/v1/requires_query_confirmation` | `{session_id, statement}` | boolean | `{statement}` |
+
+The result is `true` when executing the statement would modify data or
+schema and must be confirmed first. Non-SQL drivers such as MongoDB use
+this for their own statement grammar; read-only statements, show commands,
+and unparsable statements return `false` so execution reports validation.
 
 ## Data types
 

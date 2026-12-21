@@ -35,6 +35,7 @@ func (Factory) Capabilities() driver.Capabilities {
 				Text:   true,
 			},
 		},
+		QueryConfirmation: true,
 		Workspace: &driver.WorkspaceCapability{
 			StandardTabs: []driver.StandardWorkspaceTab{
 				driver.StandardWorkspaceTabColumns,

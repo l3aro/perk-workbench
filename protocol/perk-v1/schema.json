@@ -57,7 +57,8 @@
             "perk/v1/document_write",
             "perk/v1/workspace_view",
             "perk/v1/explain_options",
-            "perk/v1/explain_plan"
+            "perk/v1/explain_plan",
+            "perk/v1/requires_query_confirmation"
           ]
         },
         "params": true
@@ -253,6 +254,9 @@
               "type": "null"
             }
           ]
+        },
+        "query_confirmation": {
+          "type": "boolean"
         }
       }
     },
@@ -1918,7 +1922,8 @@
           "perk/v1/document_write",
           "perk/v1/workspace_view",
           "perk/v1/explain_options",
-          "perk/v1/explain_plan"
+          "perk/v1/explain_plan",
+          "perk/v1/requires_query_confirmation"
         ]
       },
       "properties": {
@@ -2401,6 +2406,22 @@
               "$ref": "#/$defs/explainPlan"
             }
           }
+        },
+        "perk/v1/requires_query_confirmation": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "params",
+            "result"
+          ],
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/statementParams"
+            },
+            "result": {
+              "$ref": "#/$defs/queryConfirmation"
+            }
+          }
         }
       }
     },
@@ -2447,6 +2468,9 @@
           "$ref": "#/$defs/explainModeList"
         }
       }
+    },
+    "queryConfirmation": {
+      "type": "boolean"
     },
     "explainOptionsParams": {
       "type": "object",

@@ -18,6 +18,7 @@ type confirmSpec struct {
 	CancelLabel string
 	AcceptKey   string
 	Danger      bool
+	Size        ui.Size
 }
 
 // actionID is the layer action a footer button sends. Buttons are keyed
@@ -53,10 +54,14 @@ func (c confirmSpec) overlay() tern.Element {
 			ui.Button{Common: ui.Common{Key: "accept"}, Text: acceptLabel, Variant: acceptVariant, Keys: acceptKeys},
 		},
 	}
+	size := c.Size
+	if size == "" {
+		size = ui.SizeSM
+	}
 	return ui.Overlay{
 		Common:   ui.Common{Key: c.Key},
 		Modal:    true,
-		Size:     ui.SizeSM,
+		Size:     size,
 		Icon:     c.Icon,
 		Head:     ui.T(c.Title),
 		Meta:     ui.T(c.Meta),
@@ -65,7 +70,16 @@ func (c confirmSpec) overlay() tern.Element {
 	}
 }
 
-// confirmCode renders a statement or write summary as a monospace block.
-func confirmCode(text string) tern.Element {
-	return ui.Text{Spans: []ui.Span{{T: text, S: "code"}}}
+// confirmSQL renders a SQL statement or preview as a highlighted code block.
+func confirmSQL(text string) tern.Element {
+	return confirmCodeLang(text, "sql")
+}
+
+// confirmJSON renders a JSON document preview as a highlighted code block.
+func confirmJSON(text string) tern.Element {
+	return confirmCodeLang(text, "json")
+}
+
+func confirmCodeLang(text, lang string) tern.Element {
+	return ui.Code{Text: text, Lang: lang, Wrap: true}
 }
