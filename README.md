@@ -133,6 +133,7 @@ transient key problem cannot silently destroy your stored ciphertext.
 | **Browse schemas** | Tables, views, columns, types, indexes, foreign keys, triggers, routines, sequences with source definitions |
 | **Schema tools** | Schema diff between saved connections and table/column lineage across view, trigger, and routine definitions |
 | **Run queries** | Write, execute, and cancel SQL or mongosh-style queries; run only a selected editor range |
+| **Visual explain** | Graph/Summary/Raw plan views with operator categories, cost heat, estimated-vs-actual row mismatch, and selected-node details for SQLite, MySQL, PostgreSQL, and MongoDB; driver-extensible via the plugin `explain` capability |
 | **SQL files** | Run `.sql` files statement by statement with confirmation and cancel support |
 | **Export & import** | Export query/browse results to CSV, TSV, or JSON; copy the whole result set; import rows or documents from files |
 | **AI assist** | Natural language to SQL (OpenAI, Claude, Gemini) |

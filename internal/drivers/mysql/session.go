@@ -70,6 +70,12 @@ func (s *sessionService) AddColumn(ctx context.Context, request driver.AddColumn
 func (s *sessionService) BrowseTable(ctx context.Context, request driver.BrowseTableRequest) (driver.Result, error) {
 	return s.service.BrowseTable(ctx, request.Table, request.Options)
 }
+func (s *sessionService) ExplainOptions(ctx context.Context, statement string) ([]driver.ExplainMode, error) {
+	return s.service.ExplainOptions(ctx, statement)
+}
+func (s *sessionService) Explain(ctx context.Context, request driver.ExplainRequest) (driver.ExplainPlan, error) {
+	return s.service.Explain(ctx, request)
+}
 func (s *sessionService) Close() error { return s.service.Close() }
 
 func (s *sessionService) RowWrite(ctx context.Context, request driver.RowWriteRequest) (driver.RowWriteResponse, error) {
@@ -93,3 +99,4 @@ func (s *sessionService) RowWrite(ctx context.Context, request driver.RowWriteRe
 
 var _ driver.SessionService = (*sessionService)(nil)
 var _ driver.RowWriter = (*sessionService)(nil)
+var _ driver.ExplainProvider = (*sessionService)(nil)

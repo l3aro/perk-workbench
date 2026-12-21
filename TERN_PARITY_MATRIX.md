@@ -57,7 +57,7 @@ Tài liệu này đối chiếu action thực tế từ command registry / featu
 | Run query async / cancel | Nút Run/Cancel, toast | `F5`, `Ctrl+Enter`, `Esc` | Nút | Live SQLite/MySQL/PostgreSQL/MongoDB; tests execute/cancel. |
 | Failed query giữ bảng cũ | Shared query contract | — | — | Tests `query_execution_test.go`; live query lỗi ghi Query Log `failed`. |
 | Result grid 500×300, chọn ô, cuộn cửa sổ, Home/End, page | `ui.Table` selectable | `Arrow`, `PgUp/Dn`, `Home/End`, `Ctrl+Home/End` | Click/scroll | Tests grid/results; planar scroll API là giới hạn Tern. |
-| Explain draft | Explain picker + query | `E`/palette | Nút | Tests explain; native picker. |
+| Visual explain | Graph/Summary/Raw plan views, node detail, cost heat/mismatch, `p` toggles view, arrows select | `e` on log, `alt+e`/palette on draft, `p` view | Picker + Explain draft + plan tabs | Driver-provided modes/plans (`ExplainProvider`); tests drivers + app + Tern native views. |
 | External editor | Launch `$EDITOR` | `Ctrl+E` | Nút `Edit` | Test `external_editor_native_test.go`. |
 | Query Log bảng, detail, copy, replay/load, explain, paging | `ui.Table` + detail | `Enter`, `y`, `e`, `n/p`, `g/G` | Nút/click | Live entry insert/delete/ALTER/document; tests query log. |
 | Query Log detail read-only + Copy | Modal/detail native | `Enter`/`Esc`, nút Copy | Nút | Tests và live notification detail tương tự. |

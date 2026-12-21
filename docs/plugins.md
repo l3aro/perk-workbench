@@ -550,7 +550,7 @@ below are the JSON field names):
 | Area | SDK types |
 |---|---|
 | Capabilities & forms | `Capabilities`, `TargetPattern`, `FormSpec`, `FormField`, `FormOption`, `FormFieldKind`, `FormValidation`, `FormValues`, `QueryLanguage`, `WriteCapabilities`, `DocumentWriteCapability`, `DocumentFormat`, `WorkspaceCapability`, `CustomWorkspaceView`, `StandardWorkspaceTab`, `WorkspaceViewScope` |
-| Shared DTOs | `DatabaseInfo`, `SchemaObject`, `Result`, `ColumnInfo`, `ColumnDef`, `ColumnChange`, `IndexInfo`, `IndexChange`, `ForeignKeyInfo`, `ReferencingForeignKeyInfo`, `ForeignKeyChange`, `BrowseFilter`, `BrowseSort`, `BrowseOptions`, `DocumentPayload`, `WorkspaceViewTarget`, `WorkspaceViewRequest` |
+| Shared DTOs | `DatabaseInfo`, `SchemaObject`, `Result`, `ColumnInfo`, `ColumnDef`, `ColumnChange`, `IndexInfo`, `IndexChange`, `ForeignKeyInfo`, `ReferencingForeignKeyInfo`, `ForeignKeyChange`, `BrowseFilter`, `BrowseSort`, `BrowseOptions`, `DocumentPayload`, `WorkspaceViewTarget`, `WorkspaceViewRequest`, `ExplainMode`, `ExplainCapability`, `ExplainRequest`, `ExplainNode`, `ExplainPlan` |
 | Row & document writes | `Value`, `ValueKind`, `NamedValue`, `RowValue`, `RowWriteOperation`, `RowWriteRequest`, `RowWriteResponse`, `DocumentWriteOperation`, `DocumentWriteRequest`, `DocumentWriteResponse` |
 | Handler contracts | `HandlerContext`, `StatementRequest`, `TableRequest`, `IndexChangeRequest`, `ReplaceIndexRequest`, `DropRequest`, `ForeignKeyChangeRequest`, `ReplaceForeignKeyRequest`, `ColumnChangeRequest`, `AddColumnRequest`, `BrowseTableRequest`, `WorkspaceViewRequest`, `EmptyRequest`, `BuildTargetResult`, `OpenResult`, `SessionService` |
 | Entry points | `PluginDefinition`, `PluginServer`, `PluginServerOptions`, `createPluginServer` |
@@ -636,6 +636,7 @@ Response (plugin → host):
 | `query_language` | `QueryLanguage` or null | Optional; how the query editor presents this driver's statements. Omitted, null, or all-empty advertisements are normalized by the host to the legacy SQL default, so plugins written before this field existed keep working unchanged; a present-but-invalid advertisement rejects registration. |
 | `write_capabilities` | `WriteCapabilities` | Always present. Gates the optional `row_write`/`document_write` RPCs. |
 | `workspace` | `WorkspaceCapability` or null | Optional; the driver's workspace tab advertisement. Omitted (or null) keeps the host's legacy per-product tab policy exactly, so plugins written before this field existed load unchanged; a present-but-invalid advertisement rejects registration. Gates the optional `perk/v1/workspace_view` RPC. |
+| `explain` | `ExplainCapability` or null | Optional; advertises the visual explain-plan provider. Omitted (or null) leaves explain unavailable; when present the opened session must implement `perk/v1/explain_options` and `perk/v1/explain_plan`. `modes` is an optional static summary; per-statement mode selection is answered by `explain_options`. |
 
 `protocol_version` in the result must equal the requested version (1) or
 the plugin is rejected before registration.
@@ -752,6 +753,33 @@ only answers plain table data — no code, no ANSI, no keybindings, no
 executable templates ever cross the wire. A plugin that advertises
 custom views but answers with a method-not-found error surfaces the
 mismatch in the view's error state, never silently.
+
+### Optional explain RPCs
+
+Advertised by a non-nil `explain` capability; the SDK enforces the match
+in both directions when a session opens (handler required when advertised,
+**rejected** when not). The host never sends these methods to a plugin
+without the capability. Modes are driver-defined and can depend on the
+statement and connection version; the host never hardcodes dialect rules.
+
+| Method | Params | Result | Handler request (params minus `session_id`) |
+|---|---|---|---|
+| `perk/v1/explain_options` | `{session_id, statement}` | `ExplainMode[]` | `{statement}` |
+| `perk/v1/explain_plan` | `{session_id, statement, mode?}` | `ExplainPlan` | `{statement, mode?}` |
+
+`perk/v1/explain_options` returns an empty array when the statement is
+not explainable on that connection. Each mode has a stable `id` echoed
+in `explain_plan` and a human label; `analyze: true` marks a mode that
+executes the statement to collect measured data, so the host refuses it
+on a read-only connection. `explain_plan` returns the canonical plan
+tree (with optional raw engine output and warnings) plus the
+backend-native statement used to obtain it for history; the host renders
+Graph, Summary, and Raw views from that tree. Drivers should set
+`category` per node when they know it and may leave it empty for host
+heuristics; they should use `cost_model: ""` for cumulative subtree
+costs, `"self"` for local costs, and `"unknown"` when costs cannot be
+compared. Plans are bounded to 1000 nodes and depth 64 at the host
+boundary.
 
 ## Data types
 
@@ -966,6 +994,37 @@ request (params minus `session_id`): `{view_id: string, target:
 WorkspaceViewTarget}`. `view_id` is a nonblank advertised custom view id;
 `target` is the active structured target at load time.
 
+**`ExplainCapability`** — `{modes?: ExplainMode[]}`. Non-nil advertises
+the optional explain provider and gates the two explain RPCs. `modes` is
+capped at 16 entries and is informational; the session's
+`explain_options` answer is authoritative.
+
+**`ExplainMode`** — `{id: string, label: string, description?: string,
+analyze?: boolean}`. `id` (≤ 64 runes) and `label` (≤ 64 runes) must be
+nonblank, control-free, and unique by `id` within one list. `analyze`
+marks a mode that executes the statement.
+
+**`ExplainRequest`** — `{statement: string, mode?: string}`. The handler
+request for `explain_plan`: the user's original statement (without any
+EXPLAIN prefix) and one mode id from `explain_options` (empty selects the
+driver's default).
+
+**`ExplainNode`** — `{node_type: string, id?, title?, category?,
+relation?, index?, cost?: number, cost_model?: "self" | "unknown" | "",
+rows?: number, actual_rows?: number, width?: number, details?: string[],
+children?: ExplainNode[]}`. One canonical plan node. `node_type` is the
+operator label; `title` optionally overrides the rendered heading;
+`category` is one of `"result"`, `"sort"`, `"join"`, `"tscan"`,
+`"iscan"`, `"lookup"`, `"mat"`, `"agg"`, `"xchg"`, `"mod"`, `"other"`
+(empty lets the host classify from `node_type`). `rows` is estimated rows
+and `actual_rows` is measured rows per execution/loop when available.
+
+**`ExplainPlan`** — `{nodes: ExplainNode[], statement?: string, mode?:
+string, raw?: string, raw_format?: string, warnings?: string[]}`. The
+parsed plan roots, optional engine raw output (`"json"`, `"text"`,
+`"xml"`), the native statement that produced the plan for history, and
+advisory warnings. At most 1000 nodes and depth 64.
+
 ### Row and document writes
 
 **`RowValue`** — `{name: string, value: Value}`. One column of a row
@@ -1048,6 +1107,8 @@ for the write (same convention as `RowWriteResponse`), with
 | Value kind | `"default"`, `"null"`, `"string"`, `"bool"`, `"integer"`, `"float"`, `"bytes"`, `"decimal"`, `"timestamp"`, `"array"`, `"object"` |
 | Row write operation | `"insert"`, `"update"`, `"delete"` |
 | Document write operation | `"read"`, `"insert"`, `"replace"`, `"delete"` |
+| Explain category | `"result"`, `"sort"`, `"join"`, `"tscan"`, `"iscan"`, `"lookup"`, `"mat"`, `"agg"`, `"xchg"`, `"mod"`, `"other"` |
+| Explain cost model | `""` cumulative, `"self"` local, `"unknown"` unattributable |
 | Document format | `"application/vnd.perk.mongodb.extjson+json;version=2;mode=relaxed"` |
 
 ## Errors

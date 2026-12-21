@@ -80,11 +80,7 @@ func (m Model) updateContextMenu(message tea.Msg) (tea.Model, tea.Cmd) {
 			if !ok {
 				return m, nil
 			}
-			m.overlay.explainPicker = newExplainPicker(m.databaseInfo.Product, m.databaseInfo.Version, statement, m.layout.tableViewportWidth)
-			if m.overlay.explainPicker == nil {
-				return m, nil
-			}
-			return m, m.overlay.explainPicker.form.Init()
+			return m, m.openExplainPicker(statement)
 		case "query_log_detail":
 			m.queryLog.component.OpenDetailAtCursor()
 		}

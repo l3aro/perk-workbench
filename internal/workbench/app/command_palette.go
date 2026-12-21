@@ -299,6 +299,8 @@ func commandAvailable(id CommandID, def commandDef, m Model) bool {
 		return m.State == stateReady && m.Focus == focusWorkspace && m.Tab == tabQuery
 	case "query.run_file":
 		return m.State == stateReady && !m.formActive() && !m.Running()
+	case "query.explain":
+		return m.State == stateReady && !m.formActive() && !m.Running() && m.explainProvider() != nil
 	case "query.history", "app.quit_dialog":
 		return false
 	case "data.export", "data.copy":
@@ -314,6 +316,8 @@ func commandAvailable(id CommandID, def commandDef, m Model) bool {
 	switch id {
 	case "workspace.escape_to_schema", "workspace.tab_next", "workspace.tab_prev":
 		return m.State == stateReady && m.Focus == focusWorkspace && !m.formActive()
+	case "explain.view":
+		return m.State == stateReady && m.Focus == focusWorkspace && m.Tab == tabQuery && !m.formActive() && m.queryLog.explain != nil
 	case "schema.select_table", "schema.expand", "schema.collapse", "schema.definition", "schema.add_table", "schema.rename_table", "schema.delete_table":
 		return m.State == stateReady && m.Focus == focusSchema
 	case "schema.diff":

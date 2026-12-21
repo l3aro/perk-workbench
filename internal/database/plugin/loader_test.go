@@ -1074,3 +1074,70 @@ func TestLoad_sameExecutableDistinctArgsAreNotDeduplicated(t *testing.T) {
 		t.Fatalf("statuses = %+v, want stable configured identities", statuses)
 	}
 }
+
+func TestProxy_explainWrapper(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		rowWriter string
+		document  string
+		workspace string
+		explain   string
+	}{
+		{name: "absent"},
+		{name: "explain only", explain: "1"},
+		{name: "explain with row writer", explain: "1", rowWriter: "1"},
+		{name: "explain with document and workspace", explain: "1", document: "1", workspace: `{"custom_views":[{"id":"keys","label":"Keys","scopes":["table"]}]}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("PERK_PLUGIN_HELPER", "1")
+			setEnv(t, "PERK_PLUGIN_ROW_WRITER", test.rowWriter)
+			setEnv(t, "PERK_PLUGIN_DOCUMENT", test.document)
+			setEnv(t, "PERK_PLUGIN_WORKSPACE", test.workspace)
+			setEnv(t, "PERK_PLUGIN_EXPLAIN", test.explain)
+			executable, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var shim database.Shim
+			loader, errs := Load(context.Background(), filepath.Join(t.TempDir(), "config.json"), testEntries(executable), func(s database.Shim) error {
+				shim = s
+				return nil
+			})
+			if len(errs) != 0 {
+				t.Fatalf("Load errors = %v, want none", errs)
+			}
+			t.Cleanup(func() { _ = loader.Close() })
+			service, err := shim.Open(context.Background(), "pluginkv:x")
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			provider, ok := service.(sharedsql.ExplainProvider)
+			if ok != (test.explain == "1") {
+				t.Fatalf("ExplainProvider = %t, want %t", ok, test.explain == "1")
+			}
+			if _, ok := service.(sharedsql.RowWriter); ok != (test.rowWriter == "1") {
+				t.Fatalf("RowWriter = %t, want %t", ok, test.rowWriter == "1")
+			}
+			if _, ok := service.(sharedsql.DocumentWriter); ok != (test.document == "1") {
+				t.Fatalf("DocumentWriter = %t, want %t", ok, test.document == "1")
+			}
+			if _, ok := service.(sharedsql.WorkspaceViewProvider); ok != (test.workspace != "") {
+				t.Fatalf("WorkspaceViewProvider = %t, want %t", ok, test.workspace != "")
+			}
+			if !ok {
+				return
+			}
+			modes := provider.ExplainOptions(context.Background(), "SELECT 1")
+			if len(modes) != 2 || modes[0].ID != "plan" || !modes[1].Analyze {
+				t.Fatalf("ExplainOptions = %#v", modes)
+			}
+			plan, err := provider.Explain(context.Background(), sharedsql.ExplainRequest{Statement: "SELECT 1", Mode: "plan"})
+			if err != nil {
+				t.Fatalf("Explain: %v", err)
+			}
+			if plan.Statement != "EXPLAIN SELECT 1" || plan.Mode != "plan" || len(plan.Nodes) != 1 || plan.Nodes[0].Relation != "widgets" {
+				t.Fatalf("Explain plan = %#v", plan)
+			}
+		})
+	}
+}

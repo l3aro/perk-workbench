@@ -47,6 +47,20 @@ func (s *sessionService) Validate(ctx context.Context, req driver.StatementReque
 	}
 	return operationError(s.service.validateValidated(ctx, req.Statement))
 }
+func (s *sessionService) ExplainOptions(ctx context.Context, statement string) ([]driver.ExplainMode, error) {
+	modes, err := s.service.ExplainOptions(ctx, statement)
+	return modes, operationError(err)
+}
+func (s *sessionService) Explain(ctx context.Context, req driver.ExplainRequest) (driver.ExplainPlan, error) {
+	if err := validateExplainStatement(req.Statement); err != nil {
+		return driver.ExplainPlan{}, validationError(err)
+	}
+	if _, err := normalizeExplainMode(req.Mode); err != nil {
+		return driver.ExplainPlan{}, validationError(err)
+	}
+	plan, err := s.service.Explain(ctx, req)
+	return plan, operationError(err)
+}
 func (s *sessionService) ListSchema(ctx context.Context, _ driver.EmptyRequest) ([]driver.SchemaObject, error) {
 	result, err := s.service.ListSchema(ctx)
 	return result, operationError(err)
@@ -149,6 +163,7 @@ func (s *sessionService) isValid() bool { return s != nil && s.service != nil }
 
 var _ driver.SessionService = (*sessionService)(nil)
 var _ driver.RowWriter = (*sessionService)(nil)
+var _ driver.ExplainProvider = (*sessionService)(nil)
 
 // Factory is the standalone SQLite plugin implementation exposed to server.Run.
 type Factory struct{}
@@ -162,6 +177,7 @@ func (Factory) Capabilities() driver.Capabilities {
 		Form:              &driver.FormSpec{Fields: []driver.FormField{{Key: "target", Title: "Target*", Kind: driver.FormFieldInput, Placeholder: "path/to/database.db or :memory:", Validate: driver.FormValidationRequired, Error: "target is required"}}},
 		QueryLanguage:     &driver.QueryLanguage{Name: "SQL", EditorLabel: "SQL", Placeholder: "Enter a query…", Lexer: "sql"},
 		WriteCapabilities: driver.WriteCapabilities{RowWriter: true},
+		Explain:           &driver.ExplainCapability{Modes: explainModes()},
 	}
 }
 func (Factory) BuildTarget(_ context.Context, values driver.FormValues) (driver.BuildTargetResult, error) {

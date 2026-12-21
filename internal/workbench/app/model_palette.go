@@ -87,6 +87,16 @@ func (m Model) handlePaletteCommand(id CommandID) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		return m, nil
+	case "query.explain":
+		if m.State == stateReady && !m.formActive() && !m.Running() {
+			return m, m.openExplainPicker(m.queryLog.editor.selectedOrValue())
+		}
+		return m, nil
+	case "explain.view":
+		if m.queryLog.explain != nil {
+			m.queryLog.explain.cycleExplainView()
+		}
+		return m, nil
 	case "query.cancel":
 		if m.Running() {
 			m.cancelQuery()

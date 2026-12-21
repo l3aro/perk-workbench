@@ -524,9 +524,15 @@ func (m Model) workspaceView() string {
 }
 
 func (m Model) queryPaneView() string {
+	resultsView := tableViewportViewWithAlignment(m.queryLog.results, m.queryLog.resultsNumericColumns, m.layout.resultsOffset, m.layout.tableViewportWidth, m.layout.resultsColumn)
+	status := m.queryLog.resultsStatus
+	if m.queryLog.explain != nil {
+		resultsView = m.explainViewportView(m.queryLog.explain, m.layout.tableViewportWidth)
+		status = m.queryLog.explain.statusLine()
+	}
 	content := lipgloss.JoinVertical(lipgloss.Left,
 		queryEditorBox(m.queryLog.editor.View(), m.editorBorderColor()),
-		tableViewportViewWithAlignment(m.queryLog.results, m.queryLog.resultsNumericColumns, m.layout.resultsOffset, m.layout.tableViewportWidth, m.layout.resultsColumn),
+		resultsView,
 	)
 
 	if dropdown := m.completionOverlay(); dropdown != "" {
@@ -546,12 +552,14 @@ func (m Model) queryPaneView() string {
 	// active language advertises a command catalog: the configured
 	// completion key. Disabled bindings (no key) suppress the cue.
 	hint := ""
-	if len(m.editorLanguage().Commands) > 0 {
+	if m.queryLog.explain != nil {
+		hint = "↑↓ node · p view · F5 run"
+	} else if len(m.editorLanguage().Commands) > 0 {
 		if key := m.keybindings.DisplayKey("query.complete"); key != "" {
 			hint = chrome.FormatFooterKey(key) + " complete"
 		}
 	}
-	return content + "\n" + chrome.PaneStatus(hint, m.queryLog.resultsStatus, m.layout.tableViewportWidth)
+	return content + "\n" + chrome.PaneStatus(hint, status, m.layout.tableViewportWidth)
 }
 
 // queryEditorBox frames the query editor; its border color mirrors the

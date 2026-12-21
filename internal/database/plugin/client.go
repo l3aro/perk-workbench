@@ -187,12 +187,13 @@ func (c *Client) readLoop() {
 	c.mu.Lock()
 	alreadyTerminal := c.unusable
 	c.mu.Unlock()
-	c.terminal(readErr)
 	if !errors.Is(readErr, io.EOF) {
-		// Protocol violation: stop the child before waiting on it.
-		_ = c.stdin.Close()
+		// Protocol violation: signal the child before terminal() closes its
+		// stdin. Closing stdin first lets a well-behaved child observe EOF and
+		// exit 0 before the signal lands, losing the signal-killed status.
 		_ = c.cmd.Process.Kill()
 	}
+	c.terminal(readErr)
 	waitErr := c.cmd.Wait()
 	c.mu.Lock()
 	c.waitErr = waitErr
@@ -313,7 +314,7 @@ func pluginReadOnly(method string) bool {
 	switch method {
 	case methodInitialize, methodBuildTarget, methodExecuteReadOnly, methodValidate, methodListSchema,
 		methodTableInfo, methodListIndexes, methodListForeignKeys, methodListReferencingForeignKeys,
-		methodListForeignKeysAll, methodListIndexesAll, methodBrowseTable, methodWorkspaceView:
+		methodListForeignKeysAll, methodListIndexesAll, methodBrowseTable, methodWorkspaceView, methodExplainOptions:
 		return true
 	default:
 		return false

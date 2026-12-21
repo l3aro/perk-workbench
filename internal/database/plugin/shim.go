@@ -352,27 +352,124 @@ func wrapService(proxy *sessionProxy, caps database.Capabilities) sharedsql.Serv
 	row := caps.WriteCapabilities.RowWriter
 	document := caps.WriteCapabilities.Document != nil
 	workspace := caps.Workspace != nil && len(caps.Workspace.CustomViews) > 0
+	var base sharedsql.Service
 	switch {
 	case row && document && workspace:
-		return &workspaceDocumentRowWriter{documentRowWriter: &documentRowWriter{
+		base = &workspaceDocumentRowWriter{documentRowWriter: &documentRowWriter{
 			rowWriter: &rowWriter{Service: proxy, proxy: proxy, caps: caps},
 		}}
 	case row && document:
-		return &documentRowWriter{rowWriter: &rowWriter{Service: proxy, proxy: proxy, caps: caps}}
+		base = &documentRowWriter{rowWriter: &rowWriter{Service: proxy, proxy: proxy, caps: caps}}
 	case row && workspace:
-		return &workspaceRowWriter{rowWriter: &rowWriter{Service: proxy, proxy: proxy, caps: caps}}
+		base = &workspaceRowWriter{rowWriter: &rowWriter{Service: proxy, proxy: proxy, caps: caps}}
 	case row:
-		return &rowWriter{Service: proxy, proxy: proxy, caps: caps}
+		base = &rowWriter{Service: proxy, proxy: proxy, caps: caps}
 	case document && workspace:
-		return &workspaceDocumentWriter{documentWriter: &documentWriter{Service: proxy, proxy: proxy, caps: caps}}
+		base = &workspaceDocumentWriter{documentWriter: &documentWriter{Service: proxy, proxy: proxy, caps: caps}}
 	case document:
-		return &documentWriter{Service: proxy, proxy: proxy, caps: caps}
+		base = &documentWriter{Service: proxy, proxy: proxy, caps: caps}
 	case workspace:
-		return &workspaceViewer{Service: proxy, proxy: proxy}
+		base = &workspaceViewer{Service: proxy, proxy: proxy}
 	default:
-		return proxy
+		base = proxy
+	}
+	if caps.Explain == nil {
+		return base
+	}
+	mixin := &explainMixin{proxy: proxy}
+	switch value := base.(type) {
+	case *workspaceDocumentRowWriter:
+		return &explainWorkspaceDocumentRowWriter{workspaceDocumentRowWriter: value, explainMixin: mixin}
+	case *documentRowWriter:
+		return &explainDocumentRowWriter{documentRowWriter: value, explainMixin: mixin}
+	case *workspaceRowWriter:
+		return &explainWorkspaceRowWriter{workspaceRowWriter: value, explainMixin: mixin}
+	case *rowWriter:
+		return &explainRowWriter{rowWriter: value, explainMixin: mixin}
+	case *workspaceDocumentWriter:
+		return &explainWorkspaceDocumentWriter{workspaceDocumentWriter: value, explainMixin: mixin}
+	case *documentWriter:
+		return &explainDocumentWriter{documentWriter: value, explainMixin: mixin}
+	case *workspaceViewer:
+		return &explainWorkspaceViewer{workspaceViewer: value, explainMixin: mixin}
+	default:
+		return &explainOnly{Service: proxy, explainMixin: mixin}
 	}
 }
+
+// explainMixin forwards the optional explain provider over the session RPC.
+// It is embedded only when the plugin advertised the explain capability, so
+// services of plugins without the capability never satisfy sql.ExplainProvider.
+type explainMixin struct{ proxy *sessionProxy }
+
+func (e *explainMixin) ExplainOptions(ctx context.Context, statement string) []sharedsql.ExplainMode {
+	ctx, cancel := context.WithTimeout(ctx, shortCallTimeout)
+	defer cancel()
+	var modes []sharedsql.ExplainMode
+	if err := e.proxy.call(ctx, methodExplainOptions, explainOptionsParams{SessionID: e.proxy.sessionID, Statement: statement}, &modes); err != nil {
+		return nil
+	}
+	if err := sharedsql.ValidateExplainModes(modes); err != nil {
+		return nil
+	}
+	return modes
+}
+
+func (e *explainMixin) Explain(ctx context.Context, request sharedsql.ExplainRequest) (sharedsql.ExplainPlan, error) {
+	var plan sharedsql.ExplainPlan
+	if err := e.proxy.call(ctx, methodExplainPlan, explainPlanParams{SessionID: e.proxy.sessionID, Statement: request.Statement, Mode: request.Mode}, &plan); err != nil {
+		return sharedsql.ExplainPlan{}, err
+	}
+	if err := sharedsql.ValidateExplainPlan(plan); err != nil {
+		return sharedsql.ExplainPlan{}, fmt.Errorf("%s: %w", methodExplainPlan, err)
+	}
+	return plan, nil
+}
+
+type explainOnly struct {
+	sharedsql.Service
+	*explainMixin
+}
+type explainRowWriter struct {
+	*rowWriter
+	*explainMixin
+}
+type explainDocumentWriter struct {
+	*documentWriter
+	*explainMixin
+}
+type explainDocumentRowWriter struct {
+	*documentRowWriter
+	*explainMixin
+}
+type explainWorkspaceViewer struct {
+	*workspaceViewer
+	*explainMixin
+}
+type explainWorkspaceRowWriter struct {
+	*workspaceRowWriter
+	*explainMixin
+}
+type explainWorkspaceDocumentWriter struct {
+	*workspaceDocumentWriter
+	*explainMixin
+}
+type explainWorkspaceDocumentRowWriter struct {
+	*workspaceDocumentRowWriter
+	*explainMixin
+}
+
+var (
+	_ sharedsql.ExplainProvider = (*explainMixin)(nil)
+	_ sharedsql.ExplainProvider = (*explainOnly)(nil)
+	_ sharedsql.ExplainProvider = (*explainRowWriter)(nil)
+	_ sharedsql.ExplainProvider = (*explainDocumentWriter)(nil)
+	_ sharedsql.ExplainProvider = (*explainDocumentRowWriter)(nil)
+	_ sharedsql.ExplainProvider = (*explainWorkspaceViewer)(nil)
+	_ sharedsql.ExplainProvider = (*explainWorkspaceRowWriter)(nil)
+	_ sharedsql.ExplainProvider = (*explainWorkspaceDocumentWriter)(nil)
+	_ sharedsql.ExplainProvider = (*explainWorkspaceDocumentRowWriter)(nil)
+)
 
 var (
 	_ sharedsql.Service                   = (*rowWriter)(nil)

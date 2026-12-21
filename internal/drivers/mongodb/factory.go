@@ -46,6 +46,12 @@ func (Factory) Capabilities() driver.Capabilities {
 				Scopes: []driver.WorkspaceViewScope{driver.WorkspaceViewDatabase, driver.WorkspaceViewTable},
 			}},
 		},
+		Explain: &driver.ExplainCapability{
+			Modes: []driver.ExplainMode{
+				{ID: "queryPlanner", Label: "Explain (query planner)"},
+				{ID: "executionStats", Label: "Explain (execution stats)", Analyze: true},
+			},
+		},
 	}
 }
 

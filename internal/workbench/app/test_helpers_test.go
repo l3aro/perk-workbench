@@ -323,6 +323,79 @@ func (s *testSQLiteService) WriteCapabilities() sharedsql.WriteCapabilities {
 	return sharedsql.WriteCapabilities{RowWriter: true}
 }
 
+func (s *testSQLiteService) ExplainOptions(ctx context.Context, statement string) []sharedsql.ExplainMode {
+	if ctx != nil && ctx.Err() != nil {
+		return nil
+	}
+	if sharedsql.ValidateStatement(statement) != nil {
+		return nil
+	}
+	keyword := sharedsql.StatementKeyword(statement)
+	if keyword == "" || keyword == "EXPLAIN" {
+		return nil
+	}
+	return []sharedsql.ExplainMode{
+		{ID: "query-plan", Label: "EXPLAIN QUERY PLAN"},
+		{ID: "bytecode", Label: "EXPLAIN"},
+	}
+}
+
+func (s *testSQLiteService) Explain(ctx context.Context, request sharedsql.ExplainRequest) (sharedsql.ExplainPlan, error) {
+	options := s.ExplainOptions(ctx, request.Statement)
+	if len(options) == 0 {
+		return sharedsql.ExplainPlan{}, errors.New("explain is unavailable for this statement")
+	}
+	mode := request.Mode
+	if mode == "" {
+		mode = options[0].ID
+	}
+	valid := false
+	for _, option := range options {
+		if option.ID == mode {
+			valid = true
+		}
+	}
+	if !valid {
+		return sharedsql.ExplainPlan{}, fmt.Errorf("unknown explain mode %q", mode)
+	}
+	statement := "EXPLAIN QUERY PLAN " + request.Statement
+	if mode == "bytecode" {
+		statement = "EXPLAIN " + request.Statement
+	}
+	result, err := s.query(ctx, statement, time.Now())
+	if err != nil {
+		return sharedsql.ExplainPlan{}, err
+	}
+	rawLines := make([]string, 0, len(result.Rows))
+	children := make([]sharedsql.ExplainNode, 0, len(result.Rows))
+	for _, row := range result.Rows {
+		detail := ""
+		if len(row) > 0 && row[len(row)-1] != nil {
+			detail = *row[len(row)-1]
+		}
+		rawLines = append(rawLines, detail)
+		children = append(children, sharedsql.ExplainNode{NodeType: detail, Category: sharedsql.ExplainCategoryTableScan, Details: []string{detail}})
+	}
+	rootType := "EXPLAIN QUERY PLAN"
+	if mode == "bytecode" {
+		rootType = "Bytecode program"
+	}
+	plan := sharedsql.ExplainPlan{
+		Statement: statement,
+		Mode:      mode,
+		Nodes: []sharedsql.ExplainNode{{
+			NodeType: rootType,
+			Category: sharedsql.ExplainCategoryResult,
+			Children: children,
+		}},
+		Raw:       strings.Join(rawLines, "\n"),
+		RawFormat: "text",
+	}
+	return plan, nil
+}
+
+var _ sharedsql.ExplainProvider = (*testSQLiteService)(nil)
+
 func testRowValue(value sharedsql.Value) (any, error) {
 	switch value.Kind {
 	case sharedsql.ValueNull:

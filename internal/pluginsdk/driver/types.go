@@ -106,6 +106,68 @@ type WorkspaceCapability struct {
 	StandardTabs []StandardWorkspaceTab `json:"standard_tabs,omitempty"`
 	CustomViews  []CustomWorkspaceView  `json:"custom_views,omitempty"`
 }
+
+// ExplainCategory is the closed visual category of one plan node. An
+// empty category lets the host derive one from NodeType.
+type ExplainCategory string
+
+const (
+	ExplainCategoryResult      ExplainCategory = "result"
+	ExplainCategorySort        ExplainCategory = "sort"
+	ExplainCategoryJoin        ExplainCategory = "join"
+	ExplainCategoryTableScan   ExplainCategory = "tscan"
+	ExplainCategoryIndexScan   ExplainCategory = "iscan"
+	ExplainCategoryLookup      ExplainCategory = "lookup"
+	ExplainCategoryMaterialize ExplainCategory = "mat"
+	ExplainCategoryAggregate   ExplainCategory = "agg"
+	ExplainCategoryExchange    ExplainCategory = "xchg"
+	ExplainCategoryModify      ExplainCategory = "mod"
+	ExplainCategoryOther       ExplainCategory = "other"
+)
+
+const (
+	ExplainCostCumulative = ""
+	ExplainCostSelf       = "self"
+	ExplainCostUnknown    = "unknown"
+)
+
+type ExplainMode struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Analyze     bool   `json:"analyze,omitempty"`
+}
+type ExplainCapability struct {
+	Modes []ExplainMode `json:"modes,omitempty"`
+}
+type ExplainRequest struct {
+	Statement string `json:"statement"`
+	Mode      string `json:"mode,omitempty"`
+}
+type ExplainNode struct {
+	ID         string          `json:"id,omitempty"`
+	NodeType   string          `json:"node_type"`
+	Title      string          `json:"title,omitempty"`
+	Category   ExplainCategory `json:"category,omitempty"`
+	Relation   string          `json:"relation,omitempty"`
+	Index      string          `json:"index,omitempty"`
+	Cost       *float64        `json:"cost,omitempty"`
+	CostModel  string          `json:"cost_model,omitempty"`
+	Rows       *float64        `json:"rows,omitempty"`
+	ActualRows *float64        `json:"actual_rows,omitempty"`
+	Width      *float64        `json:"width,omitempty"`
+	Details    []string        `json:"details,omitempty"`
+	Children   []ExplainNode   `json:"children,omitempty"`
+}
+type ExplainPlan struct {
+	Statement string        `json:"statement,omitempty"`
+	Mode      string        `json:"mode,omitempty"`
+	Nodes     []ExplainNode `json:"nodes"`
+	Raw       string        `json:"raw,omitempty"`
+	RawFormat string        `json:"raw_format,omitempty"`
+	Warnings  []string      `json:"warnings,omitempty"`
+}
+
 type Capabilities struct {
 	Name    string `json:"name"`
 	Display string `json:"display"`
@@ -117,6 +179,7 @@ type Capabilities struct {
 	QueryLanguage     *QueryLanguage       `json:"query_language,omitempty"`
 	WriteCapabilities WriteCapabilities    `json:"write_capabilities"`
 	Workspace         *WorkspaceCapability `json:"workspace,omitempty"`
+	Explain           *ExplainCapability   `json:"explain,omitempty"`
 }
 type FormValues struct {
 	Host     string            `json:"host,omitempty"`
@@ -409,6 +472,10 @@ type DocumentWriter interface {
 }
 type WorkspaceViewProvider interface {
 	WorkspaceView(context.Context, WorkspaceViewRequest) (Result, error)
+}
+type ExplainProvider interface {
+	ExplainOptions(context.Context, string) ([]ExplainMode, error)
+	Explain(context.Context, ExplainRequest) (ExplainPlan, error)
 }
 type Factory interface {
 	Capabilities() Capabilities

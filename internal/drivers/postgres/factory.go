@@ -51,6 +51,7 @@ func (Factory) Capabilities() driver.Capabilities {
 			driver.StandardWorkspaceTabForeignKeys,
 			driver.StandardWorkspaceTabDiagram,
 		}},
+		Explain: &driver.ExplainCapability{Modes: explainModes()},
 	}
 }
 

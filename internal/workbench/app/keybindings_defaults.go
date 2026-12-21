@@ -13,6 +13,7 @@ var defaultDefs = []commandDef{
 	{id: "query.complete", scope: scopeEditor, keys: []string{"ctrl+space"}, label: "complete"},
 	{id: "query.execute", scope: scopeGlobal, keys: []string{"f5", "ctrl+enter", "ctrl+s"}, label: "run"},
 	{id: "query.run_file", scope: scopeGlobal, keys: []string{"alt+o"}, label: "run SQL file"},
+	{id: "query.explain", scope: scopeGlobal, keys: []string{"alt+e"}, label: "explain query"},
 	{id: "query.cancel", scope: scopeGlobal, keys: []string{"esc"}, label: "cancel"},
 	{id: "query.history", scope: scopeGlobal, keys: []string{"ctrl+r"}, label: "recall query"},
 	{id: "schema.diff", scope: scopeGlobal, label: "schema diff"},
@@ -33,6 +34,7 @@ var defaultDefs = []commandDef{
 	{id: "workspace.tab_next", scope: scopeView, keys: []string{"L"}, label: "next tab"},
 	{id: "workspace.tab_prev", scope: scopeView, keys: []string{"H"}, label: "prev tab"},
 	{id: "workspace.view_reload", scope: scopeView, keys: []string{"r"}, label: "reload view"},
+	{id: "explain.view", scope: scopeView, keys: []string{"p"}, label: "plan view"},
 
 	// ── Schema tab (view) ───────────────────────────────────────
 	{id: "schema.filter", scope: scopeView, keys: []string{"/"}, label: "filter tables"},

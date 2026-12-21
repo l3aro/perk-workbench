@@ -24,6 +24,7 @@ type Spec struct {
 	Form          *FormSpec
 	QueryLanguage QueryLanguage
 	Workspace     *sharedsql.WorkspaceCapability
+	Explain       *sharedsql.ExplainCapability
 	// Source identifies how the plugin is hosted ("builtin" or "external").
 	// Built-ins remain child processes; this is presentation metadata only.
 	Source string
@@ -171,6 +172,9 @@ func validateSpec(spec Spec) error {
 		return fmt.Errorf("database: plugin %q: %w", spec.PluginID, err)
 	}
 	if err := sharedsql.ValidateWorkspaceCapability(spec.Workspace); err != nil {
+		return fmt.Errorf("database: plugin %q: %w", spec.PluginID, err)
+	}
+	if err := sharedsql.ValidateExplainCapability(spec.Explain); err != nil {
 		return fmt.Errorf("database: plugin %q: %w", spec.PluginID, err)
 	}
 	return nil
@@ -374,6 +378,9 @@ type Capabilities struct {
 	// ordered custom plain-data views. Absent (nil) keeps the legacy
 	// per-product tab policy exactly, so old plugins load unchanged.
 	Workspace *sharedsql.WorkspaceCapability `json:"workspace,omitempty"`
+	// Explain advertises the optional visual explain-plan provider. A
+	// non-nil capability means the session implements sql.ExplainProvider.
+	Explain *sharedsql.ExplainCapability `json:"explain,omitempty"`
 }
 
 // Shim is the in-process face of one plugin-backed driver: the
@@ -423,6 +430,7 @@ func ValidateShim(shim Shim) error {
 		Form:          caps.Form,
 		QueryLanguage: normalizeQueryLanguage(caps.QueryLanguage),
 		Workspace:     caps.Workspace,
+		Explain:       caps.Explain,
 	}); err != nil {
 		return err
 	}
@@ -455,6 +463,7 @@ func registerShim(shim Shim, source string) error {
 		Form:          caps.Form,
 		QueryLanguage: queryLanguage,
 		Workspace:     caps.Workspace,
+		Explain:       caps.Explain,
 	}); err != nil {
 		return err
 	}
@@ -473,6 +482,7 @@ func registerShim(shim Shim, source string) error {
 		Form:          caps.Form,
 		QueryLanguage: queryLanguage,
 		Workspace:     caps.Workspace,
+		Explain:       caps.Explain,
 		Source:        source,
 	}
 	byPlugin[caps.Name] = spec
@@ -496,6 +506,7 @@ func ValidateShimReplacement(shim Shim) error {
 		Form:          caps.Form,
 		QueryLanguage: normalizeQueryLanguage(caps.QueryLanguage),
 		Workspace:     caps.Workspace,
+		Explain:       caps.Explain,
 	}); err != nil {
 		return err
 	}

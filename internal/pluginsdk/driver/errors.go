@@ -158,6 +158,24 @@ func ValidateCapabilities(c Capabilities) error {
 			}
 		}
 	}
+	if c.Explain != nil {
+		if len(c.Explain.Modes) > 16 {
+			return fmt.Errorf("explain.modes exceeds 16 entries")
+		}
+		seen := map[string]bool{}
+		for i, mode := range c.Explain.Modes {
+			if strings.TrimSpace(mode.ID) == "" || len([]rune(mode.ID)) > 64 || hasControl(mode.ID) {
+				return fmt.Errorf("explain.modes[%d].id is invalid", i)
+			}
+			if strings.TrimSpace(mode.Label) == "" || len([]rune(mode.Label)) > 64 || hasControl(mode.Label) {
+				return fmt.Errorf("explain.modes[%d].label is invalid", i)
+			}
+			if seen[mode.ID] {
+				return fmt.Errorf("explain mode %q is repeated", mode.ID)
+			}
+			seen[mode.ID] = true
+		}
+	}
 	return nil
 }
 func hasControl(value string) bool {

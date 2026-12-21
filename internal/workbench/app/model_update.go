@@ -65,6 +65,17 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			ternQueryCompletion = m.Workflow.MatchesQuery(result.requestID)
 		}
 	}
+	ternExplainCompletion := false
+	if s := m.ternActive; s != nil && s.pendingExplain != nil {
+		switch result := message.(type) {
+		case explainSucceededMsg:
+			ternExplainCompletion = m.Workflow.MatchesQuery(result.requestID)
+		case explainFailedMsg:
+			ternExplainCompletion = m.Workflow.MatchesQuery(result.requestID)
+		case explainCanceledMsg:
+			ternExplainCompletion = m.Workflow.MatchesQuery(result.requestID)
+		}
+	}
 	previousStatus := m.Status
 	previousCoreRevision := m.StatusRevision()
 	previousRevision := m.notifications.statusRevision
@@ -72,6 +83,9 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	model := updated.(Model)
 	if ternQueryCompletion {
 		model.ternFinishQuery(message)
+	}
+	if ternExplainCompletion {
+		model.ternFinishExplain(message)
 	}
 	var cmds []tea.Cmd
 	if cmd != nil {
@@ -157,6 +171,8 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m.ternConnectionTestFinished(historyMessage)
 	case ternQueryRequestMsg:
 		return m.ternRequest(historyMessage)
+	case ternExplainRequestMsg:
+		return m.ternExplainRequest(historyMessage)
 	case ternBrowseWriteMsg:
 		return m.ternBrowseWrite(historyMessage)
 	case ternBrowseWriteDoneMsg:
@@ -362,6 +378,12 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateQueryFailure(historyMessage)
 	case queryCanceledMsg:
 		return m.updateQueryCanceled(historyMessage)
+	case explainSucceededMsg:
+		return m.updateExplainSuccess(historyMessage)
+	case explainFailedMsg:
+		return m.updateExplainFailure(historyMessage)
+	case explainCanceledMsg:
+		return m.updateExplainCanceled(historyMessage)
 	case transferDoneMsg:
 		return m.updateTransferDone(historyMessage)
 	case sqlScriptDoneMsg:
@@ -725,12 +747,15 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.overlay.explainPicker.completed() {
 			return m, command
 		}
-		m.queryLog.editor.setValue(m.overlay.explainPicker.query())
+		mode, ok := m.overlay.explainPicker.selectedMode()
+		statement := m.overlay.explainPicker.statement
 		m.overlay.explainPicker = nil
+		if !ok {
+			return m, nil
+		}
 		m.Focus, m.Tab = focusWorkspace, tabQuery
 		m.blurTables()
-		m.queryLog.editorValidity = sqlValidityPending
-		return m, tea.Batch(beginInsert(m.overlay.formMode, m.queryLog.editor), m.scheduleSQLValidation())
+		return m.startExplainStatement(statement, mode.ID)
 	}
 	if m.chat.component.HistoryPicker != nil {
 		component, outcome, cmd := m.chat.component.UpdateHistoryPicker(message)
@@ -853,6 +878,10 @@ func (m Model) updateCore(message tea.Msg) (tea.Model, tea.Cmd) {
 			uikit.MatchPrepared(keys, prepared, "query.run_file", []scope{scopeGlobal}) {
 			cmd := m.openSQLFilePicker()
 			return m, cmd
+		}
+		if m.State == stateReady && !m.formActive() && !m.Running() &&
+			uikit.MatchPrepared(keys, prepared, "query.explain", []scope{scopeGlobal}) {
+			return m, m.openExplainPicker(m.queryLog.editor.selectedOrValue())
 		}
 		if m.State == stateReady && m.Focus == focusWorkspace && m.Tab == tabQuery &&
 			uikit.MatchPrepared(keys, prepared, "query.execute", []scope{scopeGlobal}) {

@@ -17,6 +17,12 @@ func (s *sessionService) ExecuteReadOnly(ctx context.Context, request driver.Sta
 func (s *sessionService) Validate(ctx context.Context, request driver.StatementRequest) error {
 	return s.service.Validate(ctx, request.Statement)
 }
+func (s *sessionService) ExplainOptions(ctx context.Context, statement string) ([]driver.ExplainMode, error) {
+	return s.service.ExplainOptions(ctx, statement)
+}
+func (s *sessionService) Explain(ctx context.Context, request driver.ExplainRequest) (driver.ExplainPlan, error) {
+	return s.service.Explain(ctx, request)
+}
 func (s *sessionService) ListSchema(ctx context.Context, _ driver.EmptyRequest) ([]driver.SchemaObject, error) {
 	return s.service.ListSchema(ctx)
 }
@@ -112,3 +118,4 @@ func (s *sessionService) DocumentWrite(ctx context.Context, request driver.Docum
 var _ driver.SessionService = (*sessionService)(nil)
 var _ driver.DocumentWriter = (*sessionService)(nil)
 var _ driver.WorkspaceViewProvider = (*sessionService)(nil)
+var _ driver.ExplainProvider = (*sessionService)(nil)

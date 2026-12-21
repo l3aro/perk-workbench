@@ -260,11 +260,23 @@ func (m Model) ternViewerSnapshot() ternview.Snapshot {
 			return component.FocusDiagramGraph(snapshot, depth, indexMode)
 		},
 		NotificationPopupGeneration: m.notifications.component.Generation,
-		ExplainOptions: func(statement string) []string {
-			if sharedsql.ValidateStatement(statement) != nil {
-				return nil
+		ExplainOptions: func(statement string) []sharedsql.ExplainMode {
+			return m.explainOptionsFor(context.Background(), statement)
+		},
+		Explain: func(ctx context.Context, statement, mode string) (ternview.Snapshot, error) {
+			s := m.ternActive
+			runtime := m.ternRuntime
+			if s == nil || runtime == nil || runtime.program == nil {
+				return ternview.Snapshot{}, errors.New("explain is unavailable")
 			}
-			return explainOptions(product, version, statement)
+			reply := make(chan ternQueryReply, 1)
+			go runtime.program.Send(ternExplainRequestMsg{session: s.id, ctx: ctx, statement: statement, mode: mode, reply: reply})
+			select {
+			case result := <-reply:
+				return result.snapshot, result.err
+			case <-ctx.Done():
+				return ternview.Snapshot{}, ctx.Err()
+			}
 		},
 		QuoteIdentifier: m.quoteIdentifier,
 		QuoteTable: func(item ternview.SchemaItem) string {
@@ -316,6 +328,10 @@ func (m Model) ternViewerSnapshot() ternview.Snapshot {
 	snapshot.Lineage = func(item ternview.SchemaItem) (string, error) {
 		report := lineage.Analyze(m.schema.component.Objects, item.Name, nil, "")
 		return strings.Join(report.Lines, "\n"), nil
+	}
+	if m.queryLog.explain != nil {
+		plan := m.queryLog.explain.plan
+		snapshot.ExplainPlan = &plan
 	}
 	snapshot.ScopeDiagram = ternScopeDiagram(m.Database, m.databaseInfo, snapshot.Schema, m.connectedDatabase())
 	columns := m.queryLog.results.Columns()

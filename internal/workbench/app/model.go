@@ -188,6 +188,10 @@ type queryState struct {
 	resultsStatus         string
 	resultsColumnCount    int
 	resultsNumericColumns []bool
+	// explain is the active visual query plan shown in place of the result
+	// table; nil shows the ordinary result table, and a normal query
+	// completion clears it.
+	explain *explainState
 	// transientStatements holds the verbatim statements of in-session
 	// sensitive entries, index-aligned with the component's entry list
 	// (an empty slot for every other entry). The original never appears
@@ -644,6 +648,7 @@ func (s *queryState) reset() {
 	s.resultsRaw = nil
 	s.resultsNulls = nil
 	s.resultsColumnCount = 0
+	s.explain = nil
 	s.results.SetRows(nil)
 }
 

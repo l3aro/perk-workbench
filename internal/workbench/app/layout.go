@@ -96,8 +96,17 @@ func (m *Model) applyLayout(width, height int) {
 			resultTable.SetColumns(tableColumns(titles, resultTable.Rows()))
 		}
 		m.queryLog.component.RefreshViewport(m.layout.tableViewportWidth)
+		if m.queryLog.explain != nil {
+			columns := m.queryLog.explain.summary.Columns()
+			titles := make([]string, len(columns))
+			for index, column := range columns {
+				titles[index] = column.Title
+			}
+			m.queryLog.explain.summary.SetColumns(tableColumns(titles, m.queryLog.explain.summary.Rows()))
+		}
 	}
 	resizeResultsTable(&m.queryLog.results, m.layout.tableViewportWidth, max(m.layout.resultsHeight-5, 2))
+	m.resizeExplainTables()
 	m.queryLog.component.Resize(queryLogLayout(*m))
 	// The tab tables yield one row to the blank line that separates their
 	// status line from the mode/tab-hint footer.

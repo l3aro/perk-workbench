@@ -796,17 +796,32 @@ func TestBrowseSelectionChangeCancelsRequest(t *testing.T) {
 
 func TestExplainLoadsAndRunsWithoutLosingDraft(t *testing.T) {
 	ctx := context.Background()
+	var gotStatement, gotMode string
 	v := newViewer(Snapshot{
 		Statement: "draft",
 		QueryLog:  []QueryLogEntry{{Statement: "SELECT 1", Replayable: true}, {Statement: "secret", Replayable: false}},
-		ExplainOptions: func(statement string) []string {
+		ExplainOptions: func(statement string) []sharedsql.ExplainMode {
 			if statement == "SELECT 1" {
-				return []string{"EXPLAIN", "EXPLAIN QUERY PLAN"}
+				return []sharedsql.ExplainMode{{ID: "plan", Label: "EXPLAIN"}, {ID: "query-plan", Label: "EXPLAIN QUERY PLAN"}}
 			}
 			return nil
 		},
+		Explain: func(_ context.Context, statement, mode string) (Snapshot, error) {
+			gotStatement, gotMode = statement, mode
+			plan := sharedsql.ExplainPlan{
+				Statement: "EXPLAIN QUERY PLAN " + statement, Mode: mode, RawFormat: "text", Raw: "QUERY PLAN\nSCAN t",
+				Nodes: []sharedsql.ExplainNode{{
+					NodeType: "SCAN t", Category: sharedsql.ExplainCategoryTableScan,
+				}},
+			}
+			return Snapshot{ExplainPlan: &plan}, nil
+		},
 	})
+	defer v.stop()
 	v.insert("!")
+	if got := string(v.draft); got != "draft!" {
+		t.Fatalf("draft = %q", got)
+	}
 	v.logView, v.logRow = true, 1
 	v.input(ctx, nil, &tern.Action{ID: "main.query-log." + logActionKey("explain", v.logGeneration, v.logRow)})
 	if len(v.explainChoices) != 0 {
@@ -814,24 +829,25 @@ func TestExplainLoadsAndRunsWithoutLosingDraft(t *testing.T) {
 	}
 	v.logRow = 0
 	v.input(ctx, nil, &tern.Action{ID: "main.query-log." + logActionKey("explain", v.logGeneration, v.logRow)})
+	if len(v.explainChoices) != 2 {
+		t.Fatalf("explain choices = %#v", v.explainChoices)
+	}
 	v.input(ctx, nil, &tern.Action{ID: "layer.explain-picker.option-1"})
-	if got := string(v.draft); got != "EXPLAIN QUERY PLAN\nSELECT 1" {
-		t.Fatalf("explain draft = %q", got)
+	if v.done == nil {
+		t.Fatal("explain request did not start")
 	}
-	query := func(_ context.Context, statement string, _ bool) (Snapshot, error) {
-		if statement != "EXPLAIN QUERY PLAN\nSELECT 1" {
-			return Snapshot{}, fmt.Errorf("unexpected statement %q", statement)
-		}
-		return Snapshot{Columns: []string{"plan"}, Rows: [][]string{{"scan"}}}, nil
-	}
-	v.input(ctx, query, &tern.Action{ID: "dock.actions.run"})
 	v.finish(<-v.done)
-	if !v.results || len(v.snapshot.Rows) != 1 {
-		t.Fatal("explain result not displayed")
+	if gotStatement != "SELECT 1" || gotMode != "query-plan" {
+		t.Fatalf("explain called with statement=%q mode=%q", gotStatement, gotMode)
 	}
-	v.historyMove(false)
-	if string(v.draft) != "draft!" || !v.undoEdit() || string(v.draft) != "draft" {
-		t.Fatal("original draft or undo history lost")
+	if got := string(v.draft); got != "draft!" {
+		t.Fatalf("explain overwrote draft: %q", got)
+	}
+	if !v.results || v.snapshot.ExplainPlan == nil || !v.planActive() {
+		t.Fatalf("plan not displayed: results=%t plan=%t active=%t", v.results, v.snapshot.ExplainPlan != nil, v.planActive())
+	}
+	if text := tern.Plain(v.view(), 100); !strings.Contains(text, "Plan") || !strings.Contains(text, "SCAN t") {
+		t.Fatalf("plan view missing content:\n%s", text)
 	}
 }
 

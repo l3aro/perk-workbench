@@ -209,6 +209,11 @@ func (m Model) updateActive(message tea.Msg, keys uikit.KeyMatcher, strokes ...u
 				m.refreshBrowseStatus()
 				return m, cmd
 			case tabQuery:
+				if keyPress, ok := message.(tea.KeyPressMsg); ok && m.queryLog.explain != nil && !m.overlay.formMode.Editing() {
+					if cmd, handled := m.handleExplainKey(keyPress, keys, prepared); handled {
+						return m, cmd
+					}
+				}
 				if _, ok := message.(tea.KeyPressMsg); ok && !m.overlay.formMode.Editing() {
 					if uikit.MatchPrepared(keys, prepared, "data.export", []scope{scopeView, scopeGlobal}) {
 						cmd := m.openExportForm()
@@ -396,19 +401,18 @@ func (m Model) applyQueryLogEvent(event uikit.Event, cmd tea.Cmd) (tea.Model, te
 		}
 		return m, tea.Batch(cmd, copyQueryLogStatement(text))
 	case uikit.ExplainRequested:
-		picker := newExplainPicker(m.databaseInfo.Product, m.databaseInfo.Version, e.Statement, m.layout.tableViewportWidth)
-		if picker == nil {
-			// Unsupported product: keep whatever overlay state exists.
+		initCmd := m.openExplainPicker(e.Statement)
+		if m.overlay.explainPicker == nil {
+			// Unsupported product/statement: keep whatever overlay state exists.
 			return m, cmd
 		}
-		m.overlay.explainPicker = picker
 		// A detail-triggered explain closes the detail only when the
 		// picker was built, matching the original behavior.
 		m.queryLog.component.CloseDetail()
 		if cmd == nil {
-			return m, picker.form.Init()
+			return m, initCmd
 		}
-		return m, tea.Batch(cmd, picker.form.Init())
+		return m, tea.Batch(cmd, initCmd)
 	}
 	return m, cmd
 }

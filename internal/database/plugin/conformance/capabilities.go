@@ -47,6 +47,9 @@ func validateCapabilities(caps database.Capabilities) error {
 	if err := sharedsql.ValidateWorkspaceCapability(caps.Workspace); err != nil {
 		return fmt.Errorf("workspace: %w", err)
 	}
+	if err := sharedsql.ValidateExplainCapability(caps.Explain); err != nil {
+		return fmt.Errorf("explain: %w", err)
+	}
 	return nil
 }
 

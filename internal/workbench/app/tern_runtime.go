@@ -154,6 +154,7 @@ type ternSessionState struct {
 	service                    sharedsql.Service
 	revision                   uint64
 	pending                    *ternQueryRequestMsg
+	pendingExplain             *ternExplainRequestMsg
 	deferred                   []tea.Msg
 	chatError                  string
 	chatRuns                   map[int64]bool
@@ -199,6 +200,13 @@ type ternQueryRequestMsg struct {
 	ctx       context.Context
 	statement string
 	confirmed bool
+	reply     chan ternQueryReply
+}
+type ternExplainRequestMsg struct {
+	session   uint64
+	ctx       context.Context
+	statement string
+	mode      string
 	reply     chan ternQueryReply
 }
 
@@ -1500,6 +1508,75 @@ func browseWritePreview(table string, request ternview.BrowseWriteRequest) strin
 	default:
 		return ""
 	}
+}
+
+func (m Model) ternExplainRequest(request ternExplainRequestMsg) (tea.Model, tea.Cmd) {
+	s := m.ternActive
+	if s == nil || request.session != s.id || s.openTag != m.openTag || s.connectionID != m.connectionID {
+		request.reply <- ternQueryReply{err: context.Canceled}
+		return m, nil
+	}
+	var err error
+	switch {
+	case request.ctx.Err() != nil:
+		err = request.ctx.Err()
+	case m.Running():
+		err = errors.New("a query is already running")
+	case strings.TrimSpace(request.statement) == "":
+		err = errors.New("query is empty")
+	}
+	if err != nil {
+		request.reply <- ternQueryReply{snapshot: m.ternPublish(), err: err}
+		return m, nil
+	}
+	updated, cmd := m.startExplainStatementContext(request.ctx, request.statement, request.mode)
+	m = updated.(Model)
+	if cmd == nil {
+		request.reply <- ternQueryReply{snapshot: m.ternPublish(), err: errors.New("explain could not be started")}
+		return m, nil
+	}
+	s.pendingExplain = &request
+	m.ternRuntime.queries.Add(1)
+	type explainOutcome struct {
+		message    tea.Msg
+		panicValue any
+	}
+	done := make(chan explainOutcome, 1)
+	go func() {
+		defer m.ternRuntime.queries.Done()
+		defer func() {
+			if value := recover(); value != nil {
+				done <- explainOutcome{panicValue: value}
+			}
+		}()
+		done <- explainOutcome{message: cmd()}
+	}()
+	return m, func() tea.Msg {
+		outcome := <-done
+		if outcome.panicValue != nil {
+			panic(outcome.panicValue)
+		}
+		return outcome.message
+	}
+}
+
+func (m *Model) ternFinishExplain(message tea.Msg) {
+	s := m.ternActive
+	if s == nil || s.pendingExplain == nil {
+		return
+	}
+	var err error
+	switch result := message.(type) {
+	case explainSucceededMsg:
+	case explainFailedMsg:
+		err = result.err
+	case explainCanceledMsg:
+		err = context.Canceled
+	default:
+		return
+	}
+	s.pendingExplain.reply <- ternQueryReply{snapshot: m.ternPublish(), err: err}
+	s.pendingExplain = nil
 }
 
 func (m *Model) ternFinishQuery(message tea.Msg) {

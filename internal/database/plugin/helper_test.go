@@ -52,6 +52,7 @@ func TestPluginHelperChild(t *testing.T) {
 		executeMetadata: os.Getenv("PERK_PLUGIN_EXECUTE_METADATA"),
 		queryLanguage:   os.Getenv("PERK_PLUGIN_QUERY_LANGUAGE"),
 		workspace:       os.Getenv("PERK_PLUGIN_WORKSPACE"),
+		explain:         os.Getenv("PERK_PLUGIN_EXPLAIN") == "1",
 		workspaceDelay:  time.Duration(envInt("PERK_PLUGIN_WORKSPACE_DELAY_MS", 0)) * time.Millisecond,
 		rpcErrorCode:    envInt("PERK_PLUGIN_RPC_ERROR_CODE", -32000),
 		rpcErrorMessage: os.Getenv("PERK_PLUGIN_RPC_ERROR_MESSAGE"),
@@ -91,6 +92,7 @@ type pluginHelper struct {
 	executeMetadata string
 	queryLanguage   string
 	workspace       string
+	explain         bool
 	workspaceDelay  time.Duration
 	rpcErrorCode    int
 	rpcErrorMessage string
@@ -364,6 +366,20 @@ func (h *pluginHelper) resultFor(method string, params json.RawMessage) any {
 			RowsAffected: 0,
 			Duration:     time.Millisecond,
 		}
+	case methodExplainOptions:
+		return []sharedsql.ExplainMode{{ID: "plan", Label: "EXPLAIN"}, {ID: "analyze", Label: "EXPLAIN ANALYZE", Analyze: true}}
+	case methodExplainPlan:
+		var request explainPlanParams
+		_ = json.Unmarshal(params, &request)
+		return sharedsql.ExplainPlan{
+			Statement: "EXPLAIN " + request.Statement,
+			Mode:      request.Mode,
+			Raw:       "raw plan",
+			RawFormat: "text",
+			Nodes: []sharedsql.ExplainNode{{
+				NodeType: "Seq Scan", Relation: "widgets", Category: sharedsql.ExplainCategoryTableScan,
+			}},
+		}
 	case methodListSchema:
 		if h.schemaSet {
 			return h.schemaObjects
@@ -454,6 +470,9 @@ func (h *pluginHelper) capabilities() database.Capabilities {
 			os.Exit(2)
 		}
 		caps.Workspace = &ws
+	}
+	if h.explain {
+		caps.Explain = &sharedsql.ExplainCapability{Modes: []sharedsql.ExplainMode{{ID: "plan", Label: "EXPLAIN"}, {ID: "analyze", Label: "EXPLAIN ANALYZE", Analyze: true}}}
 	}
 	return caps
 }

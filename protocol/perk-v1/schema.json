@@ -55,7 +55,9 @@
             "perk/v1/browse_table",
             "perk/v1/row_write",
             "perk/v1/document_write",
-            "perk/v1/workspace_view"
+            "perk/v1/workspace_view",
+            "perk/v1/explain_options",
+            "perk/v1/explain_plan"
           ]
         },
         "params": true
@@ -236,6 +238,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/workspaceCapability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "explain": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/explainCapability"
             },
             {
               "type": "null"
@@ -1904,7 +1916,9 @@
           "perk/v1/browse_table",
           "perk/v1/row_write",
           "perk/v1/document_write",
-          "perk/v1/workspace_view"
+          "perk/v1/workspace_view",
+          "perk/v1/explain_options",
+          "perk/v1/explain_plan"
         ]
       },
       "properties": {
@@ -2354,6 +2368,230 @@
             "result": {
               "$ref": "#/$defs/result"
             }
+          }
+        },
+        "perk/v1/explain_options": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "params",
+            "result"
+          ],
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/explainOptionsParams"
+            },
+            "result": {
+              "$ref": "#/$defs/explainModeList"
+            }
+          }
+        },
+        "perk/v1/explain_plan": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "params",
+            "result"
+          ],
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/explainPlanParams"
+            },
+            "result": {
+              "$ref": "#/$defs/explainPlan"
+            }
+          }
+        }
+      }
+    },
+    "explainMode": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "id",
+        "label"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "description": {
+          "type": "string"
+        },
+        "analyze": {
+          "type": "boolean"
+        }
+      }
+    },
+    "explainModeList": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/explainMode"
+      }
+    },
+    "explainCapability": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "modes": {
+          "$ref": "#/$defs/explainModeList"
+        }
+      }
+    },
+    "explainOptionsParams": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "session_id",
+        "statement"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/uint64"
+        },
+        "statement": {
+          "type": "string"
+        }
+      }
+    },
+    "explainPlanParams": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "session_id",
+        "statement"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/uint64"
+        },
+        "statement": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        }
+      }
+    },
+    "explainCategory": {
+      "type": "string",
+      "enum": [
+        "result",
+        "sort",
+        "join",
+        "tscan",
+        "iscan",
+        "lookup",
+        "mat",
+        "agg",
+        "xchg",
+        "mod",
+        "other"
+      ]
+    },
+    "explainNode": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "node_type"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "node_type": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "category": {
+          "$ref": "#/$defs/explainCategory"
+        },
+        "relation": {
+          "type": "string"
+        },
+        "index": {
+          "type": "string"
+        },
+        "cost": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cost_model": {
+          "type": "string",
+          "enum": [
+            "",
+            "self",
+            "unknown"
+          ]
+        },
+        "rows": {
+          "type": "number",
+          "minimum": 0
+        },
+        "actual_rows": {
+          "type": "number",
+          "minimum": 0
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/explainNode"
+          }
+        }
+      }
+    },
+    "explainPlan": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "nodes"
+      ],
+      "properties": {
+        "statement": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "nodes": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/$defs/explainNode"
+          }
+        },
+        "raw": {
+          "type": "string"
+        },
+        "raw_format": {
+          "type": "string"
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
           }
         }
       }

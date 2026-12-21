@@ -86,6 +86,8 @@ const (
 	methodRowWrite                   = "perk/v1/row_write"
 	methodDocumentWrite              = "perk/v1/document_write"
 	methodWorkspaceView              = "perk/v1/workspace_view"
+	methodExplainOptions             = "perk/v1/explain_options"
+	methodExplainPlan                = "perk/v1/explain_plan"
 )
 
 // request is the host-to-plugin envelope; params is a marshaled DTO.
@@ -244,6 +246,17 @@ type workspaceViewParams struct {
 	SessionID uint64                        `json:"session_id"`
 	ViewID    string                        `json:"view_id"`
 	Target    sharedsql.WorkspaceViewTarget `json:"target"`
+}
+
+type explainOptionsParams struct {
+	SessionID uint64 `json:"session_id"`
+	Statement string `json:"statement"`
+}
+
+type explainPlanParams struct {
+	SessionID uint64 `json:"session_id"`
+	Statement string `json:"statement"`
+	Mode      string `json:"mode,omitempty"`
 }
 
 // cancelParams identifies the request a cancel notification targets.

@@ -120,6 +120,29 @@ func (w *Workflow) StartQuery(ctx context.Context, statement string) (Query, boo
 	return Query{RequestID: requestID, Context: queryContext, Service: service, Statement: statement}, true
 }
 
+// Explain is one asynchronous visual explain-plan request. It shares the
+// single-running-query lifecycle, cancellation, and quit handshake with
+// StartQuery so at most one database operation runs at a time.
+type Explain struct {
+	RequestID uint64
+	Context   context.Context
+	Service   sharedsql.Service
+	Statement string
+}
+
+// StartExplain claims the single query-execution slot for an explain plan.
+func (w *Workflow) StartExplain(ctx context.Context, statement string) (Explain, bool) {
+	statement = strings.TrimSpace(statement)
+	if statement == "" {
+		return Explain{}, false
+	}
+	requestID, queryContext, service, ok := w.startExecution(ctx, "explaining query")
+	if !ok {
+		return Explain{}, false
+	}
+	return Explain{RequestID: requestID, Context: queryContext, Service: service, Statement: statement}, true
+}
+
 // Script is one asynchronous multi-statement execution (a SQL file). It
 // shares the single-running-query lifecycle, cancellation, and quit
 // handshake with StartQuery.

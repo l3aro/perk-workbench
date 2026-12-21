@@ -190,6 +190,8 @@ var perkV1Methods = map[string]struct {
 	methodRowWrite:                   {params: "rowWriteParams", result: "rowWriteResponse"},
 	methodDocumentWrite:              {params: "documentWriteParams", result: "documentWriteResponse"},
 	methodWorkspaceView:              {params: "workspaceViewParams", result: "result"},
+	methodExplainOptions:             {params: "explainOptionsParams", result: "explainModeList"},
+	methodExplainPlan:                {params: "explainPlanParams", result: "explainPlan"},
 }
 
 func TestPerkV1Schema_structure(t *testing.T) {
@@ -798,6 +800,10 @@ func decodeRequestParams(method string, raw json.RawMessage) error {
 		return json.Unmarshal(raw, &documentWriteParams{})
 	case methodWorkspaceView:
 		return json.Unmarshal(raw, &workspaceViewParams{})
+	case methodExplainOptions:
+		return json.Unmarshal(raw, &explainOptionsParams{})
+	case methodExplainPlan:
+		return json.Unmarshal(raw, &explainPlanParams{})
 	}
 	return fmt.Errorf("no params DTO for %s", method)
 }
@@ -847,6 +853,10 @@ func decodeResult(method string, raw json.RawMessage) error {
 		return json.Unmarshal(raw, &openResult{})
 	case methodExecute, methodExecuteReadOnly, methodBrowseTable, methodWorkspaceView:
 		return json.Unmarshal(raw, &sharedsql.Result{})
+	case methodExplainOptions:
+		return json.Unmarshal(raw, &[]sharedsql.ExplainMode{})
+	case methodExplainPlan:
+		return json.Unmarshal(raw, &sharedsql.ExplainPlan{})
 	case methodListSchema:
 		return json.Unmarshal(raw, &[]sharedsql.SchemaObject{})
 	case methodTableInfo:
@@ -902,6 +912,18 @@ func validateResult(method string, raw json.RawMessage) error {
 		}
 		_, err := resultFromWrite(method, response.Result)
 		return err
+	case methodExplainOptions:
+		var modes []sharedsql.ExplainMode
+		if err := json.Unmarshal(raw, &modes); err != nil {
+			return err
+		}
+		return sharedsql.ValidateExplainModes(modes)
+	case methodExplainPlan:
+		var plan sharedsql.ExplainPlan
+		if err := json.Unmarshal(raw, &plan); err != nil {
+			return err
+		}
+		return sharedsql.ValidateExplainPlan(plan)
 	}
 	return nil
 }

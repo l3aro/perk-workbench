@@ -18,6 +18,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	explainmodel "github.com/l3aro/perk-workbench/internal/explain"
 	sharedsql "github.com/l3aro/perk-workbench/internal/sql"
 	"github.com/l3aro/perk-workbench/internal/workbench/diagram"
 	"github.com/l3aro/perk-workbench/internal/workbench/schema"
@@ -71,8 +72,14 @@ type Snapshot struct {
 	Notifications               []NotificationEntry
 	NotificationPopup           *NotificationEntry
 	NotificationPopupGeneration uint64
-	// ExplainOptions returns the commands supported for a valid statement.
-	ExplainOptions func(string) []string
+	// ExplainOptions returns the explain modes supported for one statement.
+	ExplainOptions func(string) []sharedsql.ExplainMode
+	// Explain runs one explain mode asynchronously and returns the updated
+	// snapshot carrying ExplainPlan (or the failure).
+	Explain func(context.Context, string, string) (Snapshot, error)
+	// ExplainPlan is the active visual plan shown in the result area; nil
+	// shows the ordinary result grid.
+	ExplainPlan *sharedsql.ExplainPlan
 	// QuoteIdentifier and QuoteTable apply the connected product's quoting.
 	QuoteIdentifier func(string) string
 	QuoteTable      func(SchemaItem) string
@@ -424,8 +431,13 @@ type viewer struct {
 	resultCol                int
 	confirm                  string
 	explainStatement         string
-	explainChoices           []string
+	explainChoices           []sharedsql.ExplainMode
 	explainChoice            int
+	planModel                explainmodel.Model
+	planSignature            string
+	planView                 string
+	planSelected             int
+	planVisible              bool
 	message                  string
 	cancel                   context.CancelFunc
 	cellDetail               *cellDetail
@@ -522,7 +534,8 @@ type viewer struct {
 
 func newViewer(s Snapshot) *viewer {
 	draft := []rune(s.Statement)
-	v := &viewer{snapshot: s, browse: s.Browse, browseWriteFn: s.BrowseWrite, draft: draft, cursor: len(draft), chatDrafts: make(map[string]string), chatHistoryIndex: -1, vimMode: s.VimMode, diagramDepth: 1}
+	v := &viewer{snapshot: s, browse: s.Browse, browseWriteFn: s.BrowseWrite, draft: draft, cursor: len(draft), chatDrafts: make(map[string]string), chatHistoryIndex: -1, vimMode: s.VimMode, diagramDepth: 1, planView: "graph", planSelected: -1}
+	v.syncExplainPlan()
 	v.initConnection(s.Connection)
 	for id, text := range s.Chat.Drafts {
 		v.chatDrafts[id] = text
@@ -614,6 +627,7 @@ func (v *viewer) updateSnapshot(snapshot Snapshot) {
 	}
 	v.resultRow = min(v.resultRow, max(0, len(snapshot.Rows)-1))
 	v.resultCol = min(v.resultCol, max(0, len(snapshot.Columns)-1))
+	v.syncExplainPlan()
 }
 
 // inspectSectionChanged reports whether a revision bump invalidates the
@@ -1489,7 +1503,7 @@ func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 		button.Keys = []string{"ctrl", "c"}
 	}
 	actions := ui.Nodes(button,
-		compactButton(ui.Button{Common: ui.Common{Key: "explain"}, Text: "Explain draft"}),
+		compactButton(ui.Button{Common: ui.Common{Key: "explain"}, Text: "Explain", Keys: []string{"alt", "e"}}),
 		compactButton(ui.Button{Common: ui.Common{Key: "edit"}, Text: "Edit", Keys: []string{"ctrl", "e"}}),
 		compactButton(ui.Button{Common: ui.Common{Key: "undo"}, Text: "Undo", Keys: []string{"ctrl", "z"}}),
 		compactButton(ui.Button{Common: ui.Common{Key: "redo"}, Text: "Redo", Keys: []string{"ctrl", "y"}}),
@@ -1498,6 +1512,9 @@ func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 	if v.results && !v.logView || v.browseView {
 		actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "view-cell"}, Text: "View cell"}))
 	}
+	if v.snapshot.ExplainPlan != nil && !v.planActive() {
+		actions = append(actions, compactButton(ui.Button{Common: ui.Common{Key: "show-plan", Actions: &ui.Actions{Click: "exp-toggle"}}, Text: "Show plan"}))
+	}
 	pane.Children = append(pane.Children, editor)
 	pane.Children = append(pane.Children, ui.Row{
 		Common:   ui.Common{Key: "actions"},
@@ -1505,7 +1522,9 @@ func (v *viewer) workspacePane(tabs ui.Tabs) tern.Element {
 		Wrap:     true,
 		Children: actions,
 	})
-	if len(v.snapshot.Columns) > 0 || v.results {
+	if v.planActive() {
+		pane.Children = append(pane.Children, v.explainPlanContent())
+	} else if len(v.snapshot.Columns) > 0 || v.results {
 		position := 0
 		if len(v.snapshot.Rows) > 0 {
 			position = min(v.resultRow+1, len(v.snapshot.Rows))
@@ -3061,6 +3080,7 @@ func (v *viewer) helpOverlay() tern.Element {
 			"Ctrl+Enter / F5   run query",
 			"Ctrl+C            cancel query",
 			"Ctrl+E            external editor",
+			"Alt+E             explain query",
 			"Ctrl+P / Ctrl+N   previous / next query",
 			"/                 filter schema",
 			"Enter             inspect object, open cell or log detail",
@@ -3104,7 +3124,7 @@ func (v *viewer) runPaletteAction(ctx context.Context, query queryFunc, action s
 	case "run":
 		v.start(ctx, query, false)
 	case "explain":
-		v.openExplain(string(v.draft))
+		v.openExplain(v.explainEditorStatement())
 	case "edit":
 		v.startExternalEditor()
 	case "schema-filter":
@@ -3440,7 +3460,7 @@ func (v *viewer) explainOverlay() tern.Element {
 		if i == v.explainChoice {
 			variant = ui.ButtonPrimary
 		}
-		options = append(options, ui.Button{Common: ui.Common{Key: "option-" + strconv.Itoa(i)}, Text: choice, Variant: variant})
+		options = append(options, ui.Button{Common: ui.Common{Key: "option-" + strconv.Itoa(i), Title: choice.Description}, Text: choice.Label, Variant: variant})
 	}
 	foot := ui.Row{
 		Common:  ui.Common{Key: "foot"},
@@ -3507,6 +3527,11 @@ func (v *viewer) statusDock() tern.Nodes {
 			ui.Span{T: "Ctrl+Enter", S: "key"}, ui.Span{T: " run  ", S: "muted"},
 			ui.Span{T: "Ctrl+C", S: "key"}, ui.Span{T: " cancel  ", S: "muted"},
 			ui.Span{T: "Tab", S: "key"}, ui.Span{T: " focus", S: "muted"})
+		if v.planActive() && (v.focus == 2 || v.focus == 0 && v.vimMode && !v.vimInsert) {
+			right = append(right,
+				ui.Span{T: "  p", S: "key"}, ui.Span{T: " view  ", S: "muted"},
+				ui.Span{T: "e", S: "key"}, ui.Span{T: " explain", S: "muted"})
+		}
 		if v.snapshot.Chat.Enabled {
 			right = append(right, ui.Span{T: "  Ctrl+G", S: "key"}, ui.Span{T: " assistant", S: "muted"})
 		}
@@ -5373,6 +5398,7 @@ func (v *viewer) finish(result queryResult) {
 		if fresh {
 			v.remapChatSnapshot(result.snapshot)
 			v.snapshot = result.snapshot
+			v.syncExplainPlan()
 			if !v.snapshot.Chat.Enabled && (v.chatView || v.chatHidden || v.focus == 10 || v.focus == 11) {
 				v.chatView, v.chatHidden = false, false
 				if v.focus == 10 || v.focus == 11 {
@@ -5509,7 +5535,17 @@ func (v *viewer) loadStatement(statement string) {
 	v.selecting = false
 }
 
+// explainEditorStatement returns the highlighted editor range when present,
+// otherwise the whole draft, matching the TUI's explain shortcut.
+func (v *viewer) explainEditorStatement() string {
+	if from, to := v.selection(); from < to {
+		return string(v.draft[from:to])
+	}
+	return string(v.draft)
+}
+
 func (v *viewer) openExplain(statement string) {
+	v.closeCompletion()
 	v.explainStatement, v.explainChoices, v.explainChoice = "", nil, 0
 	if v.cancel != nil || v.confirm != "" {
 		v.message = "Finish the current query first"
@@ -5526,15 +5562,16 @@ func (v *viewer) openExplain(statement string) {
 	v.message = ""
 }
 
-// chooseExplain loads one explain flavor in front of the statement.
-func (v *viewer) chooseExplain(index int) bool {
+// chooseExplain runs the selected explain mode asynchronously and shows the
+// resulting plan in the result area.
+func (v *viewer) chooseExplain(ctx context.Context, index int) bool {
 	if index < 0 || index >= len(v.explainChoices) {
 		return false
 	}
-	statement := v.explainChoices[index] + "\n" + v.explainStatement
+	statement := v.explainStatement
+	mode := v.explainChoices[index]
 	v.explainStatement, v.explainChoices = "", nil
-	v.loadStatement(statement)
-	v.message = "Explain loaded; Next query restores the previous draft"
+	v.startExplain(ctx, statement, mode)
 	return true
 }
 
@@ -6064,6 +6101,9 @@ func (v *viewer) key(key tern.Key) bool {
 				return true
 			}
 		} else {
+			if v.planShortcut(key) {
+				return true
+			}
 			if v.vimNormalKey(key) {
 				return true
 			}
@@ -6090,6 +6130,9 @@ func (v *viewer) key(key tern.Key) bool {
 				pos = min(len(matches)-1, pos+1)
 			}
 			v.schemaRow = matches[pos]
+			return true
+		}
+		if v.planActive() && v.focus == 2 && v.planKey(key) {
 			return true
 		}
 		row, count := &v.schemaRow, len(v.snapshot.Schema)
@@ -6894,6 +6937,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			return v.cycleWorkspaceTab(ctx, false), false
 		case key.Is("alt+l"):
 			return v.cycleWorkspaceTab(ctx, true), false
+		case key.Is("alt+e"):
+			v.openExplain(v.explainEditorStatement())
+			return true, false
 		}
 	}
 	if action, ok := input.(*tern.Action); ok && action.ID == "dock.notifications" {
@@ -6983,9 +7029,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 			case e.Is("down"), e.Is("j"):
 				v.explainChoice = min(len(v.explainChoices)-1, v.explainChoice+1)
 			case e.Is("enter"):
-				v.chooseExplain(v.explainChoice)
+				v.chooseExplain(ctx, v.explainChoice)
 			case len(e.Text) == 1 && e.Text >= "1" && e.Text <= "9":
-				v.chooseExplain(int(e.Text[0] - '1'))
+				v.chooseExplain(ctx, int(e.Text[0]-'1'))
 			}
 			return true, false
 		}
@@ -7567,6 +7613,9 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		if changed, handled := v.diagramAction(ctx, e.Act); handled {
 			return changed, false
 		}
+		if changed, handled := v.planAction(e.Act); handled {
+			return changed, false
+		}
 		if e.Act == "toggle-vim" {
 			v.toggleVimMode()
 			return true, false
@@ -7610,7 +7659,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 		if index, ok := strings.CutPrefix(e.ID, "layer.explain-picker.option-"); ok {
 			i, err := strconv.Atoi(index)
 			if err == nil && i >= 0 {
-				return v.chooseExplain(i), false
+				return v.chooseExplain(ctx, i), false
 			}
 		}
 		if e.ID == "layer.explain-picker.foot.cancel" {
@@ -7934,7 +7983,7 @@ func (v *viewer) input(ctx context.Context, query queryFunc, input tern.Input) (
 				return true, false
 			}
 		case "dock.actions.explain":
-			v.openExplain(string(v.draft))
+			v.openExplain(v.explainEditorStatement())
 			return true, false
 		case "dock.actions.edit":
 			return v.startExternalEditor(), false
@@ -8092,7 +8141,7 @@ func runSurface(ctx context.Context, session *tern.Session, snapshot Snapshot, q
 		return draft, fmt.Errorf("open Tern viewer: %w", err)
 	}
 	defer func() { err = errors.Join(err, surface.Close()) }()
-	if err := surface.Stylesheet("perk-workbench", nativeGridCSS+diagramCardsCSS+diagramPanCSS); err != nil {
+	if err := surface.Stylesheet("perk-workbench", nativeGridCSS+diagramCardsCSS+diagramPanCSS+explainPlanCSS); err != nil {
 		return draft, fmt.Errorf("style Tern viewer: %w", err)
 	}
 	v.syncDiagramColumns(ctx)
